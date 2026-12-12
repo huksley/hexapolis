@@ -6,7 +6,7 @@
   "type": "module",
   "script-shell": "bash",
   "scripts": {
-    "start": "node tools/serve.js",
+    "start": "node tools/serve.js 8080",
     "smoke": "node tools/smoke.js",
     "test": "node --test \"test/**/*.test.js\""
   }

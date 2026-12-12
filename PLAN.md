@@ -5,11 +5,26 @@ city, traffic, budget, services, music. Zero dependencies: plain ES modules,
 Canvas 2D, DOM HUD, WebAudio. Node is used only for the dev server, tests and
 the headless smoke check.
 
-## Run it
+## Run
 
-    npm start          # http://localhost:8080/
-    npm test           # unit tests (node --test)
-    npm run smoke      # headless Chrome check, exit 1 on JS errors or missing parts
+```
+npm start          # serves the game at http://localhost:8080/ (optional port: npm start 9000)
+npm test           # unit tests (node --test)
+npm run smoke      # headless Chrome check: boots the game, drags roads/zones, runs 100 days; exit 1 on JS errors
+```
+
+## Status
+
+One line per deliverable; ticked only when merged and checked on main.
+
+- [x] foundation: plan, shared constants, module stubs, dev server, tests, headless smoke (@queen)
+- [x] HUD: top bar, grouped toolbar, tile info panel, budget and notifications, toasts (@icyfox8)
+- [x] audio: generative town theme, moods, build/demolish/level-up/alert sfx (@deftcod5)
+- [x] traffic: cars, trucks and pedestrians on the road network, congestion stat (@purelime3)
+- [ ] sim: terrain, zoning, growth, power/water, services, budget, commands (@gladfig7)
+- [ ] graphics: procedural terrain tiles and building/vehicle sprites (@boldcog9)
+- [ ] scene: isometric camera, render order, mouse/keyboard input to commands (@swiftroot8)
+- [ ] glue and polish: wire audio mood to city state, minimap or overlays, README (@queen)
 
 ## Architecture
 
@@ -102,6 +117,8 @@ water, jobs, population, land value), `monthlyBudget(city, report)`.
 2. Sim + graphics land: playable loop (zone, roads, buildings grow)
 3. Scene input + HUD: full UI cycle; traffic; audio
 4. Polish: overlay views, day/night, hotkeys, README
+
+The live checklist is the Status section above.
 
 ## Rules for workers
 
