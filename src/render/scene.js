@@ -29,7 +29,7 @@
 import * as draw from './draw.js';
 import * as cityMod from '../sim/city.js';
 import {
-  isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, BUILDINGS, ZONE_COLOR,
+  isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
 } from '../sim/core.js';
 
 export const ZOOM_MIN = 0.5;
@@ -132,7 +132,12 @@ export class Scene {
     this.overlay = 'none';
     this.hover = { x: -1, y: -1 }; // tile under the cursor, (-1,-1) off-map
     this.selected = null; // { x, y } tile picked with the inspect tool
+    this.night = 0; // current darkness 0..1 (see nightAmount)
+    this.nightOverride = null; // set with setNightOverride for tests/previews
     this.frameCount = 0;
+    // Sprite/tile renderer (src/render/draw.js). Tests may replace it with
+    // a counting adapter; the scene only relies on the functions existing.
+    this._draw = draw;
     this.time = 0; // last frame time in ms (from frame())
     this.dragging = false; // a tool drag is in progress
     this.panning = false; // a camera drag is in progress
@@ -328,11 +333,13 @@ export class Scene {
 
     // World transform: everything below is drawn in iso world coordinates.
     ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (vw / 2 - cam.x * z), dpr * (vh / 2 - cam.y * z));
+    if (typeof this._draw.setAnimTime === 'function') this._draw.setAnimTime(this.time / 1000);
     const range = this._visibleRange();
     this._drawTiles(city, range);
     if (this.overlay !== 'none') this._drawOverlay(city, range);
     this._drawBuildings(city, range);
     this._drawTraffic(range);
+    this._drawNight(range);
     this._drawCursor(range);
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -377,14 +384,63 @@ export class Scene {
       const row = ty * MAP_W;
       for (let tx = span[0]; tx <= span[1]; tx++) {
         const i = row + tx;
-        draw.drawTile(ctx, (tx - ty) * HW, (tx + ty) * HH, terrain[i], zone[i] || 0, road[i] || 0);
+        this._draw.drawTile(ctx, (tx - ty) * HW, (tx + ty) * HH, terrain[i], zone[i] || 0, road[i] || 0,
+          Scene._roadNeighbors(road, tx, ty));
+      }
+    }
+  }
+
+  // Bitmask of neighbouring road tiles for orienting lane markings:
+  // 1 = north (-ty), 2 = east (+tx), 4 = south (+ty), 8 = west (-tx).
+  static _roadNeighbors(road, tx, ty) {
+    let n = 0;
+    if (ty > 0 && road[(ty - 1) * MAP_W + tx]) n |= 1;
+    if (tx < MAP_W - 1 && road[ty * MAP_W + tx + 1]) n |= 2;
+    if (ty < MAP_H - 1 && road[(ty + 1) * MAP_W + tx]) n |= 4;
+    if (tx > 0 && road[ty * MAP_W + tx - 1]) n |= 8;
+    return n;
+  }
+
+  // Darkness 0..1 for the day/night cycle, from the sim clock: night falls
+  // from 20:00 to 21:00 and lifts from 5:00 to 6:00. Without a clock (or
+  // with an override set for tests/previews) it is always day.
+  nightAmount() {
+    if (Number.isFinite(this.nightOverride)) return clamp(this.nightOverride, 0, 1);
+    const game = this.game;
+    const tick = game && Number.isFinite(game.tick) ? game.tick : null;
+    if (tick === null) return 0;
+    const hour = ((tick % TICKS_PER_DAY) + TICKS_PER_DAY) % TICKS_PER_DAY;
+    if (hour >= 21 || hour < 5) return 1;
+    if (hour >= 20) return hour - 20;
+    if (hour < 6) return 1 - (hour - 5);
+    return 0;
+  }
+
+  setNightOverride(v) {
+    this.nightOverride = Number.isFinite(v) ? clamp(v, 0, 1) : null;
+  }
+
+  // Tint every visible tile by the night darkness (after sprites, so the
+  // whole world darkens uniformly). The cursor stays bright.
+  _drawNight(range) {
+    const darkness = this.nightAmount();
+    this.night = darkness;
+    if (!(darkness > 0) || typeof this._draw.drawTileShade !== 'function') return;
+    const ctx = this.ctx;
+    const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
+    const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const span = Scene._rowSpan(range, ty);
+      if (!span) continue;
+      for (let tx = span[0]; tx <= span[1]; tx++) {
+        this._draw.drawTileShade(ctx, (tx - ty) * HW, (tx + ty) * HH, darkness);
       }
     }
   }
 
   _drawBuildings(city, range) {
     const buildings = city.buildings || [];
-    if (!buildings.length || typeof draw.drawBuilding !== 'function') return;
+    if (!buildings.length || typeof this._draw.drawBuilding !== 'function') return;
     const ctx = this.ctx;
     const hx = this.hover.x, hy = this.hover.y;
     const list = [];
@@ -405,8 +461,9 @@ export class Scene {
       const w = b.w || 1, h = b.h || 1;
       const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
       const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
-      draw.drawBuilding(ctx, p.x, p.y, b, {
+      this._draw.drawBuilding(ctx, p.x, p.y, b, {
         time, powered: b.powered, zone: b.zone, hovered,
+        night: this.nightAmount(), abandoned: b.abandoned,
         zoom: this.camera.zoom,
       });
     }
@@ -414,7 +471,7 @@ export class Scene {
 
   _drawTraffic(range) {
     const traffic = this.game && this.game.traffic;
-    if (!traffic || typeof draw.drawVehicle !== 'function') return;
+    if (!traffic || typeof this._draw.drawVehicle !== 'function') return;
     const agents = traffic.agents || [];
     if (!agents.length) return;
     const ctx = this.ctx;
@@ -422,7 +479,7 @@ export class Scene {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
       const p = isoToScreen(a.x, a.y);
-      draw.drawVehicle(ctx, p.x, p.y, a);
+      this._draw.drawVehicle(ctx, p.x, p.y, a, { time: this.time / 1000 });
     }
   }
 
@@ -545,12 +602,12 @@ export class Scene {
       ctx.strokeStyle = fits ? '#50e678' : '#f04646';
       ctx.setLineDash([]);
       ctx.stroke();
-      if (fits && typeof draw.drawBuilding === 'function') {
+      if (fits && typeof this._draw.drawBuilding === 'function') {
         // Ghost of the building on top of its footprint.
         const c = isoToScreen(hover.x + (w - 1) / 2, hover.y + (h - 1) / 2);
         ctx.globalAlpha = 0.55;
         try {
-          draw.drawBuilding(ctx, c.x, c.y, { ...def, id: -1, type: tool.building, x: hover.x, y: hover.y, w, h, powered: true }, {
+          this._draw.drawBuilding(ctx, c.x, c.y, { ...def, id: -1, type: tool.building, x: hover.x, y: hover.y, w, h, powered: true }, {
             time: this.time / 1000, powered: true, hovered: false, preview: true, zoom: this.camera.zoom,
           });
         } catch (err) {

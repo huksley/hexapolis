@@ -87,6 +87,18 @@ function stubGame() {
   };
 }
 
+// A stand-in for src/render/draw.js that records which tiles, buildings and
+// vehicles the scene hands to the sprite renderer, without drawing anything.
+function countingDraw() {
+  const d = { tiles: [], buildings: [], vehicles: [], shades: 0, animTime: null };
+  d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
+  d.drawBuilding = (ctx, sx, sy, b, opts) => d.buildings.push({ sx, sy, b, opts });
+  d.drawVehicle = (ctx, sx, sy, a, opts) => d.vehicles.push({ sx, sy, a, opts });
+  d.drawTileShade = () => { d.shades++; };
+  d.setAnimTime = (time) => { d.animTime = time; };
+  return d;
+}
+
 function fakeWindow() {
   const t = fakeTarget();
   t.devicePixelRatio = 1;
@@ -470,29 +482,34 @@ test('render runs 60 times without throwing, frameCount increments, tiles and bu
 
 test('culling: zoomed in, far-away tiles and buildings are not drawn', (t) => {
   const { scene, canvas, game } = makeScene(t);
-  const ctx = canvas.getContext();
+  const d = countingDraw();
+  scene._draw = d;
   scene.centerOn(2, 2);
   scene.camera.zoom = 2;
   scene.render();
-  const near = count(ctx, 'beginPath');
+  const near = d.tiles.length;
   assert.ok(near > 0 && near < MAP_W * MAP_H, 'only part of the map is drawn');
-  ctx.calls.length = 0;
+  d.tiles.length = 0;
+  d.buildings.length = 0;
   game.city.buildings.push(
     { id: 9, type: 'house', x: 60, y: 60, w: 1, h: 1 },
     { id: 10, type: 'house', x: 2, y: 2, w: 1, h: 1 },
   );
   scene.render();
-  assert.equal(count(ctx, 'beginPath'), near, 'the far building adds nothing (stub sprite draws a rect)');
+  assert.equal(d.tiles.length, near, 'the far building adds no tiles');
+  assert.equal(d.buildings.length, 1, 'only the near building is handed to the sprite renderer');
+  assert.equal(d.buildings[0].b.id, 10);
   // Zooming out shows more of the map.
-  ctx.calls.length = 0;
+  d.tiles.length = 0;
   scene.camera.zoom = ZOOM_MIN;
   scene.render();
-  assert.ok(count(ctx, 'beginPath') > near);
+  assert.ok(d.tiles.length > near);
 });
 
 test('overlays use the agreed city grids; a missing field gets a neutral tint', (t) => {
   const { scene, canvas, game } = makeScene(t);
   const ctx = canvas.getContext();
+  scene._draw = countingDraw(); // only overlay/cursor diamonds reach the ctx
   for (const name of OVERLAYS) assert.match(OVERLAY_COLORS[name], /^#[0-9a-f]{6}$/i, name);
   scene.setOverlay('nonsense');
   assert.equal(scene.overlay, 'none');
@@ -549,16 +566,75 @@ test('overlays use the agreed city grids; a missing field gets a neutral tint', 
   assert.equal(fills(), base, 'no agents: nothing to show (no neutral tint)');
 });
 
-test('traffic agents are drawn at their tile position through drawVehicle when available', (t) => {
+test('traffic agents are drawn at their tile position through drawVehicle', (t) => {
   const { scene, game } = makeScene(t);
-  // draw.js on main may not export drawVehicle yet: the scene must not throw.
+  const d = countingDraw();
+  scene._draw = d;
   scene.game.traffic = { agents: [{ x: 30.2, y: 31.9, kind: 'car', dir: 1 }] };
-  assert.doesNotThrow(() => scene.render());
-  const calls = [];
-  const saved = scene.game.traffic;
+  scene.frame(2500);
+  assert.equal(d.vehicles.length, 1);
+  const v = d.vehicles[0];
+  const p = isoToScreen(30.2, 31.9);
+  assert.equal(v.sx, p.x);
+  assert.equal(v.sy, p.y);
+  assert.equal(v.a.kind, 'car');
+  assert.equal(v.opts.time, 2.5, 'seconds');
+  assert.equal(d.animTime, 2.5, 'setAnimTime gets the scene time');
+  // A traffic system that is missing must not throw either.
   scene.game.traffic = null;
   assert.doesNotThrow(() => scene.render());
-  scene.game.traffic = saved;
+});
+
+test('graphics wiring: road neighbours, day/night shade and window lighting', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  // Road from (30,30) east to (32,30): ends connect west/east only, the
+  // middle tile both. Neighbours: 1=N(-ty) 2=E(+tx) 4=S(+ty) 8=W(-tx).
+  game.city.road[30 * MAP_W + 30] = 1;
+  game.city.road[30 * MAP_W + 31] = 1;
+  game.city.road[30 * MAP_W + 32] = 1;
+  game.city.road[29 * MAP_W + 31] = 1; // and one to the north of the middle
+  game.city.buildings.push({ id: 1, type: 'house', x: 36, y: 36, w: 1, h: 1, powered: true });
+  game.tick = 22; // hour of day 22:00 -> full night
+  scene.render();
+  const tileAt = (tx, ty) => d.tiles.find((q) => q.sx === (tx - ty) * TILE_W / 2 && q.sy === (tx + ty) * TILE_H / 2);
+  assert.equal(tileAt(30, 30).neighbors, 2, 'west end: east only');
+  assert.equal(tileAt(31, 30).neighbors, 1 | 2 | 8, 'middle: north, east, west');
+  assert.equal(tileAt(32, 30).neighbors, 8, 'east end: west only');
+  assert.equal(tileAt(34, 34).neighbors, 0, 'grass: none');
+  // Night: every visible tile is shaded once and the building is lit.
+  assert.equal(d.shades, d.tiles.length);
+  assert.equal(scene.night, 1);
+  assert.equal(d.buildings.length, 1);
+  assert.equal(d.buildings[0].opts.night, 1);
+  assert.equal(d.buildings[0].opts.powered, true);
+  assert.equal(d.buildings[0].opts.abandoned, undefined);
+  // Noon: no shade, windows dark. Twilight is a fraction.
+  game.tick = 12; // noon
+  d.shades = 0;
+  d.buildings.length = 0;
+  scene.render();
+  assert.equal(d.shades, 0);
+  assert.equal(d.buildings.length, 1);
+  assert.equal(d.buildings[0].opts.night, 0);
+  // Ticks are whole hours: 20:00 is still day, 21:00 is night, 5:00 is
+  // night and 6:00 is day (the transitions run in between).
+  for (const [hour, night] of [[20, 0], [21, 1], [23, 1], [0, 1], [4, 1], [5, 1], [6, 0]]) {
+    game.tick = 3 * 24 + hour;
+    assert.equal(scene.nightAmount(), night, `${hour}:00`);
+  }
+  // An override wins (previews/tests), and clearing it returns to the clock.
+  scene.setNightOverride(0.5);
+  assert.equal(scene.nightAmount(), 0.5);
+  d.shades = 0;
+  d.buildings.length = 0;
+  scene.render();
+  assert.ok(d.shades > 0, 'half dark still shades the tiles');
+  assert.equal(d.buildings[0].opts.night, 0.5);
+  scene.setNightOverride(null);
+  assert.equal(scene.nightAmount(), 0, 'back to the clock (06:00)');
+  assert.equal(d.buildings[0].sx, isoToScreen(36, 36).x, 'sprite anchored at the footprint centre');
 });
 
 test('a missing city never breaks the frame loop', (t) => {
