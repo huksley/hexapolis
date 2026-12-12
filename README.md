@@ -44,8 +44,13 @@ Controls:
 - Space: pause. The speed buttons set 1x, 2x or 3x.
 - Inspect (key 1): click a tile to see its details in the bottom-right panel.
 - Every tool shows its key on its toolbar button.
-- Data views: buttons for power, water, land value, pollution, fire, police
-  and traffic colour the map (Esc returns to the normal view).
+- Data views (buttons at the bottom-left): power, water, land value,
+  pollution, fire, police and traffic colour the map, and a legend along
+  the bottom edge explains the colours. Esc returns to the normal view.
+- A short getting-started hint appears until your first residents move in
+  (or you click "Got it").
+- Budget panel (top-right): funds, and after each month the income,
+  expenses and net result of the month with a breakdown.
 - M mutes the music.
 
 ## Checks
