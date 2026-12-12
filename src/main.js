@@ -5,6 +5,7 @@ import { Scene } from './render/scene.js';
 import { Hud } from './ui/hud.js';
 import { AudioEngine } from './audio/audio.js';
 import { EventBus, TOOLS } from './sim/core.js';
+import { pickMood } from './sim/mood.js';
 
 const app = document.getElementById('app');
 const bus = new EventBus();
@@ -30,6 +31,21 @@ window.addEventListener('keydown', startAudio, { once: true });
 // Tool switching: HUD -> scene, and keep both in sync.
 bus.on('tool', ({ tool }) => scene.setTool(tool));
 
+// Music follows the city: night after dark, busy for a large or fast
+// growing city, otherwise calm.
+let lastPopulation = null;
+let lastMood = null;
+function updateMood() {
+  const c = game.city;
+  const growth = lastPopulation === null ? 0 : c.population - lastPopulation;
+  lastPopulation = c.population;
+  const mood = pickMood({ night: scene.night || 0, population: c.population, growth });
+  if (mood !== lastMood) {
+    lastMood = mood;
+    audio.setMood(mood);
+  }
+}
+
 let last = performance.now();
 let simAccum = 0;
 const STEP_MS = 250; // fixed simulation step: 4 sim-ticks per second
@@ -44,6 +60,7 @@ function loop(now) {
   }
   scene.frame(now);
   hud.update();
+  updateMood();
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
