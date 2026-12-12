@@ -26,7 +26,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, LANDMARKS, makeRng,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
@@ -76,6 +76,90 @@ const WATERFRONT_BONUS = 15;
 const SERVICE_LAND_BONUS = 4;
 const POLLUTION_LAND_PENALTY = 3;
 const PARK_BONUS = { park: 40, plaza: 20, tree: 8 };
+// A landmark lifts its surroundings like a park of the same radius would,
+// but three times as strongly (a Park, the strongest park, gives up to 40).
+export const LANDMARK_LAND_BONUS = 3 * PARK_BONUS.park;
+
+// ---------------------------------------------------------------------------
+// Eras
+//
+// A residential or commercial building earns value every day it stands
+// (buildingValue) and moves up through the ERAS milestones (eraFor). The era
+// only changes how a building looks; growth and density are unaffected.
+
+// The era a building record is entitled to: the highest index whose minValue
+// AND minDensity it meets. Records from older saves carry no value or era;
+// those are read as 0.
+export function eraFor(b) {
+  const value = typeof b?.value === 'number' && Number.isFinite(b.value) ? b.value : 0;
+  const density = b?.density || 0;
+  let era = 0;
+  for (let e = 0; e < ERAS.length; e++) {
+    if (value >= ERAS[e].minValue && density >= ERAS[e].minDensity) era = e;
+  }
+  return era;
+}
+
+// What a live building adds to its value in one in-game day: the people it
+// houses (residential) or the jobs it offers (commercial), scaled by the
+// land value of its origin tile. Anything else earns nothing.
+export function buildingValue(b, city) {
+  if (!b || b.abandoned || !city) return 0;
+  const spec = BUILDINGS[b.type];
+  if (!spec || (spec.zone !== ZONE.RESIDENTIAL && spec.zone !== ZONE.COMMERCIAL)) return 0;
+  const worth = spec.zone === ZONE.COMMERCIAL ? (spec.jobs || 0) : (spec.population || 0);
+  if (!worth || !inBounds(b.x, b.y) || !city.landValue) return 0;
+  const lv = city.landValue[b.y * MAP_W + b.x];
+  return worth * (Number.isFinite(lv) && lv > 0 ? lv : 0) / 100;
+}
+
+// '1890', '1922', ... for the info panel and the HUD; '1890' for bad input
+// (anything that is not an era index 0..ERAS.length-1).
+export function eraLabel(era) {
+  const e = Number(era);
+  return ERAS[Number.isInteger(e) && e >= 0 && e < ERAS.length ? e : 0].label;
+}
+
+// ---------------------------------------------------------------------------
+// Landmark unlocks
+//
+// A landmark can be built once the city meets every condition of its UNLOCKS
+// entry (population, jobs and the number of landmarks already standing) and
+// no landmark of that type exists yet. The conditions are checked against
+// city.population / city.jobs / city.landmarks, which recompute() refreshes.
+
+export function landmarkUnlocked(city, type) {
+  return lockedReason(city, type) === null;
+}
+
+// Why a landmark cannot be built now, or null when it can. The first unmet
+// condition wins, in the order population, jobs, landmarks; a landmark of
+// this type that already stands (even as a ruin) blocks a second one.
+export function lockedReason(city, type) {
+  const unlock = UNLOCKS[type];
+  if (!unlock || !city) return 'unknown';
+  const have = (k) => (typeof city[k] === 'number' && Number.isFinite(city[k]) ? city[k] : 0);
+  if (have('population') < (unlock.population || 0)) return 'population';
+  if (have('jobs') < (unlock.jobs || 0)) return 'jobs';
+  if (have('landmarks') < (unlock.landmarks || 0)) return 'landmarks';
+  if (hasLandmark(city, type)) return 'built';
+  return null;
+}
+
+// [have, need] for each condition; need is 0 where the unlock asks for nothing.
+export function landmarkProgress(city, type) {
+  const unlock = UNLOCKS[type] || {};
+  const have = (k) => (city && typeof city[k] === 'number' && Number.isFinite(city[k]) ? city[k] : 0);
+  return {
+    population: [have('population'), unlock.population || 0],
+    jobs: [have('jobs'), unlock.jobs || 0],
+    landmarks: [have('landmarks'), unlock.landmarks || 0],
+  };
+}
+
+export function hasLandmark(city, type) {
+  return !!(city && city.buildings && city.buildings.some((b) => b && b.type === type && BUILDINGS[b.type]?.kind === 'landmark'));
+}
 
 // ---------------------------------------------------------------------------
 // Terrain
@@ -355,7 +439,7 @@ function clearFootprint(city, b) {
   }
 }
 
-function insertBuilding(city, type, x, y, id) {
+function insertBuilding(city, type, x, y, id, carry) {
   const spec = BUILDINGS[type];
   const b = {
     id, type, kind: spec.kind, zone: spec.zone || null,
@@ -366,6 +450,12 @@ function insertBuilding(city, type, x, y, id) {
     unpoweredDays: 0, unwateredDays: 0,
     abandoned: false, abandonedDays: 0,
   };
+  // Every new record starts a ledger: `value` is what the building has
+  // earned so far and `era` the look it is entitled to (see eraFor). A
+  // levelup passes the old building as `carry` so the grown building keeps
+  // its value and its era.
+  b.value = carry && typeof carry.value === 'number' && Number.isFinite(carry.value) ? Math.max(0, carry.value) : 0;
+  b.era = carry?.era || 0;
   for (let ty = y; ty < y + b.h; ty++) {
     for (let tx = x; tx < x + b.w; tx++) {
       const i = ty * MAP_W + tx;
@@ -491,11 +581,12 @@ export function recompute(city) {
   powerCover.fill(0); waterCover.fill(0); parkCover.fill(0);
   for (const k in city.serviceCover) city.serviceCover[k].fill(0);
 
-  let supply = 0, demand = 0, population = 0, jobs = 0;
+  let supply = 0, demand = 0, population = 0, jobs = 0, landmarks = 0;
   const consumers = [], waterUsers = [];
   for (const b of buildings) {
     const spec = BUILDINGS[b.type];
     if (!spec) continue;
+    if (spec.kind === 'landmark' && !b.abandoned) landmarks++;
     b.powered = spec.power >= 0;
     b.watered = true;
     if (spec.power > 0) {
@@ -570,6 +661,11 @@ export function recompute(city) {
       const bonus = PARK_BONUS[b.type];
       forEachNear(b.x, b.y, b.w, b.h, r, (tx, ty, i, d) => { lv[i] += bonus * (1 - d / (r + 1)); });
     }
+    // A landmark lifts the land around it the way a park does (same radius
+    // falloff), about three times as strongly.
+    if (spec.kind === 'landmark') {
+      forEachNear(b.x, b.y, b.w, b.h, r, (tx, ty, i, d) => { lv[i] += LANDMARK_LAND_BONUS * (1 - d / (r + 1)); });
+    }
     if (spec.service && b.powered) {
       forEachNear(b.x, b.y, b.w, b.h, r, (tx, ty, i, d) => { lv[i] += SERVICE_LAND_BONUS * (1 - d / (r + 1)); });
     }
@@ -601,6 +697,7 @@ export function recompute(city) {
   city.waterSupply.demand = wDemand;
   city.population = population;
   city.jobs = jobs;
+  city.landmarks = landmarks;
   computeHappiness(city);
   return city;
 }
@@ -639,7 +736,14 @@ function computeHappiness(city) {
   for (const k in h) h[k] = popW ? svcW[k] / popW : 0;
   const parks = allW ? parkW / allW : 0;
 
+  // Civic pride: every landmark still standing adds its `pride` points.
+  let pride = 0;
+  for (const b of city.buildings) {
+    if (!b.abandoned && BUILDINGS[b.type]?.kind === 'landmark') pride += BUILDINGS[b.type].pride || 0;
+  }
+
   let score = 60;
+  score += pride;
   if (liveW > 0) {
     score -= 25 * (unpoweredW / liveW);
     score -= 15 * (unwateredW / liveW);
@@ -660,6 +764,7 @@ function computeHappiness(city) {
 // Growth: called once per in-game day. Returns the list of changes so the
 // Game can turn them into bus events:
 //   { kind: 'grown' | 'levelup' | 'abandoned' | 'demolished', b, type, x, y }
+//   { kind: 'era', b, type, x, y, era }   a zone building moved to a new era
 
 function roadAccess(city, x, y, w, h) {
   for (let ty = y - 1; ty <= y + h; ty++) {
@@ -770,6 +875,21 @@ export function growStep(city) {
     changes.push({ kind: 'demolished', b, type: b.type, x: b.x, y: b.y });
   }
 
+  // Eras: every live home or shop earns value for the day and moves up to
+  // the era its value and density entitle it to (never back down). Records
+  // from older saves carry no value or era; they start from 0 here.
+  for (const b of city.buildings) {
+    if (!Number.isFinite(b.value)) b.value = 0; // records from older saves
+    if (!Number.isFinite(b.era)) b.era = 0;
+    if (b.abandoned) continue;
+    b.value += buildingValue(b, city);
+    const era = eraFor(b);
+    if (era > (b.era || 0)) {
+      b.era = era;
+      changes.push({ kind: 'era', b, type: b.type, x: b.x, y: b.y, era });
+    }
+  }
+
   const demand = demandFactors(city);
   const chanceScale = GROWTH.BASE_CHANCE * (0.5 + city.happiness / 200);
   let sparePower = city.power.supply - city.power.demand;
@@ -838,7 +958,8 @@ export function growStep(city) {
     for (const v of swallowed) {
       if (removeBuilding(city, v)) changes.push({ kind: 'demolished', b: v, type: v.type, x: v.x, y: v.y, merged: true });
     }
-    const nb = insertBuilding(city, next, ax, ay, b.id);
+    // The grown building inherits the old one's ledger (value and era).
+    const nb = insertBuilding(city, next, ax, ay, b.id, b);
     sparePower += ns.power - spec.power;
     upgraded++;
     changes.push({ kind: 'levelup', b: nb, type: next, x: ax, y: ay, from: b.type });
