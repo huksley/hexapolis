@@ -52,7 +52,7 @@ export function zoneName(id) { return ZONE_NAMES[id] || ZONE.NONE; }
 
 // Tuning knobs for growth, abandonment and the economy (per month).
 export const GROWTH = Object.freeze({
-  BASE_CHANCE: 0.25,            // chance per zoned tile per day at demand 1, happiness 100
+  BASE_CHANCE: 0.3,             // chance per zoned tile per day at demand 1, happiness 100
   MAX_NEW_PER_DAY: 20,
   MAX_UPGRADES_PER_DAY: 10,
   MIN_LAND_VALUE: [0, 0, 45, 60], // lowest land value that allows density 1..3
@@ -219,21 +219,18 @@ export function createCity(seed = 1) {
 // shifted to fit the terrain) and never costs money. The map centre is always
 // flat grass (generateTerrain keeps a 17x17 patch), so the village normally
 // sits exactly there; a spiral search over nearby offsets keeps it on land
-// and off rock for any map.
+// and off the water for any map.
 
 export const STARTER_TOWN = Object.freeze({ w: 12, h: 6 }); // bounding box of the layout below
 
-// Layout, relative to the top-left of the village bounding box:
-//   row 0     . . . . . W . . . . . .     W wind turbine
-//   row 1     h h h h h h h h h h h h     h residential zone (north side)
-//   row 2     p R R R R R R R R R R p     R road, p pipe (also under the road)
-//   row 3     . h h h h h h P h h h .     h residential zone; P = zone + pipe
-//   row 4     . . . . . . . p . . . .     p short pipe feeding the tower
-//   row 5     . . . . . . . T . . . .     T water tower
+// Layout (12 x 6), relative to the top-left of the village bounding box:
+//   W wind turbine   T water tower   R road   p pipe   h residential zone
+//   P a zoned lot with a pipe on it (the stub to the tower passes through it)
 // The pipe runs the whole length of the street, under it, and one tile beyond
 // each end; a stub through the south row joins the water tower to the street.
 // Every lot in rows 1 and 3 touches the road (road access) and is adjacent
 // to the pipe underneath it (water). The turbine stands north of the lots.
+// `city.starter` records the bounding box so tests and tools can find it.
 const STARTER_LAYOUT = Object.freeze([
   '.....W......',
   '.hhhhhhhhhh.',
@@ -246,13 +243,14 @@ const STARTER_RADIUS = 6; // how far from the centre the village may be shifted 
 
 export function plantStarterTown(city) {
   const rows = STARTER_LAYOUT, H = rows.length, W = rows[0].length;
-  const land = (x, y) => inBounds(x, y) && city.terrain[y * MAP_W + x] !== TILE.WATER
-    && city.terrain[y * MAP_W + x] !== TILE.ROCK && !city.footprint[y * MAP_W + x];
+  // Buildable like canBuildAt: water blocks, rock does not.
+  const land = (x, y) => inBounds(x, y) && city.terrain[y * MAP_W + x] !== TILE.WATER && !city.footprint[y * MAP_W + x];
   const siteIsClear = (x0, y0) => {
     for (let dy = 0; dy < H; dy++) for (let dx = 0; dx < W; dx++) if (!land(x0 + dx, y0 + dy)) return false;
     return true;
   };
-  // Prefer the exact centre; spiral outwards in whole tiles if needed.
+  // Prefer the exact centre; spiral outwards in whole tiles if needed. If
+  // nothing fits, the centre is used and water tiles are simply skipped.
   let x0 = CX - Math.floor(W / 2), y0 = CY - Math.floor(H / 2);
   if (!siteIsClear(x0, y0)) {
     outer:

@@ -471,13 +471,13 @@ test('the starter town is deterministic, on land, free and grows on its own', ()
 
     const s = a.starter;
     assert.ok(s && s.w === STARTER_TOWN.w && s.h === STARTER_TOWN.h, 'village bounding box');
-    // Every road, pipe and zoned tile is on land, nothing on rock or water.
+    // Every road, pipe and zoned tile is on dry land (never water).
     let roads = 0, pipes = 0, zones = 0;
     for (let y = 0; y < MAP_H; y++) {
       for (let x = 0; x < MAP_W; x++) {
         const i = idx(x, y);
         if (a.road[i] || a.water[i] || a.zone[i]) {
-          assert.ok(a.terrain[i] !== TILE.WATER && a.terrain[i] !== TILE.ROCK, `seed ${seed}: (${x},${y}) is buildable land`);
+          assert.ok(a.terrain[i] !== TILE.WATER, `seed ${seed}: (${x},${y}) is dry land`);
           assert.ok(x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h, `seed ${seed}: (${x},${y}) inside the village`);
         }
         roads += a.road[i]; pipes += a.water[i]; zones += a.zone[i];
@@ -496,6 +496,18 @@ test('the starter town is deterministic, on land, free and grows on its own', ()
   const c7 = createCity(7), c42 = createCity(42);
   assert.equal(Array.from(c7.road).join(''), Array.from(c42.road).join(''));
   assert.equal(Array.from(c7.zone).join(''), Array.from(c42.zone).join(''));
+});
+
+test('plantStarterTown never lands on water, even with a flooded centre', () => {
+  const city = blankCity(3);
+  for (let y = CY - 7; y <= CY + 7; y++) for (let x = CX - 7; x <= CX + 7; x++) city.terrain[idx(x, y)] = (x + y) % 2 ? TILE.WATER : TILE.ROCK;
+  plantStarterTown(city);
+  recompute(city);
+  for (let i = 0; i < MAP_W * MAP_H; i++) {
+    if (city.road[i] || city.water[i] || city.zone[i]) assert.notEqual(city.terrain[i], TILE.WATER, 'nothing on water');
+  }
+  assert.ok(count(city.road) > 0 && count(city.zone) > 0, 'a partial village is still planted');
+  assert.ok(city.buildings.every((b) => city.terrain[idx(b.x, b.y)] !== TILE.WATER), 'utilities on dry land');
 });
 
 test('plantStarterTown is idempotent with respect to funds and can be re-planted', () => {
