@@ -7,7 +7,7 @@ import {
   setGridVisible, setDetail,
 } from '../src/render/draw.js';
 import { setSprites as setBuildingSprites, spriteCount, paintedSprites } from '../src/render/buildings.js';
-import { setSprites, spriteCount as vehicleSpriteCount } from '../src/render/vehicles.js';
+import { setSprites, spriteCount as vehicleSpriteCount, FRAMES } from '../src/render/vehicles.js';
 
 // Mock 2D context: records every call and every property assignment
 // (fillStyle, lineWidth, globalAlpha...) in order.
@@ -386,35 +386,35 @@ test('vehicles point their nose the way they travel, lit side to the upper left'
       let k = 0; for (const c of vehiclePixels(m).values()) if (c === colour) k++;
       return k;
     };
-    // The long side facing the viewer (+t face, sampled at its middle) is
-    // the lit body tone for east/west and the shaded tone for north/south.
-    const sidePixel = (dir) => {
+    // The long side facing the viewer (+t face) is the lit body tone for
+    // east/west and the shaded tone for north/south (light from the upper left).
+    // Sample the whole face from the travel frame (FRAMES) and take the
+    // dominant colour: the truck's ribs and the car's windows cover single px.
+    const sideTone = (dir, t, s0, s1, z0, z1) => {
       const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind, dir }, {});
-      const g = vehiclePixels(m);
-      // the body's +t face just above the wheels (below the cabin windows);
-      // the truck's container is behind its cab, so sample it further back
-      // (between the ribs, above the chassis)
-      // (mirrored for west/north, where the container is on the other side)
-      const k = (dir === 0 || dir === 3) ? -1 : 1;
-      const samples = kind === 'truck'
-        ? [[-7, -1], [-7, 0], [-4, -1], [-4, 0], [-7, 1], [-4, 1], [-10, 0], [-2, 0]].map(([x, y]) => [k * x, y])
-        : [[0, 1], [1, 1], [-1, 1], [2, 1], [-2, 1], [0, 2], [1, 2], [-1, 2], [2, 2], [-2, 2]].map(([x, y]) => [k * x, y]);
-      for (const [ddx, ddy] of samples) {
-        const c = g.get(`${ddx},${ddy}`);
-        if (c && c !== C.shadow) return c;
+      const g = vehiclePixels(m), f = FRAMES[dir], tally = new Map();
+      for (let s = s0; s <= s1; s += 0.25) {
+        for (let z = z0; z <= z1; z += 0.25) {
+          const x = Math.round(s * f.s[0] + t * f.t[0]), y = Math.round(s * f.s[1] + t * f.t[1] - z);
+          const c = g.get(`${x},${y}`);
+          if (c && isOpaquePalette(c)) tally.set(c, (tally.get(c) || 0) + 1);
+        }
       }
-      return null;
+      return [...tally].sort((a, b) => b[1] - a[1]).map(([c]) => c);
     };
+    const dominant = (dir, ...face) => sideTone(dir, ...face)[0];
     if (kind === 'car') {
-      assert.equal(sidePixel(1), CAR_COLORS[0], 'car east: the visible long side is lit');
-      assert.equal(sidePixel(3), CAR_COLORS[0], 'car west: the visible long side is lit');
-      assert.equal(sidePixel(0), C.roofRedDark, 'car north: the visible long side is shaded');
-      assert.equal(sidePixel(2), C.roofRedDark, 'car south: the visible long side is shaded');
+      // body side below the cabin windows
+      assert.equal(dominant(1, 1.75, -3, 3, 0.5, 2.5), CAR_COLORS[0], 'car east: the visible long side is lit');
+      assert.equal(dominant(3, 1.75, -3, 3, 0.5, 2.5), CAR_COLORS[0], 'car west: the visible long side is lit');
+      assert.equal(dominant(0, 1.75, -3, 3, 0.5, 2.5), C.roofRedDark, 'car north: the visible long side is shaded');
+      assert.equal(dominant(2, 1.75, -3, 3, 0.5, 2.5), C.roofRedDark, 'car south: the visible long side is shaded');
     } else {
-      assert.equal(sidePixel(1), C.wallWhiteMid, 'truck east: the visible container side is lit');
-      assert.equal(sidePixel(3), C.wallWhiteMid, 'truck west: the visible container side is lit');
-      assert.equal(sidePixel(0), C.wallWhiteShade, 'truck north: the visible container side is shaded');
-      assert.equal(sidePixel(2), C.wallWhiteShade, 'truck south: the visible container side is shaded');
+      // container side between the chassis and the roof
+      assert.equal(dominant(1, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteMid, 'truck east: the visible container side is lit');
+      assert.equal(dominant(3, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteMid, 'truck west: the visible container side is lit');
+      assert.equal(dominant(0, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteShade, 'truck north: the visible container side is shaded');
+      assert.equal(dominant(2, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteShade, 'truck south: the visible container side is shaded');
     }
   }
   // The red tail light is shown only when the back faces the viewer
