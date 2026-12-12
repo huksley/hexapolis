@@ -43,13 +43,22 @@ One line per deliverable; ticked only when merged and checked on main.
 Direction: `.agents/skills/pixel-art-iso/SKILL.md`. 2:1 step lines, 32x16 px
 ground diamonds, a fixed palette in `src/render/palette.js`, nearest-neighbour
 scaling, procedural sprites cached per (type, era, density, night). The game
-stays playable at every step; old sprites are replaced tile type by tile type.
+stays playable at every step; old sprites are replaced module by module.
 
-- [ ] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@quebeclion7)
-- [ ] art: building cuboids with era facades and roofs, the six landmark sprites, night window lighting, sprite cache (@quebeclion7)
-- [ ] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@quebeclion7)
-- [ ] art: renderer changed to the pixel grid (backbuffer, integer zoom, pixel-snapped sprites and camera) (@quebeclion7)
-- [ ] art: look verified on a saved PNG (2:1 edges, palette-only colours, readability at 1x and 2x) (@quebeclion7)
+The renderer is split into modules (draw.js is only the public facade):
+
+    src/render/palette.js    shared colours              (terrain bee)
+    src/render/geometry.js   tile-space helpers          (terrain bee)
+    src/render/tiles.js      ground tiles, roads, grid   (terrain bee)
+    src/render/buildings.js  buildings, landmarks        (building bee)
+    src/render/vehicles.js   cars, trucks, people        (building bee)
+    src/render/scene.js      camera, input, backbuffer   (terrain bee)
+
+- [ ] art: pixel grid rendering: low-res backbuffer, integer zoom, pixel-snapped camera, imageSmoothingEnabled=false (@terrapin2)
+- [ ] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@terrapin2)
+- [ ] art: building cuboids with era facades (b.era 0..5) and roofs, the six landmark sprites, night window lighting, sprite cache (@otterholt3)
+- [ ] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@otterholt3)
+- [ ] era shown in the tile info panel (eraLabel from src/sim/city.js) (@queen)
 
 ## Architecture
 
