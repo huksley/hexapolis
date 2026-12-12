@@ -1,0 +1,13 @@
+{
+  "name": "citysim",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Isometric city simulator built by a hive of agents.",
+  "type": "module",
+  "script-shell": "bash",
+  "scripts": {
+    "start": "node tools/serve.js",
+    "smoke": "node tools/smoke.js",
+    "test": "node --test \"test/**/*.test.js\""
+  }
+}
