@@ -33,7 +33,7 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] a placement that fails says why (toast with the reason) (@queen)
 - [x] eras: commercial and residential buildings earn value over time and change their look through San Francisco eras 1922 → 1940 → 1980 → 2000 → 2026 (@sim2)
 - [x] landmarks: Salesforce Tower, Transamerica Pyramid, Ferry Building, Coit Tower, Painted Ladies, Palace of Fine Arts; unlock as the city grows and are then placeable (@rapidreef6)
-- [ ] era and landmark sprites: a facade per era, the six landmarks (merged with the art items below)
+- [x] era and landmark sprites: a facade per era, the six landmarks (merged with the art items below)
 - [x] start/pause menu (Esc): Resume, New game (old village / San Francisco 2026 downtown), Save now, Load, Settings (@queen)
 - [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
@@ -56,8 +56,8 @@ The renderer is split into modules (draw.js is only the public facade):
 
 - [x] art: pixel grid rendering: low-res backbuffer, integer zoom, pixel-snapped camera, imageSmoothingEnabled=false (@richwick8)
 - [x] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@richwick8)
-- [ ] art: building cuboids with era facades (b.era 0..5) and roofs, the six landmark sprites, night window lighting, sprite cache (@slymast9)
-- [ ] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@slymast9)
+- [x] art: building cuboids with era facades (b.era 0..5) and roofs, the six landmark sprites, night window lighting, sprite cache (@slymast9)
+- [x] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@slymast9)
 - [x] era shown in the tile info panel (eraLabel from src/sim/city.js) (@queen)
 
 ## Architecture
