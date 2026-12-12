@@ -42,6 +42,9 @@ Controls:
 - Left drag: use the selected tool. Right or middle drag, arrow keys or
   WASD: pan. Mouse wheel: zoom.
 - Space: pause. The speed buttons set 1x, 2x or 3x.
+- Settings (the gear button at the top right): music, sound effects,
+  detailed shadows, the day/night cycle and the tile grid. Choices are
+  remembered between visits.
 - Inspect (key 1): click a tile to see its details in the bottom-right panel.
 - Every tool shows its key on its toolbar button.
 - Data views (buttons at the bottom-left): power, water, land value,
@@ -51,7 +54,7 @@ Controls:
   (or you click "Got it").
 - Budget panel (top-right): funds, and after each month the income,
   expenses and net result of the month with a breakdown.
-- M mutes the music.
+- Esc closes the settings sheet and returns from a data view to the map.
 
 ## Checks
 

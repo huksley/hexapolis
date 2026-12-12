@@ -177,7 +177,7 @@ test('toolbar helpers: groups, shortcuts and labels', () => {
   assert.equal(keyForIndex(-1), null);
   assert.equal(new Set(HUD_TOOLS.map((t) => t.key)).size, HUD_TOOLS.length, 'every tool has its own key');
   assert.ok(HUD_TOOLS.every((t) => typeof t.key === 'string' && t.key.length === 1), 'every tool has a one-character key');
-  // Keys must not fight the pan keys (w, a, s, d) or the mute key (m).
+  // Keys must not fight the pan keys (w, a, s, d); m stays free for "map".
   for (const k of ['w', 'a', 's', 'd', 'm']) assert.equal(keyForTool(TOOLS.find((t) => t.key === k)?.id) ?? null, null, 'key ' + k + ' is reserved');
 });
 

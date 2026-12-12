@@ -323,7 +323,7 @@ export class Hud {
     this.ui = {
       funds: q('.js-funds'), population: q('.js-pop'), jobs: q('.js-jobs'),
       happiness: q('.js-happy'), power: q('.js-power'), water: q('.js-water'),
-      date: q('.js-date'), speed: q('.js-speed'), mute: q('.js-mute'),
+      date: q('.js-date'), speed: q('.js-speed'),
       toolbar: q('.js-toolbar'),
       info: q('.hud-info'), infoBody: q('.js-info-body'),
       budget: q('.js-budget'), notes: q('.js-notes'), toasts: q('.js-toasts'),
@@ -339,8 +339,6 @@ export class Hud {
     this.applySettings();
     this._buildViews();
     this._buildCoach();
-    this.ui.mute.addEventListener('mousedown', (e) => e.preventDefault());
-    this.ui.mute.addEventListener('click', () => this._toggleMute());
     this._bindKeys();
 
     this.bus.on('alert', (a) => this.notify(a?.text ?? String(a), a?.level || 'info'));
@@ -377,7 +375,6 @@ export class Hud {
         <div class="hud-clock">
           <span class="hud-date js-date">—</span>
           <div class="hud-speed js-speed" role="group" aria-label="Game speed"></div>
-          <button class="hud-btn hud-mute js-mute" type="button" title="Mute audio (M)" aria-pressed="false">🔇</button>
           <button class="hud-btn hud-gear js-gear" type="button" title="Settings" aria-haspopup="dialog" aria-expanded="false">⚙️</button>
         </div>
       </header>
@@ -628,7 +625,6 @@ export class Hud {
     // Power/water shortage tinting.
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
-    this._syncMute();
     this._syncView();
     this._renderCoach();
     this._renderInfo();
@@ -674,26 +670,6 @@ export class Hud {
     const name = activeViewName(this._scene());
     if (name === this.view) return;
     this.setView(name);
-  }
-
-  _audio() {
-    return this.game?.audio || (typeof window !== 'undefined' && window.citysim?.audio) || null;
-  }
-
-  // Reflects the audio engine's mute state on the button (DOM write on change only).
-  _syncMute() {
-    const audio = this._audio();
-    if (!audio || typeof audio.muted !== 'boolean') return;
-    if (this.cache.get('muted') === audio.muted) return;
-    this._showMute(audio.muted);
-  }
-
-  _showMute(muted) {
-    this.cache.set('muted', muted);
-    this.ui.mute.classList.toggle('is-active', muted);
-    this.ui.mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
-    this.ui.mute.title = muted ? 'Unmute audio (M)' : 'Mute audio (M)';
-    this.ui.mute.textContent = muted ? '🔈' : '🔇';
   }
 
   // ---------- settings ----------
@@ -764,16 +740,6 @@ export class Hud {
 
   _toggleSettings() {
     this._showSettings(this.ui.settings.hidden);
-  }
-
-  _toggleMute() {
-    const audio = this._audio();
-    let muted;
-    if (audio && typeof audio.toggleMute === 'function') muted = !!audio.toggleMute();
-    else if (audio) muted = audio.muted = !audio.muted;
-    else muted = this.cache.get('muted') !== true; // no engine yet: remember locally
-    this._showMute(muted);
-    this.toast(muted ? 'Audio muted' : 'Audio on', 'info');
   }
 
   _onMonth(p) {
@@ -864,8 +830,8 @@ export class Hud {
 
   _bindKeys() {
     // Keyboard: the scene owns tool shortcuts (number keys). The HUD only
-    // handles Space (pause) and M (mute) for the buttons it draws, and it
-    // backs off if another handler already claimed the key
+    // handles Space (pause) and Escape (close panel / back to the normal
+    // view), and it backs off if another handler already claimed the key
     // (e.defaultPrevented or an e.__claimed marker set by the scene).
     this._keyHandler = (e) => {
       if (e.defaultPrevented || e.__claimed) return;
@@ -877,14 +843,15 @@ export class Hud {
         e.preventDefault();
         e.__claimed = true;
         this._togglePause();
-      } else if (k === 'm' || k === 'M') {
-        e.__claimed = true;
-        this._toggleMute();
       } else if (k === 'Escape') {
-        // Back to the normal view. The scene also listens for Escape
-        // (deselect) and does not claim it, so both happen; the HUD only
-        // acts when a data view is showing and never inside a text input.
-        if (this.view && this.view !== 'none') {
+        // Back to the normal view, or close the settings sheet. The scene
+        // also listens for Escape (deselect) and does not claim it, so both
+        // happen; the HUD only acts when a data view is showing and never
+        // inside a text input.
+        if (!this.ui.settings.hidden) {
+          e.__claimed = true;
+          this._showSettings(false);
+        } else if (this.view && this.view !== 'none') {
           e.__claimed = true;
           this.selectView('none');
         }

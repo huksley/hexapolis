@@ -37,6 +37,7 @@ const ALL_TILES = Object.values(TILE);
 const ALL_TYPES = Object.keys(BUILDINGS);
 
 test('every TILE value draws a tile without throwing', () => {
+  setGridVisible(true); // ground fill + outline; the outline is a player setting
   for (const tile of ALL_TILES) {
     const m = mockCtx();
     drawTile(m.ctx, 100.5, 50.5, tile, 0, false);
@@ -138,6 +139,7 @@ test('roads draw asphalt and a lane marking; neighbors orient the dashes', () =>
   assert.ok(m0.calls.some(([k, a]) => k === 'fillRect' && a[2] === 4 && a[3] === 2), 'center dot');
   assert.ok(Math.sign(ew[1][0] - ew[0][0]) === Math.sign(ew[1][1] - ew[0][1]), 'ew dash runs down-right');
   assert.ok(Math.sign(ns[1][0] - ns[0][0]) !== Math.sign(ns[1][1] - ns[0][1]), 'ns dash runs down-left');
+  setGridVisible(false); // back to the shipped default for the tests below
 });
 
 test('drawTileShade darkens a tile by 0..1', () => {
