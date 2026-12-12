@@ -21,7 +21,7 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] HUD: top bar, grouped toolbar, tile info panel, budget and notifications, toasts (@icyfox8)
 - [x] audio: generative town theme, moods, build/demolish/level-up/alert sfx (@deftcod5)
 - [x] traffic: cars, trucks and pedestrians on the road network, congestion stat (@purelime3)
-- [ ] sim: terrain, zoning, growth, power/water, services, budget, commands (@gladfig7)
+- [x] sim: terrain, zoning, growth, power/water, services, budget, commands (@gladfig7)
 - [ ] graphics: procedural terrain tiles and building/vehicle sprites (@boldcog9)
 - [ ] scene: isometric camera, render order, mouse/keyboard input to commands (@swiftroot8)
 - [ ] glue and polish: wire audio mood to city state, minimap or overlays, README (@queen)
