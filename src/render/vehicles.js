@@ -1,76 +1,224 @@
 // Vehicles and pedestrians as isometric pixel art on the pixel grid
 // (art direction: .agents/skills/pixel-art-iso/SKILL.md, docs/art-terrain.md).
 //
-// A vehicle is a small sprite: 14x8 px for a car (in its longest direction),
-// 18x10 for a truck, 5x8 for a pedestrian. Sprites are painted once per
-// (kind, dir, colour, frame) into a palette-only pixel buffer and blitted
-// like buildings.js does: an offscreen canvas + drawImage in the browser,
-// horizontal runs of whole art px (fillRect in even world units) under node.
+// A vehicle is a small iso box along the road with a cabin: car 14x8 px,
+// truck 18x10 px, pedestrian 5x8 px (longest direction, art px). Every sprite
+// is painted ONCE per (kind, dir, colour, frame) into a PixBuf (1 cell =
+// 1 art px, palette colours only) and blitted like buildings.js does: an
+// offscreen canvas + one drawImage in the browser, horizontal runs of whole
+// art px (fillRect in even world units) under node.
+//
 // Directions: 0 = north (-b), 1 = east (+a), 2 = south (+b), 3 = west (-a).
-// A sprite is painted heading east (along +a) and rotated by swapping the
-// axes (dir 0/2) or mirrored (dir 3), so the lit face always faces upper left.
+// Every direction is painted directly in its own travel frame (see FRAMES),
+// so the lit side always faces the upper left and the nose always points
+// the way of travel; nothing is transposed or colour-swapped afterwards.
 import { C, CAR_COLORS, PED_COLORS } from './palette.js';
-import { PixBuf, cuboid, rowSpan } from './buildings.js';
+import { PixBuf } from './buildings.js';
 
-// Darker / lighter partners of the car colours, all palette tones.
 const DARKER = {
-  [C.roofRed]: C.roofRedDark, [C.roofBlue]: C.roofBlueDark, [C.gold]: C.goldDark, [C.wallWhite]: C.wallWhiteShade,
-  [C.steel]: C.steelDark, [C.foliage]: C.foliageDark, [C.windowDark]: C.windowDark, [C.brickDark]: C.brickShade,
+  [C.roofRed]: C.roofRedDark, [C.roofBlue]: C.roofBlueDark, [C.gold]: C.goldDark,
+  [C.wallWhite]: C.wallWhiteShade, [C.steel]: C.steelDark, [C.foliage]: C.foliageDark,
+  [C.windowDark]: C.brickShade,
 };
 const LIGHTER = {
-  [C.roofRed]: C.copper, [C.roofBlue]: C.glassDark, [C.gold]: C.windowLit, [C.wallWhite]: C.wallWhite,
-  [C.steel]: C.pavement, [C.foliage]: C.forestLight, [C.windowDark]: C.steelDark, [C.brickDark]: C.brick,
+  [C.roofRed]: C.brick, [C.roofBlue]: C.glassDark, [C.gold]: C.windowLit,
+  [C.wallWhite]: C.wallWhite, [C.steel]: C.rockLight, [C.foliage]: C.forestLight,
+  [C.windowDark]: C.steelDark,
 };
-const darker = (c) => DARKER[c] || C.steelDark;
-const lighter = (c) => LIGHTER[c] || C.rockLight;
+export const darker = (c) => DARKER[c] || C.steelDark;
+export const lighter = (c) => LIGHTER[c] || C.rockLight;
 
-// Car heading +a (east): 14 px long, 7 px wide: a low box with a cabin.
-function carSprite(buf, color) {
-  const lit = color, dark = darker(color), top = lighter(color);
-  buf.span(1, -6, 8, C.shadow); buf.span(2, -5, 8, C.shadow); // shadow (translucent)
-  // wheels peeking out below the body on both visible sides
-  buf.rect(-5, -1, -3, 1, C.windowDark); buf.rect(3, -1, 5, 1, C.windowDark);
-  // body (2 px tall), cabin (3 px) with windows on both visible faces
-  cuboid(buf, 0, 0, 0.875, 0.4375, 1, 3, [lit, dark], top, null);
-  cuboid(buf, 0, 0, 0.5, 0.4375, 3, 6, [C.windowDark, C.windowDark], top, null);
-  // windshield and side window on the lit face, head/tail lights
-  const sL = rowSpan(0.5, 0.4375, 0);
-  buf.span(-5, sL[0] + 1, sL[0] + 4, C.glass);
-  buf.span(-4, sL[0] + 1, sL[0] + 4, C.glass);
-  buf.set(7, -2, C.gold); buf.set(-7, -2, C.roofRed);
+// ---------------------------------------------------------------------------
+// Travel-frame geometry
+// ---------------------------------------------------------------------------
+// A vehicle is described in a travel frame: s along the road (+s toward the
+// nose), t across it (+t toward the viewer). Each direction has its own pair
+// of 2:1 step vectors (art px per unit):
+//   east   s = (2, 1)   t = (-2, 1)      west   s = (-2, -1)  t = (-2, 1)
+//   south  s = (-2, 1)  t = (2, 1)       north  s = (2, -1)   t = (2, 1)
+// The +t face (the long side toward the viewer) is lit for east/west and
+// shaded for north/south; the visible end face is the nose for east/south
+// and the tail for west/north. So every direction is painted directly with
+// the right tones and nothing is transposed or colour-swapped afterwards.
+
+export const FRAMES = [
+  { s: [2, -1], t: [2, 1], end: 'tail' },   // 0 north (-b)
+  { s: [2, 1], t: [-2, 1], end: 'nose' },  // 1 east (+a)
+  { s: [-2, 1], t: [2, 1], end: 'nose' },  // 2 south (+b)
+  { s: [-2, -1], t: [-2, 1], end: 'tail' }, // 3 west (-a)
+];
+
+// Screen px of travel-frame point (s, t) at height z for a frame f.
+const SX = (f, s, t) => s * f.s[0] + t * f.t[0];
+const SY = (f, s, t, z) => s * f.s[1] + t * f.t[1] - z;
+
+// Scanline fill of a polygon on pixel centres (every edge a clean
+// staircase). A row inside the polygon always gets at least 1 px, so the
+// tip rows of a 2:1 diamond stay connected.
+function quad(buf, pts, col) {
+  let y0 = Infinity, y1 = -Infinity;
+  for (const p of pts) { if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+  for (let Y = Math.floor(y0); Y < Math.ceil(y1); Y++) {
+    const yc = Y + 0.5;
+    let xl = Infinity, xr = -Infinity;
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i], q = pts[(i + 1) % pts.length];
+      if ((p[1] <= yc && q[1] > yc) || (q[1] <= yc && p[1] > yc)) {
+        const x = p[0] + ((yc - p[1]) * (q[0] - p[0])) / (q[1] - p[1]);
+        if (x < xl) xl = x;
+        if (x > xr) xr = x;
+      }
+    }
+    if (xr > xl) buf.span(Y, Math.ceil(xl - 0.5), Math.ceil(xr - 0.5), col);
+  }
 }
 
-// Truck heading +a: cab in front, container behind; 18 px long, 8 px wide.
-function truckSprite(buf, color) {
-  const lit = color, dark = darker(color), top = lighter(color);
-  buf.span(1, -9, 11, C.shadow); buf.span(2, -8, 11, C.shadow);
-  for (const x of [-7, -1, 5]) buf.rect(x, -1, x + 2, 1, C.windowDark);
-  cuboid(buf, -4.5, 0, 0.625, 0.5, 1, 7, [lit, dark], top, null); // container
-  cuboid(buf, 6, 0, 0.375, 0.5, 1, 3, [lit, dark], top, null); // cab body
-  cuboid(buf, 6, 0, 0.375, 0.5, 3, 5, [C.windowDark, C.glassDim], top, null); // cab window band
-  buf.set(9, -2, C.gold); buf.set(-8, -3, C.roofRed);
+// Top face of a box: a 2:1 diamond (rows grow 2 px per row from each tip).
+// Filled row by row between the two edges so every row is connected. The
+// far edges (the -t side and the hidden end) get a 1 px rim, which closes
+// the sliver between a roof and the surface below it.
+function topFace(buf, f, s0, s1, t0, t1, z, col, rim) {
+  const pt = (s, t) => [SX(f, s, t), SY(f, s, t, z)];
+  const c = [pt(s0, t0), pt(s1, t0), pt(s1, t1), pt(s0, t1)];
+  let y0 = Infinity, y1 = -Infinity;
+  for (const p of c) { if (p[1] < y0) y0 = p[1]; if (p[1] > y1) y1 = p[1]; }
+  for (let Y = Math.floor(y0); Y < Math.ceil(y1); Y++) {
+    const yc = Y + 0.5;
+    let xl = Infinity, xr = -Infinity;
+    for (let i = 0; i < 4; i++) {
+      const p = c[i], q = c[(i + 1) % 4];
+      if ((p[1] <= yc && q[1] > yc) || (q[1] <= yc && p[1] > yc)) {
+        const x = p[0] + ((yc - p[1]) * (q[0] - p[0])) / (q[1] - p[1]);
+        if (x < xl) xl = x;
+        if (x > xr) xr = x;
+      }
+    }
+    if (xr < xl) continue;
+    let x0 = Math.round(xl), x1 = Math.round(xr);
+    if (x1 <= x0) x1 = x0 + 1;
+    buf.span(Y, x0, x1, col);
+  }
+  if (rim) {
+    const hidden = f.end === 'nose' ? s0 : s1;
+    for (let s = Math.min(s0, s1); s <= Math.max(s0, s1); s += 0.5) {
+      buf.set(SX(f, s, t0), SY(f, s, t0, z), rim);
+      buf.set(SX(f, hidden, t0 + (t1 - t0) * ((s - s0) / (s1 - s0))), SY(f, hidden, t0 + (t1 - t0) * ((s - s0) / (s1 - s0)), z), rim);
+    }
+  }
 }
 
-// Pedestrian: 5 px wide, 8 px tall; frame 0/2 legs apart, 1 together.
-function pedSprite(buf, color, frame) {
-  const skin = C.sand;
-  buf.span(1, -2, 3, C.shadow);
-  buf.span(0, -1, 2, C.windowDark); // legs
-  if (frame !== 1) { buf.span(1, -2, 0, C.windowDark); buf.span(1, 1, 3, C.windowDark); }
-  buf.rect(-1, -4, 2, -1, C.steelDark); // trousers
-  buf.rect(-1, -6, 2, -4, color); // shirt
-  buf.span(-8, -1, 2, skin); buf.span(-7, -1, 2, skin); // head
-  buf.set(-1, -7, C.trunk); buf.set(0, -7, C.trunk); // hair
-  if (frame === 0) buf.set(2, -5, skin); else if (frame === 2) buf.set(-2, -5, skin);
+// Iso box in the travel frame: s0..s1 along, t0..t1 across, z0..z1 high.
+// cols = { top, front, end }: top face, +t long side, visible end face.
+export function tbox(buf, f, s0, s1, t0, t1, z0, z1, cols) {
+  const pt = (s, t, z) => [SX(f, s, t), SY(f, s, t, z)];
+  if (cols.top) topFace(buf, f, s0, s1, t0, t1, z1, cols.top, cols.rim);
+  if (cols.front) quad(buf, [pt(s0, t1, z0), pt(s1, t1, z0), pt(s1, t1, z1), pt(s0, t1, z1)], cols.front);
+  if (cols.end) {
+    const e = f.end === 'nose' ? s1 : s0;
+    quad(buf, [pt(e, t0, z0), pt(e, t1, z0), pt(e, t1, z1), pt(e, t0, z1)], cols.end);
+  }
 }
 
+// A flat panel on the +t side between s0..s1 and z0..z1 (windows, ribs).
+function panel(buf, f, s0, s1, z0, z1, col) {
+  quad(buf, [[SX(f, s0, f.t1), SY(f, s0, f.t1, z0)], [SX(f, s1, f.t1), SY(f, s1, f.t1, z0)], [SX(f, s1, f.t1), SY(f, s1, f.t1, z1)], [SX(f, s0, f.t1), SY(f, s0, f.t1, z1)]], col);
+}
+
+// ---------------------------------------------------------------------------
+// Sprite painters. Each takes the frame f and the body colour; the lit and
+// shaded tones follow the frame so the light always comes from the upper left.
+// ---------------------------------------------------------------------------
+
+// Tones for a frame: the +t side is lit for east/west, shaded for north/south.
+function tones(f, color) {
+  const lit = color, dark = darker(color);
+  return f.t[0] < 0 ? { front: lit, end: dark } : { front: dark, end: lit };
+}
+
+// Wheels: dark blocks under the body along the +t side.
+function wheels(buf, f, s0, s1, t, z) {
+  for (const s of [s0, s1]) {
+    quad(buf, [[SX(f, s, t), SY(f, s, t, z)], [SX(f, s + 1.5, t), SY(f, s + 1.5, t, z)], [SX(f, s + 1.5, t), SY(f, s + 1.5, t, z + 1)], [SX(f, s, t), SY(f, s, t, z + 1)]], C.windowDark);
+  }
+}
+
+// Car: 14 px long (s -3.5..3.5), 7 px wide, body 3 px + cabin 2 px.
+export function carSprite(buf, f, color) {
+  const T = tones(f, color);
+  tbox(buf, f, -4, 4, -2, 2, -1, 0, { top: C.shadow });
+  wheels(buf, f, -2.5, 1.5, 1.75, 0);
+  tbox(buf, f, -3.5, 3.5, -1.75, 1.75, 0, 3, { top: color, front: T.front, end: T.end });
+  tbox(buf, f, -3.5, 0.5, -1.5, 1.5, 3, 5, { top: color, front: T.front, end: T.end, rim: lighter(color) });
+  panel(buf, f, -2.5, -0.5, 3, 5, C.glass);
+  // window on the visible end of the cabin
+  const e = f.end === 'nose' ? 0.5 : -3.5;
+  quad(buf, [[SX(f, e, 0.25), SY(f, e, 0.25, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 5)], [SX(f, e, 0.25), SY(f, e, 0.25, 5)]], C.glassDim);
+  // lights on the visible end face: the headlight when the nose faces the
+  // viewer (east/south), the tail light when the back does (west/north)
+  const le = f.end === 'nose' ? 3 : -3;
+  buf.set(SX(f, le, 0), SY(f, le, 0, 2), f.end === 'nose' ? C.gold : C.roofRed);
+}
+
+// Truck: 18 px long (s -4.5..4.5), 8 px wide. A tall neutral container
+// behind a lower cab in the body colour.
+export function truckSprite(buf, f, color) {
+  const T = tones(f, color);
+  tbox(buf, f, -5, 5, -2.25, 2.25, -1, 0, { top: C.shadow });
+  wheels(buf, f, -3.5, 2.5, 2.25, 0);
+  tbox(buf, f, -4.5, 4.5, -2, 2, 0, 1, { top: C.steelDark, front: C.steelDark, end: C.windowDark });
+  // container: 11 px long, 4 px tall, light grey with ribs on the +t side
+  const box = f.t[0] < 0 ? { front: C.wallWhiteMid, end: C.wallWhiteShade } : { front: C.wallWhiteShade, end: C.wallWhiteMid };
+  tbox(buf, f, -4.5, 1, -2, 2, 1, 5, { top: C.wallWhite, front: box.front, end: box.end, rim: C.wallWhite });
+  for (const s of [-3.5, -2, -0.5]) panel(buf, f, s, s + 0.5, 1, 5, box.end);
+  // cab: 3 px long, 3 px tall, with a window band
+  tbox(buf, f, 1.5, 4.5, -2, 2, 1, 4, { top: color, front: T.front, end: T.end });
+  panel(buf, f, 2, 3.5, 2, 3, C.glass);
+  const e = f.end === 'nose' ? 4.5 : 1.5;
+  quad(buf, [[SX(f, e, 0.5), SY(f, e, 0.5, 2)], [SX(f, e, 2), SY(f, e, 2, 2)], [SX(f, e, 2), SY(f, e, 2, 3)], [SX(f, e, 0.5), SY(f, e, 0.5, 3)]], C.glassDim);
+  const le = f.end === 'nose' ? 4 : -4;
+  buf.set(SX(f, le, 0.5), SY(f, le, 0.5, 1), f.end === 'nose' ? C.gold : C.roofRed);
+}
+
+// Pedestrian: 5 px wide, 8 px tall, drawn upright in screen space. The
+// walker faces +x when travelling east/south and -x when travelling
+// west/north (the two are the same seen from above).
+export function pedSprite(buf, f, color, frame) {
+  const skin = C.sand, hair = C.trunk;
+  const flip = f.s[0] < 0 ? -1 : 1; // facing -x when travelling west/north
+  // horizontal span x0..x1 (exclusive), mirrored when facing left
+  const R = (x0, x1, y0, y1, col) => {
+    const a = Math.min(flip * x0, flip * x1), b = Math.max(flip * x0, flip * x1);
+    buf.rect(a, y0, b, y1, col);
+  };
+  buf.span(0, -2, 3, C.shadow);
+  // legs: 2 px wide each, 3 px tall; frame 0 left leg forward, 1 together,
+  // 2 right leg forward (one stride = frames 0, 1, 2, 1)
+  const sp = frame === 0 ? -1 : frame === 2 ? 1 : 0;
+  R(-1 + sp, 1 + sp, -3, 0, C.windowDark);
+  R(sp, 2 + sp, -3, 0, C.steelDark);
+  // torso (shirt) 4 px wide, 3 px tall; the arm swings opposite to the legs
+  R(-1, 3, -6, -3, color);
+  const arm = sp === 0 ? 2 : -sp * 2;
+  R(arm, arm + 1, -6, -4, color);
+  buf.set(flip * arm, -4, skin);
+  // head (2x2) with hair on top, face toward the direction of travel
+  R(0, 2, -8, -6, skin);
+  R(0, 2, -9, -8, hair);
+  buf.set(flip * 2, -7, skin);
+  buf.set(flip * 2, -8, hair);
+}
+
+// ---------------------------------------------------------------------------
+// Sprite cache and drawing
+// ---------------------------------------------------------------------------
+// Square buffers so the transpose keeps the anchor (the ground centre under
+// the agent) at the buffer centre.
 const KIND = {
-  car: { w: 18, h: 12, ax: 8, ay: 10, paint: carSprite },
-  truck: { w: 22, h: 14, ax: 10, ay: 12, paint: truckSprite },
-  ped: { w: 9, h: 12, ax: 4, ay: 10, paint: pedSprite },
+  car: { size: 32, paint: carSprite, palette: CAR_COLORS },
+  truck: { size: 32, paint: truckSprite, palette: CAR_COLORS },
+  ped: { size: 16, paint: pedSprite, palette: PED_COLORS },
 };
 
-// Sprite cache (browser: canvases keyed by kind|dir|colour|frame).
 let sprites = typeof document !== 'undefined' && typeof document.createElement === 'function' ? new Map() : null;
 let makeCanvas = () => document.createElement('canvas');
 export function setSprites(on, factory) {
@@ -80,54 +228,24 @@ export function setSprites(on, factory) {
 }
 export function spriteCount() { return sprites ? sprites.size : 0; }
 
-// Orientation. The painters draw a vehicle heading +a (down-right, nose to
-// the right). dir 0/2 travel along b: the sprite is transposed (x <-> y),
-// which turns the lit SW face into the shaded SE face, so the colour pairs
-// are swapped to keep the light from the upper left. dir 2/3 are mirrored
-// so the nose points the other way. The buffer's square, so transpose is
-// lossless; the sprite's anchor stays its centre.
-function transpose(buf) {
-  const { w, h, d } = buf, out = new Uint32Array(w * h);
-  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) out[x * h + y] = d[y * w + x];
-  buf.d = out;
-}
-function orient(buf, dir, color) {
-  if (dir === 0 || dir === 2) {
-    transpose(buf);
-    // keep the lit face on the upper left after the transpose
-    const a = packColor(color), b = packColor(darker(color));
-    for (let i = 0; i < buf.d.length; i++) {
-      const v = buf.d[i];
-      if (v === a) buf.d[i] = b; else if (v === b) buf.d[i] = a;
-    }
-  }
-  if (dir === 2 || dir === 3) flipX(buf);
-}
-function flipX(buf) {
-  const { w, h, d } = buf;
-  for (let y = 0; y < h; y++) for (let x = 0; x < w / 2; x++) {
-    const i = y * w + x, j = y * w + (w - 1 - x), v = d[i]; d[i] = d[j]; d[j] = v;
-  }
-}
-function packColor(css) {
-  const m = /^#([0-9a-f]{6})$/i.exec(css);
-  const n = parseInt(m[1], 16);
-  return (((n & 255) << 24) | (n & 0xff00) | ((n >> 16) & 255) | 255) >>> 0;
-}
-
-// Paint one vehicle sprite; exported for tests and tools.
-export function renderVehiclePixels(agent, opts = {}) {
+function agentStyle(agent, opts) {
   const kind = KIND[agent && agent.kind] ? agent.kind : 'car';
   const dir = (((agent && agent.dir) | 0) % 4 + 4) % 4;
   const id = Math.abs((agent && agent.id) | 0);
-  const palette = kind === 'ped' ? PED_COLORS : CAR_COLORS;
+  const palette = KIND[kind].palette;
   const color = palette[id % palette.length];
   const frame = kind === 'ped' ? Math.floor((typeof opts.time === 'number' ? opts.time : 0) * 6 + id) % 3 : 0;
+  return { kind, dir, id, color, frame };
+}
+
+// Paint one vehicle sprite; exported for tests and tools. Returns the
+// PixBuf (1 cell = 1 art px, the agent's ground position at the centre).
+export function renderVehiclePixels(agent, opts = {}) {
+  const { kind, dir, color, frame } = agentStyle(agent, opts);
   const K = KIND[kind];
-  const buf = new PixBuf(K.w, K.h, K.ax, K.ay);
-  K.paint(buf, color, frame);
-  if (dir !== 1) orient(buf, dir, color);
-  return { buf, ax: K.ax, ay: K.ay };
+  const buf = new PixBuf(K.size, K.size, K.size / 2, K.size / 2);
+  K.paint(buf, FRAMES[dir], color, frame);
+  return buf;
 }
 
 // Draw a traffic agent. (sx, sy) = its position in world units (the scene
@@ -135,14 +253,9 @@ export function renderVehiclePixels(agent, opts = {}) {
 // drives the walk cycle. Signature unchanged (see draw.js).
 export function drawVehicle(ctx, sx, sy, agent, opts = {}) {
   if (!agent) return;
-  const kind = KIND[agent.kind] ? agent.kind : 'car';
-  const dir = (((agent.dir | 0) % 4) + 4) % 4;
-  const id = Math.abs(agent.id | 0);
-  const palette = kind === 'ped' ? PED_COLORS : CAR_COLORS;
-  const color = palette[id % palette.length];
-  const frame = kind === 'ped' ? Math.floor((typeof opts.time === 'number' ? opts.time : 0) * 6 + id) % 3 : 0;
+  const { kind, dir, color, frame } = agentStyle(agent, opts);
   const K = KIND[kind];
-  const x0 = Math.round(sx / 2) * 2 - 2 * K.ax, y0 = Math.round(sy / 2) * 2 - 2 * K.ay;
+  const x0 = Math.round(sx / 2) * 2 - K.size, y0 = Math.round(sy / 2) * 2 - K.size;
   ctx.save();
   if (sprites) {
     const key = `${kind}|${dir}|${color}|${frame}`;
@@ -150,20 +263,20 @@ export function drawVehicle(ctx, sx, sy, agent, opts = {}) {
     if (!cv) {
       const sprite = renderVehiclePixels(agent, opts);
       cv = makeCanvas();
-      cv.width = sprite.buf.w; cv.height = sprite.buf.h;
+      cv.width = sprite.w; cv.height = sprite.h;
       const c = cv.getContext('2d');
-      if (typeof ImageData === 'function') c.putImageData(new ImageData(new Uint8ClampedArray(sprite.buf.d.buffer), cv.width, cv.height), 0, 0);
-      else c.putImageData({ data: new Uint8ClampedArray(sprite.buf.d.buffer), width: cv.width, height: cv.height }, 0, 0);
+      const data = new Uint8ClampedArray(sprite.d.buffer.slice(0));
+      if (typeof ImageData === 'function') c.putImageData(new ImageData(data, cv.width, cv.height), 0, 0);
+      else c.putImageData({ data, width: cv.width, height: cv.height }, 0, 0);
       if (sprites.size > 400) sprites.clear();
       sprites.set(key, cv);
     }
-    ctx.drawImage(cv, x0, worldY(y0), 2 * K.w, 2 * K.h);
+    ctx.drawImage(cv, x0, y0, 2 * K.size, 2 * K.size);
   } else {
-    for (const [x, y, len, css] of renderVehiclePixels(agent, opts).buf.runs()) {
+    for (const [x, y, len, css] of renderVehiclePixels(agent, opts).runs()) {
       ctx.fillStyle = css;
       ctx.fillRect(x0 + 2 * x, y0 + 2 * y, 2 * len, 2);
     }
   }
   ctx.restore();
 }
-function worldY(y) { return y; }
