@@ -58,7 +58,6 @@ export class Game {
     this.traffic = new TrafficSystem(this.city);
     this._acc = 0;               // fractional tick milliseconds carried over
     this._lastAlertMonth = {};   // alert key -> absolute month it was last raised
-    this._fundsWereNegative = false;
   }
 
   // -------------------------------------------------------------------------

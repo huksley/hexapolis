@@ -333,14 +333,17 @@ export function recompute(city) {
     if (!spec) continue;
     b.powered = spec.power >= 0;
     b.watered = true;
-    if (b.abandoned) { b.powered = false; b.watered = false; continue; }
     if (spec.power > 0) {
-      supply += spec.power;
-      forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { powerCover[i] = 1; });
+      if (!b.abandoned) {
+        supply += spec.power;
+        forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { powerCover[i] = 1; });
+      }
     } else if (spec.power < 0) {
+      // Abandoned buildings keep their hook-up so they can be re-occupied.
       demand += -spec.power;
       consumers.push(b);
     }
+    if (b.abandoned) continue;
     population += spec.population || 0;
     jobs += spec.jobs || 0;
     const wd = waterDemand(spec);

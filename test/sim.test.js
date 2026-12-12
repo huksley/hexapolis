@@ -264,6 +264,29 @@ test('a building upgrades density on valuable land and abandons without power', 
   assert.ok(count(city.zone) > zoneBefore, 'razed lots are re-zoned');
 });
 
+test('an abandoned building is re-occupied once power and water return', () => {
+  const game = starterTown(7);
+  const city = game.city;
+  for (let d = 0; d < 30; d++) { growStep(city); recompute(city); }
+  const zoneBuildings = city.buildings.filter((b) => b.kind === 'zone');
+  assert.ok(zoneBuildings.length >= 3, 'town grew');
+  const population = city.population;
+
+  // Cut the power for a month: everyone leaves.
+  removeBuilding(city, city.buildings.find((b) => b.type === 'wind'));
+  recompute(city);
+  for (let d = 0; d < 31; d++) { growStep(city); recompute(city); }
+  assert.ok(zoneBuildings.every((b) => b.abandoned), 'all abandoned');
+  assert.equal(city.population, 0);
+
+  // Restore power: the buildings are re-occupied within days.
+  game.placeBuilding('wind', CX - 2, CY - 2);
+  for (let d = 0; d < 3; d++) { growStep(city); recompute(city); }
+  assert.ok(zoneBuildings.every((b) => !b.abandoned), 're-occupied');
+  assert.equal(city.population, population);
+  assert.ok(city.happiness >= 0 && city.happiness <= 100);
+});
+
 // ---------------------------------------------------------------------------
 // Game clock, budget, alerts
 
