@@ -1,24 +1,709 @@
-// STUB — owned by the sim agent. See PLAN.md §3 for the full contract.
-// Creates the initial city: terrain map, zones, roads, buildings, budget.
-// Pure data + methods only: no DOM, no renderer imports.
-import { MAP_W, MAP_H, TILE } from './core.js';
+// City model for Hexapolis: terrain, zoning, buildings, utilities, growth and
+// budget. Pure data + functions: no DOM and no renderer imports (PLAN.md §3).
+//
+// Grid layout: index = y * MAP_W + x. Three grids are part of the contract:
+//   terrain[]  TILE.* strings      zone[]  0 none | 1 residential | 2 commercial | 3 industrial
+//   road[]     1 where a road is   water[] 1 where a water pipe is
+// Extra grids maintained here (handy for overlays and the inspect tool):
+//   footprint[]   building id on every tile of its footprint (0 = empty)
+//   powerCover[]  1 inside the coverage radius of a power plant
+//   waterCover[]  1 inside the coverage radius of a powered water tower
+//   landValue[]   0..100 per tile, from parks, waterfront, services, pollution
+//   pollution[]   0..~20 per tile
+import {
+  MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
+  POWER_RADIUS, makeRng,
+} from './core.js';
+
+const N = MAP_W * MAP_H;
+const CX = MAP_W / 2;
+const CY = MAP_H / 2;
+
+export const DAYS_PER_MONTH = 30;
+
+// Zone ids stored in city.zone (Uint8) and the names used by tools/events.
+export const ZONE_IDS = Object.freeze({ none: 0, residential: 1, commercial: 2, industrial: 3 });
+export const ZONE_NAMES = Object.freeze(['none', 'residential', 'commercial', 'industrial']);
+const ZONE_ALIASES = { res: 1, com: 2, ind: 3, r: 1, c: 2, i: 3, homes: 1, home: 1, shops: 2, shop: 2, industry: 3 };
+
+// Accepts a ZONE string ('residential'), an id (1..3) or a short alias.
+export function zoneId(zone) {
+  if (typeof zone === 'number') return zone === 1 || zone === 2 || zone === 3 ? zone : 0;
+  const k = String(zone ?? '').trim().toLowerCase();
+  if (k in ZONE_IDS) return ZONE_IDS[k];
+  if (k in ZONE_ALIASES) return ZONE_ALIASES[k];
+  return 0;
+}
+export function zoneName(id) { return ZONE_NAMES[id] || ZONE.NONE; }
+
+// Tuning knobs for growth, abandonment and the economy (per month).
+export const GROWTH = Object.freeze({
+  BASE_CHANCE: 0.15,            // chance per zoned tile per day at demand 1, happiness 100
+  MAX_NEW_PER_DAY: 20,
+  MAX_UPGRADES_PER_DAY: 10,
+  MIN_LAND_VALUE: [0, 0, 45, 60], // lowest land value that allows density 1..3
+  UPGRADE_MIN_AGE: 12,          // days before a building may increase density
+  UPGRADE_CHANCE: 0.06,         // per day when land value and footprint allow
+  ABANDON_AFTER_POWER_DAYS: 30, // days without power before a building is abandoned
+  ABANDON_AFTER_WATER_DAYS: 45,
+  RAZE_AFTER_DAYS: 20,          // abandoned days before the ruin is demolished
+});
+export const WATER_PER_TOWER = 60;     // water units supplied by one water tower
+export const POLLUTION_RADIUS = 8;     // tiles over which pollution lowers land value
+export const TAX_PER_PERSON = 2;       // $ per resident per month
+export const TAX_PER_JOB = 3;          // $ per job per month
+export const ROAD_UPKEEP = 0.5;        // $ per road tile per month
+
+// Land value runs 0..100. Parks and services raise it near their footprint,
+// waterfront adds a bonus, pollution (0..~20 per tile) is multiplied by
+// POLLUTION_LAND_PENALTY before it is subtracted.
+export const LAND_BASE = 30;
+const WATERFRONT_BONUS = 15;
+const SERVICE_LAND_BONUS = 4;
+const POLLUTION_LAND_PENALTY = 3;
+const PARK_BONUS = { park: 40, plaza: 20, tree: 8 };
+
+// ---------------------------------------------------------------------------
+// Terrain
+
+function generateTerrain(rng) {
+  const t = new Array(N).fill(TILE.GRASS);
+  const centerDist = (x, y) => Math.max(Math.abs(x - CX), Math.abs(y - CY));
+  const set = (x, y, v) => {
+    if (x >= 0 && y >= 0 && x < MAP_W && y < MAP_H) t[y * MAP_W + x] = v;
+  };
+
+  // A meandering river along one edge of the map, 3-4 tiles wide.
+  const vertical = rng() < 0.5;
+  const highSide = rng() < 0.5;
+  const base = 6 + Math.floor(rng() * 6);   // 6..11 tiles from the chosen edge
+  const width = 3 + Math.floor(rng() * 2);  // 3..4 tiles
+  const amp = 2 + rng() * 3;                // meander amplitude 2..5 tiles
+  const waves = 1 + rng() * 1.5;
+  const phase = rng() * Math.PI * 2;
+  const length = vertical ? MAP_H : MAP_W;
+  for (let i = 0; i < length; i++) {
+    const wave = Math.sin((i / length) * Math.PI * 2 * waves + phase) * amp;
+    const c = Math.round((highSide ? (vertical ? MAP_W : MAP_H) - base : base) + wave - (width - 1) / 2);
+    for (let d = 0; d < width; d++) {
+      if (vertical) set(c + d, i, TILE.WATER); else set(i, c + d, TILE.WATER);
+    }
+  }
+
+  // Sometimes a lake, well away from the buildable centre.
+  if (rng() < 0.6) {
+    for (let tries = 0; tries < 20; tries++) {
+      const lx = 6 + Math.floor(rng() * (MAP_W - 12));
+      const ly = 6 + Math.floor(rng() * (MAP_H - 12));
+      if (centerDist(lx, ly) < 16) continue;
+      const r = 3 + rng() * 2.5;
+      const ri = Math.ceil(r);
+      for (let dy = -ri; dy <= ri; dy++) {
+        for (let dx = -ri; dx <= ri; dx++) {
+          if (dx * dx + dy * dy <= r * r * (0.55 + rng() * 0.6)) set(lx + dx, ly + dy, TILE.WATER);
+        }
+      }
+      break;
+    }
+  }
+
+  // Roundish patches of forest, rock and flowers outside the centre.
+  const patch = (cx, cy, r, type, keepOut) => {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        if (dx * dx + dy * dy > r * r * (0.5 + rng())) continue;
+        const x = cx + dx, y = cy + dy;
+        if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) continue;
+        const i = y * MAP_W + x;
+        if (t[i] !== TILE.GRASS || centerDist(x, y) < keepOut) continue;
+        t[i] = type;
+      }
+    }
+  };
+  const randPos = () => [Math.floor(rng() * MAP_W), Math.floor(rng() * MAP_H)];
+  let n = 8 + Math.floor(rng() * 6);
+  while (n-- > 0) { const [x, y] = randPos(); patch(x, y, 2 + Math.floor(rng() * 3), TILE.FOREST, 12); }
+  n = 3 + Math.floor(rng() * 3);
+  while (n-- > 0) { const [x, y] = randPos(); patch(x, y, 1 + Math.floor(rng() * 2), TILE.ROCK, 12); }
+  n = 10 + Math.floor(rng() * 7);
+  while (n-- > 0) { const [x, y] = randPos(); patch(x, y, 1 + Math.floor(rng() * 2), TILE.FLOWERS, 9); }
+  n = 24 + Math.floor(rng() * 12); // lone trees
+  while (n-- > 0) {
+    const [x, y] = randPos();
+    const i = y * MAP_W + x;
+    if (t[i] === TILE.GRASS && centerDist(x, y) >= 12) t[i] = TILE.FOREST;
+  }
+
+  // Sandy banks around every water tile.
+  const banks = [];
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) {
+      if (t[y * MAP_W + x] !== TILE.WATER) continue;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nx = x + dx, ny = y + dy;
+          if ((dx || dy) && nx >= 0 && ny >= 0 && nx < MAP_W && ny < MAP_H && t[ny * MAP_W + nx] !== TILE.WATER) banks.push(ny * MAP_W + nx);
+        }
+      }
+    }
+  }
+  for (const i of banks) t[i] = TILE.SAND;
+
+  // Keep a large, flat, buildable area at the centre of the map.
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) {
+      if (centerDist(x, y) <= 8) t[y * MAP_W + x] = TILE.GRASS;
+    }
+  }
+  return t;
+}
 
 export function createCity(seed = 1) {
-  return {
+  const terrain = generateTerrain(makeRng(seed));
+  const city = {
     seed,
-    terrain: new Array(MAP_W * MAP_H).fill(TILE.GRASS),
-    zone: new Uint8Array(MAP_W * MAP_H),
-    road: new Uint8Array(MAP_W * MAP_H),
-    water: new Uint8Array(MAP_W * MAP_H), // 1 where a water pipe exists
-    buildings: [], // { id, type, x, y, w, h, density, powered, watered, ... }
-    funds: 20000,
+    terrain,
+    zone: new Uint8Array(N),
+    road: new Uint8Array(N),
+    water: new Uint8Array(N),           // 1 where a water pipe exists
+    footprint: new Int32Array(N),
+    powerCover: new Uint8Array(N),
+    waterCover: new Uint8Array(N),
+    parkCover: new Uint8Array(N),
+    serviceCover: { fire: new Uint8Array(N), police: new Uint8Array(N), school: new Uint8Array(N), health: new Uint8Array(N) },
+    landValue: new Float32Array(N),
+    pollution: new Float32Array(N),
+    buildings: [],
+    nextId: 1,
+    funds: START_FUNDS,
     population: 0,
     jobs: 0,
     happiness: 60,
     power: { supply: 0, demand: 0 },
     waterSupply: { supply: 0, demand: 0 },
+    services: { fire: 0, police: 0, school: 0, health: 0, parks: 0 },
+    day: 1,
     month: 0,
     year: 1,
     stats: { history: [] },
+    // Separate stream for growth so terrain never depends on play.
+    rng: makeRng((seed ^ 0x9e3779b9) >>> 0),
   };
+  recompute(city);
+  return city;
+}
+
+// ---------------------------------------------------------------------------
+// Grid helpers
+
+// inBounds(x, y); also tolerates being called as inBounds(city, x, y).
+export function inBounds(a, b, c) {
+  const [x, y] = typeof a === 'number' ? [a, b] : [b, c];
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
+}
+
+export function isLand(city, x, y) {
+  if (!inBounds(x, y)) return false;
+  return city.terrain[y * MAP_W + x] !== TILE.WATER;
+}
+
+// True when a w x h footprint at (x, y) is entirely on land, free of roads and
+// not overlapping a building. Zoned land is buildable (that is the point).
+export function canBuildAt(city, x, y, w = 1, h = 1) {
+  if (!Number.isInteger(x) || !Number.isInteger(y) || !Number.isInteger(w) || !Number.isInteger(h)) return false;
+  if (w < 1 || h < 1) return false;
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return false;
+      const i = ty * MAP_W + tx;
+      if (city.terrain[i] === TILE.WATER || city.road[i] || city.footprint[i]) return false;
+    }
+  }
+  return true;
+}
+
+// The building whose footprint covers (x, y), or null.
+export function buildingAt(city, x, y) {
+  if (!inBounds(x, y)) return null;
+  const id = city.footprint[y * MAP_W + x];
+  if (!id) return null;
+  return city.buildings.find((b) => b.id === id) || null;
+}
+
+function clearFootprint(city, b) {
+  for (let ty = b.y; ty < b.y + b.h; ty++) {
+    for (let tx = b.x; tx < b.x + b.w; tx++) {
+      if (!inBounds(tx, ty)) continue;
+      const i = ty * MAP_W + tx;
+      if (city.footprint[i] === b.id) city.footprint[i] = 0;
+    }
+  }
+}
+
+function insertBuilding(city, type, x, y, id) {
+  const spec = BUILDINGS[type];
+  const b = {
+    id, type, kind: spec.kind, zone: spec.zone || null,
+    x, y, w: spec.w, h: spec.h, density: spec.density || 0,
+    powered: spec.power >= 0,
+    watered: waterDemand(spec) === 0,
+    age: 0, landValue: 0,
+    unpoweredDays: 0, unwateredDays: 0,
+    abandoned: false, abandonedDays: 0,
+  };
+  for (let ty = y; ty < y + b.h; ty++) {
+    for (let tx = x; tx < x + b.w; tx++) {
+      const i = ty * MAP_W + tx;
+      city.footprint[i] = id;
+      city.zone[i] = 0;
+      // A built lot replaces trees, rocks and flower beds.
+      if (city.terrain[i] !== TILE.GRASS && city.terrain[i] !== TILE.SAND) city.terrain[i] = TILE.GRASS;
+    }
+  }
+  city.buildings.push(b);
+  return b;
+}
+
+// Places a building of `type` with its top-left tile at (x, y). Does not touch
+// funds. Returns the building record or null when the site is not free.
+export function placeBuilding(city, type, x, y) {
+  const spec = BUILDINGS[type];
+  if (!spec) return null;
+  if (!canBuildAt(city, x, y, spec.w, spec.h)) return null;
+  return insertBuilding(city, type, x, y, city.nextId++);
+}
+
+export function removeBuilding(city, b) {
+  if (!b) return false;
+  const i = city.buildings.indexOf(b);
+  if (i < 0) return false;
+  city.buildings.splice(i, 1);
+  clearFootprint(city, b);
+  return true;
+}
+
+// Calls fn(tx, ty, index, distance) for every tile within `radius` (Euclidean
+// distance to the nearest tile of the w x h footprint) of the footprint.
+function forEachNear(x, y, w, h, radius, fn) {
+  const x0 = Math.max(0, x - radius), y0 = Math.max(0, y - radius);
+  const x1 = Math.min(MAP_W - 1, x + w - 1 + radius), y1 = Math.min(MAP_H - 1, y + h - 1 + radius);
+  const r2 = radius * radius;
+  for (let ty = y0; ty <= y1; ty++) {
+    const dy = Math.max(0, y - ty, ty - (y + h - 1));
+    for (let tx = x0; tx <= x1; tx++) {
+      const dx = Math.max(0, x - tx, tx - (x + w - 1));
+      const d2 = dx * dx + dy * dy;
+      if (d2 <= r2) fn(tx, ty, ty * MAP_W + tx, Math.sqrt(d2));
+    }
+  }
+}
+
+function radiusOf(spec) { return spec.radius || POWER_RADIUS; }
+
+function waterDemand(spec) {
+  if (spec.kind !== 'zone' && spec.kind !== 'service') return 0;
+  return Math.ceil((spec.population || 0) / 8) + Math.ceil((spec.jobs || 0) / 10);
+}
+function waterSupplyOf(spec) { return typeof spec.water === 'number' ? spec.water : WATER_PER_TOWER; }
+
+function covered(grid, b) {
+  for (let ty = b.y; ty < b.y + b.h; ty++) {
+    for (let tx = b.x; tx < b.x + b.w; tx++) {
+      if (grid[ty * MAP_W + tx]) return true;
+    }
+  }
+  return false;
+}
+
+function weightOf(spec) { return (spec.population || 0) + (spec.jobs || 0); }
+
+// ---------------------------------------------------------------------------
+// Recompute derived state: utilities, population, jobs, land value, happiness.
+
+export function recompute(city) {
+  const buildings = city.buildings;
+  const powerCover = city.powerCover, waterCover = city.waterCover, parkCover = city.parkCover;
+  powerCover.fill(0); waterCover.fill(0); parkCover.fill(0);
+  for (const k in city.serviceCover) city.serviceCover[k].fill(0);
+
+  let supply = 0, demand = 0, population = 0, jobs = 0;
+  const consumers = [], waterUsers = [];
+  for (const b of buildings) {
+    const spec = BUILDINGS[b.type];
+    if (!spec) continue;
+    b.powered = spec.power >= 0;
+    b.watered = true;
+    if (spec.power > 0) {
+      if (!b.abandoned) {
+        supply += spec.power;
+        forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { powerCover[i] = 1; });
+      }
+    } else if (spec.power < 0) {
+      // Abandoned buildings keep their hook-up so they can be re-occupied.
+      demand += -spec.power;
+      consumers.push(b);
+    }
+    if (b.abandoned) continue;
+    population += spec.population || 0;
+    jobs += spec.jobs || 0;
+    const wd = waterDemand(spec);
+    if (wd > 0) waterUsers.push(b);
+  }
+
+  // Power is pooled: the oldest buildings in reach of a plant are served first,
+  // the rest stay dark until more capacity is built.
+  let spare = supply;
+  for (const b of consumers) {
+    const need = -BUILDINGS[b.type].power;
+    if (spare >= need && covered(powerCover, b)) { b.powered = true; spare -= need; }
+    else b.powered = false;
+  }
+
+  // Water towers only pump when they have power themselves.
+  let wSupply = 0, wDemand = 0;
+  for (const b of buildings) {
+    const spec = BUILDINGS[b.type];
+    if (spec && spec.kind === 'water' && !b.abandoned && b.powered) {
+      wSupply += waterSupplyOf(spec);
+      forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { waterCover[i] = 1; });
+    }
+  }
+  for (const b of waterUsers) wDemand += waterDemand(BUILDINGS[b.type]);
+  let wSpare = wSupply;
+  for (const b of waterUsers) {
+    const need = waterDemand(BUILDINGS[b.type]);
+    if (wSpare >= need && covered(waterCover, b)) { b.watered = true; wSpare -= need; }
+    else b.watered = false;
+  }
+
+  // Service and park coverage (services need power to operate).
+  for (const b of buildings) {
+    const spec = BUILDINGS[b.type];
+    if (!spec || b.abandoned) continue;
+    if (spec.service && b.powered) {
+      const grid = city.serviceCover[spec.service];
+      if (grid) forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { grid[i] = 1; });
+    }
+    if (spec.kind === 'park') forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { parkCover[i] = 1; });
+  }
+
+  // Land value: parks and services raise it, pollution lowers it, waterfront is
+  // prized. Pollution spreads over a fixed radius.
+  const lv = city.landValue, pol = city.pollution;
+  lv.fill(LAND_BASE);
+  pol.fill(0);
+  for (const b of buildings) {
+    const spec = BUILDINGS[b.type];
+    if (!spec || b.abandoned) continue;
+    const r = radiusOf(spec);
+    if (spec.kind === 'park' && PARK_BONUS[b.type]) {
+      const bonus = PARK_BONUS[b.type];
+      forEachNear(b.x, b.y, b.w, b.h, r, (tx, ty, i, d) => { lv[i] += bonus * (1 - d / (r + 1)); });
+    }
+    if (spec.service && b.powered) {
+      forEachNear(b.x, b.y, b.w, b.h, r, (tx, ty, i, d) => { lv[i] += SERVICE_LAND_BONUS * (1 - d / (r + 1)); });
+    }
+    if (spec.pollution > 0) {
+      forEachNear(b.x, b.y, b.w, b.h, POLLUTION_RADIUS, (tx, ty, i, d) => { pol[i] += spec.pollution * (1 - d / (POLLUTION_RADIUS + 1)); });
+    }
+  }
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) {
+      const i = y * MAP_W + x;
+      let v = lv[i] - pol[i] * POLLUTION_LAND_PENALTY;
+      if (city.terrain[i] !== TILE.WATER && nearWater(city, x, y)) v += WATERFRONT_BONUS;
+      lv[i] = v < 0 ? 0 : v > 100 ? 100 : v;
+    }
+  }
+  for (const b of buildings) {
+    let sum = 0;
+    for (let ty = b.y; ty < b.y + b.h; ty++) {
+      for (let tx = b.x; tx < b.x + b.w; tx++) {
+        if (inBounds(tx, ty)) sum += lv[ty * MAP_W + tx];
+      }
+    }
+    b.landValue = Math.round(sum / (b.w * b.h));
+  }
+
+  city.power.supply = supply;
+  city.power.demand = demand;
+  city.waterSupply.supply = wSupply;
+  city.waterSupply.demand = wDemand;
+  city.population = population;
+  city.jobs = jobs;
+  computeHappiness(city);
+  return city;
+}
+
+function nearWater(city, x, y) {
+  for (let dy = -2; dy <= 2; dy++) {
+    for (let dx = -2; dx <= 2; dx++) {
+      const tx = x + dx, ty = y + dy;
+      if (tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && city.terrain[ty * MAP_W + tx] === TILE.WATER) return true;
+    }
+  }
+  return false;
+}
+
+function computeHappiness(city) {
+  const h = { fire: 0, police: 0, school: 0, health: 0 };
+  let popW = 0, unpoweredW = 0, unwateredW = 0, liveW = 0, abandonedW = 0, allW = 0, parkW = 0, polSum = 0;
+  const svcW = { fire: 0, police: 0, school: 0, health: 0 };
+  for (const b of city.buildings) {
+    const spec = BUILDINGS[b.type];
+    if (!spec) continue;
+    const w = weightOf(spec);
+    const bw = w || 1;
+    allW += bw;
+    polSum += bw * city.pollution[b.y * MAP_W + b.x];
+    if (b.abandoned) { abandonedW += bw; continue; }
+    liveW += w;
+    if (!b.powered) unpoweredW += w;
+    if (!b.watered) unwateredW += w;
+    if (city.parkCover[b.y * MAP_W + b.x]) parkW += bw;
+    if (spec.population) {
+      popW += spec.population;
+      for (const k in h) if (city.serviceCover[k][b.y * MAP_W + b.x]) svcW[k] += spec.population;
+    }
+  }
+  for (const k in h) h[k] = popW ? svcW[k] / popW : 0;
+  const parks = allW ? parkW / allW : 0;
+
+  let score = 60;
+  if (liveW > 0) {
+    score -= 25 * (unpoweredW / liveW);
+    score -= 15 * (unwateredW / liveW);
+    score += 5 * (h.fire + h.police + h.school + h.health);
+    score += 10 * parks;
+    score -= 1.5 * (polSum / allW);
+    score -= 15 * (abandonedW / allW);
+  }
+  if (city.population > 0) {
+    const ratio = city.jobs / (city.population * 0.6);
+    score += Math.max(-10, Math.min(5, (ratio - 0.7) * 20));
+  }
+  city.services = { ...h, parks };
+  city.happiness = Math.max(0, Math.min(100, Math.round(score)));
+}
+
+// ---------------------------------------------------------------------------
+// Growth: called once per in-game day. Returns the list of changes so the
+// Game can turn them into bus events:
+//   { kind: 'grown' | 'levelup' | 'abandoned' | 'demolished', b, type, x, y }
+
+function roadAccess(city, x, y, w, h) {
+  for (let ty = y - 1; ty <= y + h; ty++) {
+    for (let tx = x - 1; tx <= x + w; tx++) {
+      const edge = tx < x || tx >= x + w || ty < y || ty >= y + h;
+      if (!edge || !inBounds(tx, ty)) continue;
+      if (city.road[ty * MAP_W + tx]) return true;
+    }
+  }
+  return false;
+}
+
+// A footprint may grow over unzoned tiles or tiles of the same zone.
+function fitsGrowth(city, x, y, w, h, zone, allowId) {
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return false;
+      const i = ty * MAP_W + tx;
+      const f = city.footprint[i];
+      if (city.terrain[i] === TILE.WATER || city.road[i]) return false;
+      if (f !== 0 && f !== allowId) return false;
+      if (city.zone[i] !== 0 && city.zone[i] !== zone) return false;
+    }
+  }
+  return true;
+}
+
+// Can a building of zone `zone` and density `targetDensity` grow with its
+// footprint at (x, y)? Every tile must be land, road-free, unzoned or zoned
+// for the same zone, and hold nothing but: the growing building itself
+// (allowed), empty land, or a live same-zone building of lower density that
+// will be absorbed. Returns the list of absorbed buildings, or null.
+function absorbedBy(city, x, y, w, h, zone, self, targetDensity) {
+  const out = [];
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return null;
+      const i = ty * MAP_W + tx;
+      if (city.terrain[i] === TILE.WATER || city.road[i]) return null;
+      if (city.zone[i] !== 0 && city.zone[i] !== zone) return null;
+      const f = city.footprint[i];
+      if (f === 0 || f === self.id) continue;
+      const other = city.buildings.find((bb) => bb.id === f);
+      if (!other || other.abandoned || other.zone !== specZoneName(zone) || other.density >= targetDensity) return null;
+      if (!out.includes(other)) out.push(other);
+    }
+  }
+  return out;
+}
+
+function specZoneName(zone) { return ZONE_NAMES[zone]; }
+
+function maxDensityFor(landValue) {
+  const m = GROWTH.MIN_LAND_VALUE;
+  return landValue >= m[3] ? 3 : landValue >= m[2] ? 2 : 1;
+}
+
+// Relative demand for each zone id (1..3), from the jobs/population balance.
+function demandFactors(city) {
+  const workforce = city.population * 0.6;
+  const jobs = city.jobs;
+  const clamp = (v) => Math.max(0.1, Math.min(1.3, v));
+  return {
+    1: clamp(0.6 + (jobs - workforce) / Math.max(40, workforce)),
+    2: clamp(0.5 + (workforce - jobs) / Math.max(40, jobs + 20)),
+    3: clamp(0.4 + (workforce - jobs) / Math.max(40, jobs + 20)),
+  };
+}
+
+export function growStep(city) {
+  const changes = [];
+  const rng = city.rng;
+
+  // Ageing, abandonment and re-occupation.
+  const raze = [];
+  for (const b of city.buildings) {
+    const spec = BUILDINGS[b.type];
+    if (!spec) continue;
+    b.age++;
+    if (spec.power < 0 && !b.powered) b.unpoweredDays++; else b.unpoweredDays = 0;
+    if (waterDemand(spec) > 0 && !b.watered) b.unwateredDays++; else b.unwateredDays = 0;
+    if (b.abandoned) {
+      if (b.powered && b.watered) {
+        b.abandoned = false; b.abandonedDays = 0; b.unpoweredDays = 0; b.unwateredDays = 0;
+      } else if (++b.abandonedDays >= GROWTH.RAZE_AFTER_DAYS) {
+        raze.push(b);
+      }
+    } else if (b.unpoweredDays >= GROWTH.ABANDON_AFTER_POWER_DAYS || b.unwateredDays >= GROWTH.ABANDON_AFTER_WATER_DAYS) {
+      b.abandoned = true; b.abandonedDays = 0;
+      changes.push({ kind: 'abandoned', b, type: b.type, x: b.x, y: b.y });
+    }
+  }
+  for (const b of raze) {
+    if (!removeBuilding(city, b)) continue;
+    // The lot stays zoned so something new can grow back.
+    const z = zoneId(b.zone);
+    for (let ty = b.y; ty < b.y + b.h; ty++) {
+      for (let tx = b.x; tx < b.x + b.w; tx++) {
+        if (inBounds(tx, ty)) city.zone[ty * MAP_W + tx] = z;
+      }
+    }
+    changes.push({ kind: 'demolished', b, type: b.type, x: b.x, y: b.y });
+  }
+
+  const demand = demandFactors(city);
+  const chanceScale = GROWTH.BASE_CHANCE * (0.5 + city.happiness / 200);
+  let sparePower = city.power.supply - city.power.demand;
+  let spareWater = city.waterSupply.supply - city.waterSupply.demand;
+  let grown = 0;
+
+  // New buildings on zoned tiles with road access and utility coverage.
+  for (let y = 0; y < MAP_H && grown < GROWTH.MAX_NEW_PER_DAY; y++) {
+    for (let x = 0; x < MAP_W && grown < GROWTH.MAX_NEW_PER_DAY; x++) {
+      const i = y * MAP_W + x;
+      const z = city.zone[i];
+      if (!z || city.footprint[i]) continue;
+      if (rng() >= chanceScale * demand[z]) continue;
+      if (!city.powerCover[i] || !city.waterCover[i]) continue;
+      const types = ZONE_BUILDINGS[zoneName(z)];
+      if (!types) continue;
+      const lv = city.landValue[i];
+      let type = null, s;
+      // New lots start at density 1-2; the tallest buildings only replace
+      // existing ones through the upgrade path below (and need high land value).
+      for (let d = Math.min(2, maxDensityFor(lv)); d >= 1 && !type; d--) {
+        s = BUILDINGS[types[d - 1]];
+        if (!s || -s.power > sparePower || waterDemand(s) > spareWater) continue;
+        if (!fitsGrowth(city, x, y, s.w, s.h, z, 0)) continue;
+        if (!roadAccess(city, x, y, s.w, s.h)) continue;
+        type = types[d - 1];
+      }
+      if (!type) continue;
+      if (!roadAccess(city, x, y, 1, 1)) continue;
+      const b = placeBuilding(city, type, x, y);
+      if (!b) continue;
+      sparePower += s.power; // negative
+      spareWater -= waterDemand(s);
+      grown++;
+      changes.push({ kind: 'grown', b, type, x, y });
+    }
+  }
+
+  // Upgrades: a well-served building on valuable land may become denser when
+  // the larger footprint fits on its own lot plus adjacent unzoned/same-zone tiles.
+  let upgraded = 0;
+  for (const b of city.buildings.slice()) {
+    if (upgraded >= GROWTH.MAX_UPGRADES_PER_DAY) break;
+    const spec = BUILDINGS[b.type];
+    if (!spec || spec.kind !== 'zone' || b.abandoned || b.density >= 3) continue;
+    if (!b.powered || !b.watered || b.age < GROWTH.UPGRADE_MIN_AGE) continue;
+    if (rng() >= GROWTH.UPGRADE_CHANCE) continue;
+    const next = ZONE_BUILDINGS[spec.zone][b.density]; // density is 1-based
+    const ns = BUILDINGS[next];
+    if (!ns || b.landValue < GROWTH.MIN_LAND_VALUE[ns.density]) continue;
+    if (-ns.power - -spec.power > sparePower) continue;
+    // An anchor may also swallow smaller same-zone buildings on the new
+    // footprint (a house next door becomes part of the apartment block).
+    const anchors = [];
+    for (let dy = 0; dy <= ns.h - b.h; dy++) {
+      for (let dx = 0; dx <= ns.w - b.w; dx++) {
+        const ax = b.x - dx, ay = b.y - dy;
+        const swallowed = absorbedBy(city, ax, ay, ns.w, ns.h, zoneId(spec.zone), b, ns.density);
+        if (swallowed && roadAccess(city, ax, ay, ns.w, ns.h)) anchors.push([ax, ay, swallowed]);
+      }
+    }
+    if (!anchors.length) continue;
+    const [ax, ay, swallowed] = anchors[Math.floor(rng() * anchors.length)];
+    if (!removeBuilding(city, b)) continue;
+    for (const v of swallowed) {
+      if (removeBuilding(city, v)) changes.push({ kind: 'demolished', b: v, type: v.type, x: v.x, y: v.y, merged: true });
+    }
+    const nb = insertBuilding(city, next, ax, ay, b.id);
+    sparePower += ns.power - spec.power;
+    upgraded++;
+    changes.push({ kind: 'levelup', b: nb, type: next, x: ax, y: ay, from: b.type });
+  }
+
+  return changes;
+}
+
+// ---------------------------------------------------------------------------
+// Budget
+
+export function countRoads(city) {
+  let n = 0;
+  for (let i = 0; i < N; i++) n += city.road[i];
+  return n;
+}
+
+// Taxes from residents and jobs (happier citizens pay more of their dues)
+// minus the upkeep of buildings and roads. Does not change city.funds; the
+// Game applies report.net at the month rollover.
+export function monthlyBudget(city, report) {
+  let buildingUpkeep = 0;
+  for (const b of city.buildings) {
+    if (!b.abandoned) buildingUpkeep += BUILDINGS[b.type]?.upkeep || 0;
+  }
+  const roadUpkeep = ROAD_UPKEEP * countRoads(city);
+  const taxFactor = 0.5 + city.happiness / 200;
+  const taxes = Math.round((city.population * TAX_PER_PERSON + city.jobs * TAX_PER_JOB) * taxFactor);
+  const upkeep = Math.round(buildingUpkeep + roadUpkeep);
+  const r = report || {};
+  Object.assign(r, {
+    income: taxes,
+    expenses: upkeep,
+    net: taxes - upkeep,
+    taxes,
+    upkeep,
+    buildingUpkeep,
+    roadUpkeep,
+    funds: city.funds,
+    population: city.population,
+    jobs: city.jobs,
+    happiness: city.happiness,
+  });
+  return r;
 }

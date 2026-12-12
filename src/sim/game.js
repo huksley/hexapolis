@@ -1,23 +1,300 @@
-// STUB — owned by the sim agent. See PLAN.md §3.
-// Game facade over a City: clock, fixed-step loop, commands from the UI.
-// No DOM; the main loop in src/main.js calls game.update(dtMs).
-import { createCity } from './city.js';
+// Game facade for Hexapolis: city + clock + traffic + budget + the build
+// commands the scene dispatches. No DOM (PLAN.md §3); the main loop calls
+// game.update(dtMs) with a fixed real-time step and this class scales it by
+// game.speed.
+//
+// Clock: TICKS_PER_DAY ticks (24) of 250 ms make one day at speed 1, so a day
+// lasts 6 s and a 30-day month 3 minutes. A tick is one simulated hour.
+//
+// Commands return true when they changed anything. They only charge for the
+// tiles or buildings they actually change, so a road dragged across existing
+// road or a zone over water costs nothing for those tiles. When funds run
+// out mid-drag the tiles that can still be paid for are applied and the rest
+// are left untouched.
+import {
+  MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, BULLDOZE_COST,
+} from './core.js';
+import {
+  createCity, canBuildAt, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
+} from './city.js';
+import { TrafficSystem } from './traffic.js';
+
+const TICK_MS = 250;
+const MAX_CATCHUP_TICKS = 64;      // never simulate more than this per update() call
+const MAX_RECT = 64 * 64;          // sanity cap on rect/line command sizes
+const ALERT_COOLDOWN_MONTHS = 3;   // the same shortage is not re-announced every month
+const LOW_FUNDS = 1000;
+
+// Bresenham line between two tiles, inclusive, matching the scene's drag
+// preview. Returns the in-bounds [x, y, index] triples.
+export function lineTiles(x0, y0, x1, y1) {
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return [];
+  x0 = Math.trunc(x0); y0 = Math.trunc(y0); x1 = Math.trunc(x1); y1 = Math.trunc(y1);
+  const out = [];
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  for (let guard = 0; guard <= MAX_RECT * 2; guard++) {
+    if (x0 >= 0 && y0 >= 0 && x0 < MAP_W && y0 < MAP_H) out.push([x0, y0, y0 * MAP_W + x0]);
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x0 += sx; }
+    if (e2 <= dx) { err += dx; y0 += sy; }
+  }
+  return out;
+}
+
+function inRect(tx, ty, x, y, w, h) {
+  return tx >= x && ty >= y && tx < x + w && ty < y + h;
+}
 
 export class Game {
   constructor({ seed = 1, bus } = {}) {
-    this.bus = bus;
+    this.bus = bus || null;
     this.city = createCity(seed);
-    this.speed = 1; // 0 paused, 1, 2, 3 = fast
+    this.speed = 1;              // 0 paused, 1 normal, 2 fast, 3 fastest
+    this.tick = 0;               // ticks (hours) since the start
+    this.totalDays = 0;          // days since the start
+    this.traffic = new TrafficSystem(this.city);
+    this._acc = 0;               // fractional tick milliseconds carried over
+    this._lastAlertMonth = {};   // alert key -> absolute month it was last raised
   }
 
-  update(dtMs) {}
+  // -------------------------------------------------------------------------
+  // Time
 
-  // Commands (return true if applied). The scene dispatches these.
-  zoneRect(x, y, w, h, zone) { return false; }
-  zoneLine(x0, y0, x1, y1, zone) { return false; }
-  buildRoadLine(x0, y0, x1, y1) { return false; }
-  placeBuilding(type, x, y) { return false; }
-  bulldozeRect(x, y, w, h) { return false; }
-  setSpeed(n) { this.speed = n; }
-  togglePause() {}
+  get day() { return this.city.day; }
+  get month() { return this.city.month; }
+  get year() { return this.city.year; }
+
+  setSpeed(n) {
+    this.speed = Math.max(0, Math.min(3, Math.trunc(Number(n) || 0)));
+    if (this.speed > 0) this._speedBeforePause = this.speed;
+    return this.speed;
+  }
+
+  // Pausing remembers the speed so unpausing resumes it.
+  togglePause() {
+    this.speed = this.speed > 0 ? 0 : (this._speedBeforePause || 1);
+    return this.speed;
+  }
+
+  // Advance the simulation by dtMs of real time, scaled by speed.
+  update(dtMs) {
+    const ms = Math.max(0, Number(dtMs) || 0) * this.speed;
+    if (ms <= 0) return;
+    this._acc += ms;
+    let ticks = Math.floor(this._acc / TICK_MS);
+    this._acc -= ticks * TICK_MS;
+    if (ticks > MAX_CATCHUP_TICKS) { ticks = MAX_CATCHUP_TICKS; this._acc = 0; }
+    for (let i = 0; i < ticks; i++) this.step();
+  }
+
+  // One simulated hour: traffic moves in real time, the city grows once a day.
+  step() {
+    const city = this.city;
+    this.tick++;
+    this.traffic.update(TICK_MS / 1000);
+
+    if (this.tick % TICKS_PER_DAY !== 0) return; // day rollover only
+
+    this.totalDays++;
+    city.day++;
+    if (city.day > 30) {
+      city.day = 1;
+      city.month++;
+      if (city.month > 11) { city.month = 0; city.year++; }
+    }
+    this._announce(growStep(city));
+    recompute(city);
+    this._checkAlerts();
+    if (this.tick % TICKS_PER_MONTH === 0) this._endOfMonth();
+  }
+
+  _emit(type, payload) { if (this.bus) this.bus.emit(type, payload); }
+
+  // Turns growStep's change list into bus events.
+  _announce(changes) {
+    const bus = this.bus;
+    if (!bus || !changes || !changes.length) return;
+    for (const c of changes) {
+      if (c.kind === 'grown') bus.emit('built', { type: c.type, x: c.x, y: c.y });
+      else if (c.kind === 'levelup') bus.emit('levelup', { type: c.type, x: c.x, y: c.y });
+      else if (c.kind === 'demolished') bus.emit('demolished', { type: c.type, x: c.x, y: c.y });
+    }
+  }
+
+  _absoluteMonth() { return (this.city.year - 1) * 12 + this.city.month; }
+
+  _alertOnce(key, text, level) {
+    const now = this._absoluteMonth();
+    const last = this._lastAlertMonth[key];
+    if (last !== undefined && now - last < ALERT_COOLDOWN_MONTHS) return;
+    this._lastAlertMonth[key] = now;
+    this._emit('alert', { text, level });
+  }
+
+  // Evaluated once per day, right after recompute().
+  _checkAlerts() {
+    const c = this.city;
+    if (c.funds < 0) this._alertOnce('funds', 'The city is out of money! Upkeep exceeds taxes.', 'bad');
+    else if (c.funds < LOW_FUNDS) this._alertOnce('lowfunds', `City funds are low ($${Math.round(c.funds)} left).`, 'warn');
+    if (c.power.demand > c.power.supply) {
+      this._alertOnce('power', `Power shortage: demand ${c.power.demand} exceeds supply ${c.power.supply}. Build a power plant.`, 'warn');
+    }
+    if (c.waterSupply.demand > c.waterSupply.supply) {
+      this._alertOnce('water', `Water shortage: demand ${c.waterSupply.demand} exceeds supply ${c.waterSupply.supply}. Build a water tower.`, 'warn');
+    }
+  }
+
+  _endOfMonth() {
+    const city = this.city;
+    const report = monthlyBudget(city);
+    city.funds += report.net;
+    report.funds = city.funds;
+    city.stats.history.push({
+      month: city.month, year: city.year,
+      population: city.population, jobs: city.jobs, funds: city.funds,
+      happiness: city.happiness, net: report.net,
+    });
+    if (city.stats.history.length > 240) city.stats.history.splice(0, city.stats.history.length - 240);
+    this._emit('month', { month: city.month, year: city.year, report });
+  }
+
+  // -------------------------------------------------------------------------
+  // Commands
+
+  // Zone a rectangle. `zone` is a ZONE string ('residential' | 'commercial' |
+  // 'industrial'); a zone id 1..3 is accepted too. Charges ZONE_COST per tile
+  // that changes zone. Water, roads and building lots are skipped.
+  zoneRect(x, y, w, h, zone) {
+    const z = zoneId(zone);
+    const tiles = rectTiles(x, y, w, h);
+    if (!z || !tiles) return false;
+    return this._zoneTiles(tiles, z);
+  }
+
+  zoneLine(x0, y0, x1, y1, zone) {
+    const z = zoneId(zone);
+    if (!z) return false;
+    return this._zoneTiles(lineTiles(x0, y0, x1, y1), z);
+  }
+
+  // [x, y, index] triples -> zoned tiles, charged per tile that changes.
+  _zoneTiles(tiles, z) {
+    const city = this.city;
+    const cost = ZONE_COST[zoneName(z)];
+    let charged = 0, changed = 0;
+    for (const [, , i] of tiles) {
+      if (city.zone[i] === z || !isZonable(city, i) || city.funds - charged < cost) continue;
+      city.zone[i] = z;
+      charged += cost;
+      changed++;
+    }
+    if (!changed) return false;
+    city.funds -= charged;
+    return true;
+  }
+
+  buildRoadLine(x0, y0, x1, y1) {
+    const tiles = lineTiles(x0, y0, x1, y1);
+    const city = this.city;
+    let charged = 0, changed = 0;
+    for (const [, , i] of tiles) {
+      if (city.road[i] || city.footprint[i] || city.terrain[i] === 'water' || city.funds - charged < ROAD_COST) continue;
+      city.road[i] = 1;
+      city.zone[i] = 0;
+      charged += ROAD_COST;
+      changed++;
+    }
+    if (!changed) return false;
+    city.funds -= charged;
+    return true;
+  }
+
+  // Build a catalog building with its footprint's origin tile at (x, y).
+  placeBuilding(type, x, y) {
+    const spec = BUILDINGS[type];
+    const city = this.city;
+    if (!spec || !canBuildAt(city, x, y, spec.w, spec.h) || city.funds < spec.cost) return false;
+    const b = placeBuilding(city, type, x, y);
+    if (!b) return false;
+    city.funds -= spec.cost;
+    recompute(city);
+    this._emit('built', { type, x, y });
+    return true;
+  }
+
+  // Clear buildings, roads, zones and water pipes on a rectangle. Charges
+  // BULLDOZE_COST per tile that had something on it. A building is removed
+  // only when the rectangle covers its whole footprint (every tile counts).
+  bulldozeRect(x, y, w, h) {
+    const city = this.city;
+    const x0 = Math.trunc(x), y0 = Math.trunc(y);
+    const tiles = rectTiles(x0, y0, w, h);
+    if (!tiles) return false;
+
+    let budget = city.funds; // what the treasury can still pay for
+    let charged = 0, changed = false;
+
+    const seen = new Set();
+    for (const [, , i] of tiles) {
+      const id = city.footprint[i];
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      const b = city.buildings.find((bb) => bb.id === id);
+      if (!b) { city.footprint[i] = 0; continue; }
+      const cost = BULLDOZE_COST * b.w * b.h;
+      if (budget - cost < 0 || !covers(x0, y0, w, h, b)) continue;
+      if (!removeBuilding(city, b)) continue;
+      budget -= cost;
+      charged += cost;
+      changed = true;
+      this._emit('demolished', { type: b.type, x: b.x, y: b.y });
+    }
+
+    for (const [, , i] of tiles) {
+      let cost = 0;
+      if (city.road[i]) cost += BULLDOZE_COST;
+      if (city.zone[i]) cost += BULLDOZE_COST;
+      if (city.water[i]) cost += BULLDOZE_COST;
+      if (!cost || budget - cost < 0) continue;
+      if (city.road[i]) { city.road[i] = 0; changed = true; }
+      if (city.zone[i]) { city.zone[i] = 0; changed = true; }
+      if (city.water[i]) { city.water[i] = 0; changed = true; }
+      budget -= cost;
+      charged += cost;
+    }
+
+    if (!changed) return false;
+    city.funds -= charged;
+    recompute(city);
+    return true;
+  }
+}
+
+// A tile can be zoned when it is land without a road or a building on it.
+function isZonable(city, i) {
+  return city.terrain[i] !== 'water' && !city.road[i] && !city.footprint[i];
+}
+
+// In-bounds [x, y, index] triples of a rectangle; negative sizes are flipped
+// (a drag that goes up-left is the same rectangle as its mirror).
+export function rectTiles(x, y, w, h) {
+  x = Math.trunc(x); y = Math.trunc(y); w = Math.trunc(w); h = Math.trunc(h);
+  if (![x, y, w, h].every(Number.isFinite)) return null;
+  if (w < 0) { x += w + 1; w = -w; }
+  if (h < 0) { y += h + 1; h = -h; }
+  if (w < 1 || h < 1 || w * h > MAX_RECT) return null;
+  const out = [];
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H) out.push([tx, ty, ty * MAP_W + tx]);
+    }
+  }
+  return out;
+}
+
+function covers(x, y, w, h, b) {
+  return b.x >= x && b.y >= y && b.x + b.w <= x + w && b.y + b.h <= y + h;
 }
