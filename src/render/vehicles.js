@@ -20,13 +20,7 @@ const DARKER = {
   [C.wallWhite]: C.wallWhiteShade, [C.steel]: C.steelDark, [C.foliage]: C.foliageDark,
   [C.windowDark]: C.brickShade,
 };
-const LIGHTER = {
-  [C.roofRed]: C.brick, [C.roofBlue]: C.glassDark, [C.gold]: C.windowLit,
-  [C.wallWhite]: C.wallWhite, [C.steel]: C.rockLight, [C.foliage]: C.forestLight,
-  [C.windowDark]: C.steelDark,
-};
 export const darker = (c) => DARKER[c] || C.steelDark;
-export const lighter = (c) => LIGHTER[c] || C.rockLight;
 
 // ---------------------------------------------------------------------------
 // Travel-frame geometry
@@ -74,9 +68,10 @@ function quad(buf, pts, col) {
 }
 
 // Top face of a box: a 2:1 diamond (rows grow 2 px per row from each tip).
-// Filled row by row between the two edges so every row is connected. The
-// far edges (the -t side and the hidden end) get a 1 px rim, which closes
-// the sliver between a roof and the surface below it.
+// Filled row by row between the two edges so every row is connected. With a
+// rim, the first and last pixel of every row take it (buildings.js
+// flatRoof), so the rim runs along all four edges and keeps the top apart
+// from both visible sides.
 function topFace(buf, f, s0, s1, t0, t1, z, col, rim) {
   const pt = (s, t) => [SX(f, s, t), SY(f, s, t, z)];
   const c = [pt(s0, t0), pt(s1, t0), pt(s1, t1), pt(s0, t1)];
@@ -97,13 +92,7 @@ function topFace(buf, f, s0, s1, t0, t1, z, col, rim) {
     let x0 = Math.round(xl), x1 = Math.round(xr);
     if (x1 <= x0) x1 = x0 + 1;
     buf.span(Y, x0, x1, col);
-  }
-  if (rim) {
-    const hidden = f.end === 'nose' ? s0 : s1;
-    for (let s = Math.min(s0, s1); s <= Math.max(s0, s1); s += 0.5) {
-      buf.set(SX(f, s, t0), SY(f, s, t0, z), rim);
-      buf.set(SX(f, hidden, t0 + (t1 - t0) * ((s - s0) / (s1 - s0))), SY(f, hidden, t0 + (t1 - t0) * ((s - s0) / (s1 - s0)), z), rim);
-    }
+    if (rim) { buf.set(x0, Y, rim); if (x1 - 1 > x0) buf.set(x1 - 1, Y, rim); }
   }
 }
 
@@ -134,7 +123,7 @@ function panel(buf, f, t, s0, s1, z0, z1, col) {
 // Tones for a frame: the +t side is lit for east/west, shaded for north/south.
 function tones(f, color) {
   const lit = color, dark = darker(color);
-  return f.t[0] < 0 ? { front: lit, end: dark } : { front: dark, end: lit };
+  return f.t[0] < 0 ? { lit, dark, front: lit, end: dark } : { lit, dark, front: dark, end: lit };
 }
 
 // Wheels: dark blocks under the body along the +t side.
@@ -149,16 +138,20 @@ export function carSprite(buf, f, color) {
   const T = tones(f, color);
   tbox(buf, f, -4, 4, -2, 2, -1, 0, { top: C.shadow });
   wheels(buf, f, -2.5, 1.5, 1.75, 0);
-  tbox(buf, f, -3.5, 3.5, -1.75, 1.75, 0, 3, { top: color, front: T.front, end: T.end });
-  tbox(buf, f, -3.5, 0.5, -1.5, 1.5, 3, 5, { top: color, front: T.front, end: T.end, rim: lighter(color) });
+  // Like a building's flat roof (buildings.js flatRoof): the top is the
+  // shade tone with a 1 px rim of the lit tone, so the hood reads apart
+  // from the lit side whatever the direction.
+  const roof = { top: T.dark, front: T.front, end: T.end, rim: T.lit };
+  tbox(buf, f, -3.5, 3.5, -1.75, 1.75, 0, 3, roof);
+  tbox(buf, f, -3.5, 0.5, -1.5, 1.5, 3, 5, roof);
   panel(buf, f, 1.5, -2.5, -0.5, 3, 5, C.glass);
   // window on the visible end of the cabin
   const e = f.end === 'nose' ? 0.5 : -3.5;
   quad(buf, [[SX(f, e, 0.25), SY(f, e, 0.25, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 5)], [SX(f, e, 0.25), SY(f, e, 0.25, 5)]], C.glassDim);
   // lights on the visible end face: the headlight when the nose faces the
   // viewer (east/south), the tail light when the back does (west/north)
-  const le = f.end === 'nose' ? 3 : -3;
-  buf.set(SX(f, le, 0), SY(f, le, 0, 2), f.end === 'nose' ? C.gold : C.roofRed);
+  const le = f.end === 'nose' ? 3.25 : -3.25;
+  buf.set(SX(f, le, 0), SY(f, le, 0, 1.5), f.end === 'nose' ? C.gold : C.roofRed);
 }
 
 // Truck: 18 px long (s -4.5..4.5), 8 px wide. A tall neutral container
@@ -169,16 +162,20 @@ export function truckSprite(buf, f, color) {
   wheels(buf, f, -3.5, 2.5, 2.25, 0);
   tbox(buf, f, -4.5, 4.5, -2, 2, 0, 1, { top: C.steelDark, front: C.steelDark, end: C.windowDark });
   // container: 11 px long, 4 px tall, light grey with ribs on the +t side
-  const box = f.t[0] < 0 ? { front: C.wallWhiteMid, end: C.wallWhiteShade } : { front: C.wallWhiteShade, end: C.wallWhiteMid };
-  tbox(buf, f, -4.5, 1, -2, 2, 1, 5, { top: C.wallWhite, front: box.front, end: box.end, rim: C.wallWhite });
-  for (const s of [-3.5, -2, -0.5]) panel(buf, f, 2, s, s + 0.5, 1, 5, box.end);
+  // (ribs one step darker than the face they sit on, like the factory's
+  // corrugation: shade on the lit face, pavementDark on the shaded one)
+  const box = f.t[0] < 0 ? { front: C.wallWhiteMid, end: C.wallWhiteShade, rib: C.wallWhiteShade } : { front: C.wallWhiteShade, end: C.wallWhiteMid, rib: C.pavementDark };
+  tbox(buf, f, -4.5, 1, -2, 2, 1, 5, { top: C.wallWhiteShade, front: box.front, end: box.end, rim: C.wallWhiteMid });
+  for (const s of [-3.5, -2, -0.5]) panel(buf, f, 2, s, s + 0.5, 1, 5, box.rib);
   // cab: 3 px long, 3 px tall, with a window band
-  tbox(buf, f, 1.5, 4.5, -2, 2, 1, 4, { top: color, front: T.front, end: T.end });
+  tbox(buf, f, 1.5, 4.5, -2, 2, 1, 4, { top: T.dark, front: T.front, end: T.end, rim: T.lit });
   panel(buf, f, 2, 2, 3.5, 2, 3, C.glass);
   const e = f.end === 'nose' ? 4.5 : 1.5;
   quad(buf, [[SX(f, e, 0.5), SY(f, e, 0.5, 2)], [SX(f, e, 2), SY(f, e, 2, 2)], [SX(f, e, 2), SY(f, e, 2, 3)], [SX(f, e, 0.5), SY(f, e, 0.5, 3)]], C.glassDim);
-  const le = f.end === 'nose' ? 4 : -4;
-  buf.set(SX(f, le, 0.5), SY(f, le, 0.5, 1), f.end === 'nose' ? C.gold : C.roofRed);
+  // one light at the bottom centre of the visible end face: the headlight
+  // when the nose faces the viewer, the red tail light when the back does
+  const le = f.end === 'nose' ? 4.25 : -4.25;
+  buf.set(SX(f, le, 0), SY(f, le, 0, 1.5), f.end === 'nose' ? C.gold : C.roofRed);
 }
 
 // Pedestrian: 5 px wide, 8 px tall, drawn upright in screen space. The
@@ -250,6 +247,20 @@ export function renderVehiclePixels(agent, opts = {}) {
   return buf;
 }
 
+// Right-hand traffic: every agent is shifted 2 units to its right so
+// oncoming vehicles pass on their own side of the road (a road tile is 8
+// units across its centre, a car 3.5 and a truck 4 wide, so the lane centres
+// sit at +-2 with a gap between two passing vehicles). The sim keeps agents
+// on the tile centre line; the right of dirs 0/1 is +t, of dirs 2/3 is -t
+// (see FRAMES), i.e. the sign of the frame's s[0]. Two units of t are whole
+// art px on screen ((-+4, 2) for east), so the shift never resamples.
+const LANE = 2;
+export function laneOffset(dir) {
+  const f = FRAMES[((dir | 0) % 4 + 4) % 4];
+  const k = f.s[0] > 0 ? LANE : -LANE;
+  return { x: 2 * k * f.t[0], y: 2 * k * f.t[1] }; // world units (1 art px = 2)
+}
+
 // Draw a traffic agent. (sx, sy) = its position in world units (the scene
 // applies the half-scale transform, 1 art px = 2 world units); opts.time
 // drives the walk cycle. Signature unchanged (see draw.js).
@@ -257,6 +268,8 @@ export function drawVehicle(ctx, sx, sy, agent, opts = {}) {
   if (!agent) return;
   const { kind, dir, color, frame } = agentStyle(agent, opts);
   const K = KIND[kind];
+  const lane = laneOffset(dir);
+  sx += lane.x; sy += lane.y;
   const x0 = Math.round(sx / 2) * 2 - K.size, y0 = Math.round(sy / 2) * 2 - K.size;
   ctx.save();
   if (sprites) {

@@ -7,7 +7,7 @@ import {
   setGridVisible, setDetail,
 } from '../src/render/draw.js';
 import { setSprites as setBuildingSprites, spriteCount, paintedSprites } from '../src/render/buildings.js';
-import { setSprites, spriteCount as vehicleSpriteCount, FRAMES } from '../src/render/vehicles.js';
+import { setSprites, spriteCount as vehicleSpriteCount, FRAMES, laneOffset } from '../src/render/vehicles.js';
 
 // Mock 2D context: records every call and every property assignment
 // (fillStyle, lineWidth, globalAlpha...) in order.
@@ -393,9 +393,10 @@ test('vehicles point their nose the way they travel, lit side to the upper left'
     const sideTone = (dir, t, s0, s1, z0, z1) => {
       const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind, dir }, {});
       const g = vehiclePixels(m), f = FRAMES[dir], tally = new Map();
+      const lane = laneOffset(dir); // the sprite sits 2 units right of the agent
       for (let s = s0; s <= s1; s += 0.25) {
         for (let z = z0; z <= z1; z += 0.25) {
-          const x = Math.round(s * f.s[0] + t * f.t[0]), y = Math.round(s * f.s[1] + t * f.t[1] - z);
+          const x = Math.round(s * f.s[0] + t * f.t[0] + lane.x / 2), y = Math.round(s * f.s[1] + t * f.t[1] - z + lane.y / 2);
           const c = g.get(`${x},${y}`);
           if (c && isOpaquePalette(c)) tally.set(c, (tally.get(c) || 0) + 1);
         }
@@ -452,6 +453,31 @@ test('pedestrians walk: three frames, colours by id, facing the way they go', ()
   for (const [k, c] of vehiclePixels(m)) if (isOpaquePalette(c)) { const [x, y] = k.split(',').map(Number); xs.push(x); ys.push(y); }
   assert.ok(Math.max(...xs) - Math.min(...xs) <= 4, 'pedestrian is 5 px wide');
   assert.ok(Math.max(...ys) - Math.min(...ys) <= 8, 'pedestrian is about 8 px tall');
+});
+
+test('vehicles keep right: oncoming traffic is drawn on opposite sides of the road', () => {
+  // Screen position (art px, relative to the agent) of the sprite's blit for
+  // a car of the first colour, per direction.
+  const blit = (dir) => {
+    const m = mockCtx();
+    drawVehicle(m.ctx, 0, 0, { id: 0, kind: 'car', dir }, {});
+    const q = m.calls.filter(([k]) => k === 'fillRect').map(([, a]) => a);
+    return q.length ? Math.min(...q.map((a) => a[0])) : null;
+  };
+  for (const [a, b] of [[1, 3], [0, 2]]) {
+    const oa = laneOffset(a), ob = laneOffset(b);
+    assert.equal(oa.x, -ob.x, `dirs ${a}/${b}: opposite lateral x offsets`);
+    assert.equal(oa.y, -ob.y, `dirs ${a}/${b}: opposite lateral y offsets`);
+    assert.ok(oa.x !== 0, 'the offset is not zero');
+  }
+  // Right of travel: eastbound (+tx) traffic keeps to +ty, which on screen is
+  // down-left; so an eastbound car sits left of and below the centre line.
+  const e = laneOffset(1);
+  assert.ok(e.x < 0 && e.y > 0, `east: down-left of the centre (${JSON.stringify(e)})`);
+  const n = laneOffset(0);
+  assert.ok(n.x > 0 && n.y > 0, `north: down-right of the centre (${JSON.stringify(n)})`);
+  // Whole art px after the half-scale rounding: the offsets are even world units.
+  for (let d = 0; d < 4; d++) { const o = laneOffset(d); assert.ok(Math.abs(o.x) % 2 === 0 && Math.abs(o.y) % 2 === 0, `dir ${d}: whole art px`); }
 });
 
 test('vehicle sprites are cached and blitted with one drawImage each', () => {
