@@ -12,6 +12,7 @@
 // until the constructor runs).
 
 import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H } from '../sim/core.js';
+import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 
 export const MONTHS = Object.freeze([
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -57,6 +58,83 @@ export function toolGroups() {
   return TOOL_GROUPS.map((g) => ({ ...g, tools: HUD_TOOLS.filter((t) => t.group === g.id) })).filter((g) => g.tools.length);
 }
 
+// ---------- data views (map overlays) ----------
+
+// Short label and one-line legend text per data view. `name` matches the
+// scene's overlay names (OVERLAYS); the colour comes from OVERLAY_COLORS.
+export const DATA_VIEWS = Object.freeze(OVERLAYS.map((name) => Object.freeze({
+  name,
+  label: ({ none: 'None', power: 'Power', water: 'Water', landvalue: 'Land value', pollution: 'Pollution', fire: 'Fire', police: 'Police', traffic: 'Traffic' })[name] || name,
+  color: OVERLAY_COLORS[name] || OVERLAY_COLORS.none,
+  text: ({
+    none: 'The plain map: zones, roads and buildings.',
+    power: 'Yellow tiles are inside a power plant\'s reach. Buildings outside it get no power.',
+    water: 'Blue tiles are reached by powered water towers.',
+    landvalue: 'Green is valuable: parks, services and waterfront raise it, pollution lowers it.',
+    pollution: 'Red comes from industry and coal plants; it lowers nearby land value.',
+    fire: 'Covered by fire stations within their radius.',
+    police: 'Covered by police stations within their radius.',
+    traffic: 'Roads busier with cars show more red.',
+  })[name] || '',
+})));
+
+// Lookup for the legend: the view entry for an overlay name (null if unknown).
+export function viewForOverlay(name) {
+  return DATA_VIEWS.find((v) => v.name === name) || null;
+}
+
+// The view buttons: every overlay, None first (it resets the map).
+export function dataViews() {
+  return DATA_VIEWS;
+}
+
+// The active data view follows the scene. If the scene has no overlay
+// support (older scene) the switcher still shows None as active.
+export function activeViewName(scene) {
+  const name = scene && scene.overlay;
+  return viewForOverlay(name) ? name : 'none';
+}
+
+// ---------- first-run hints ----------
+
+export const COACH_KEY = 'hexapolis.coach.dismissed';
+
+// The coach shows until the first resident moves in (or the player dismisses it).
+export function shouldShowCoach({ population, dismissed }) {
+  return !(Number(population) > 0) && !dismissed;
+}
+
+export const COACH_STEPS = Object.freeze([
+  { keys: [keyForTool('road')], text: 'Drag roads ({keys}) out from the village centre.' },
+  { keys: [keyForTool('zone-residential'), keyForTool('zone-commercial'), keyForTool('zone-industrial')], text: 'Zone homes, shops and industry ({keys}) next to roads.' },
+  { keys: [keyForTool('place-wind')], text: 'Add power (Wind Turbine, {keys}) and a water tower with pipes near the new zones.' },
+]);
+
+// "3" or "4–6" (a run of consecutive digits) for a hint step; letter keys
+// print uppercase ("R, C, I") so they read as keyboard keys.
+export function formatKeyRange(keys) {
+  const ks = (keys || []).filter(Boolean).map((k) => (/[a-z]/.test(k) ? k.toUpperCase() : k));
+  if (!ks.length) return '';
+  const nums = ks.map((k) => (k === '0' ? 10 : Number(k)));
+  if (nums.length > 1 && nums.every((n, i) => i === 0 || n === nums[i - 1] + 1)) return `${ks[0]}–${ks[ks.length - 1]}`;
+  return ks.join(', ');
+}
+
+// Fills the "{keys}" placeholder of a coach step with "key 3" / "keys 4–6"
+// (an empty string when the tools carry no shortcut, so the surrounding
+// punctuation is tidied up: "Drag roads ()" -> "Drag roads").
+export function coachStepText(step) {
+  const keys = (step?.keys || []).filter(Boolean);
+  const range = formatKeyRange(keys);
+  const hint = range ? (keys.length > 1 ? `keys ${range}` : `key ${range}`) : '';
+  return String(step?.text || '')
+    .replace('{keys}', hint)
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s+([,.;:])/g, '$1')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 const ZONE_INDEX = [ZONE.NONE, ZONE.RESIDENTIAL, ZONE.COMMERCIAL, ZONE.INDUSTRIAL];
 const ZONE_LABEL = {
   [ZONE.NONE]: 'Unzoned',
@@ -67,6 +145,11 @@ const ZONE_LABEL = {
 
 function fmtInt(n) {
   return Math.round(Number(n) || 0).toLocaleString('en-US');
+}
+
+// Text for safe interpolation into innerHTML (labels from data, not markup).
+export function escapeHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 }
 
 export function formatMoney(n, { sign = false } = {}) {
@@ -171,6 +254,39 @@ export function readReport(report) {
   };
 }
 
+// Rows of the budget panel for a monthly report: { label, amount, kind }
+// where kind is 'good' (money in), 'bad' (money out) or 'total'. Always the
+// three summary lines (income, expenses, net); a report that breaks its
+// expenses down (buildingUpkeep / roadUpkeep, or a lines[] list) also gets
+// those detail rows between income and expenses, indented.
+export function budgetLines(report) {
+  const r = readReport(report);
+  const rows = [
+    { label: 'Income', amount: r.income, kind: 'good' },
+  ];
+  const src = report || {};
+  const detail = [];
+  const building = src.buildingUpkeep, road = src.roadUpkeep;
+  if (Number.isFinite(building) && Number.isFinite(road) && (building || road)) {
+    detail.push({ label: 'Buildings', amount: -Math.abs(building), kind: 'bad' });
+    detail.push({ label: 'Roads', amount: -Math.abs(road), kind: 'bad' });
+  } else if (r.lines) {
+    for (const l of r.lines) {
+      const amount = Number(l?.amount ?? l?.value ?? l) || 0;
+      detail.push({ label: String(l?.label ?? l?.name ?? l?.id ?? 'Item'), amount, kind: amount < 0 ? 'bad' : 'good' });
+    }
+  }
+  rows.push(...detail.map((d) => ({ ...d, detail: true })));
+  rows.push({ label: 'Expenses', amount: -r.expenses, kind: 'bad' });
+  rows.push({ label: 'Net', amount: r.net, kind: r.net < 0 ? 'bad' : 'good', total: true });
+  return rows;
+}
+
+// CSS class for a budget row.
+export function budgetRowClass(row) {
+  return row?.kind === 'bad' ? 'is-bad' : row?.kind === 'good' ? 'is-good' : '';
+}
+
 export class Hud {
   constructor(root, game, bus) {
     this.root = root;
@@ -206,10 +322,14 @@ export class Hud {
       toolbar: q('.js-toolbar'),
       info: q('.hud-info'), infoBody: q('.js-info-body'),
       budget: q('.js-budget'), notes: q('.js-notes'), toasts: q('.js-toasts'),
+      views: q('.js-views'), legend: q('.js-legend'), coach: q('.js-coach'),
+      coachSteps: q('.js-coach-steps'), coachOk: q('.js-coach-ok'),
     };
 
     this._buildToolbar();
     this._buildSpeed();
+    this._buildViews();
+    this._buildCoach();
     this.ui.mute.addEventListener('mousedown', (e) => e.preventDefault());
     this.ui.mute.addEventListener('click', () => this._toggleMute());
     this._bindKeys();
@@ -266,6 +386,13 @@ export class Hud {
         <h3>Tile info</h3>
         <div class="js-info-body"></div>
       </section>
+      <div class="hud-views js-views" role="group" aria-label="Data views"></div>
+      <section class="hud-legend js-legend" hidden aria-live="polite"></section>
+      <section class="hud-coach js-coach" hidden aria-label="Getting started">
+        <h3>Welcome, mayor — three steps to your first houses</h3>
+        <ol class="js-coach-steps"></ol>
+        <button class="hud-btn hud-coach-ok js-coach-ok" type="button">Got it</button>
+      </section>
       <div class="hud-toasts js-toasts" aria-live="polite"></div>`;
   }
 
@@ -317,9 +444,44 @@ export class Hud {
       b.setAttribute('aria-label', s.title);
       b.setAttribute('aria-pressed', 'false');
       b.addEventListener('mousedown', (e) => e.preventDefault());
-      b.addEventListener('click', () => this._setSpeed(s.n));
+      b.addEventListener('click', () => this._clickSpeed(s.n));
       this.ui.speed.appendChild(b);
     }
+  }
+
+  // One small labelled button per data view; the swatch shows its colour.
+  _buildViews() {
+    const box = this.ui.views;
+    if (!box) return;
+    for (const v of dataViews()) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'hud-view';
+      b.dataset.view = v.name;
+      b.innerHTML = '<span class="hud-view-swatch" aria-hidden="true"></span><span class="hud-view-label"></span>';
+      b.querySelector('.hud-view-swatch').style.background = v.color;
+      b.querySelector('.hud-view-label').textContent = v.label;
+      b.title = v.name === 'none' ? 'Normal view (Esc)' : `${v.label} view`;
+      b.setAttribute('aria-label', b.title);
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => this.selectView(v.name));
+      box.appendChild(b);
+    }
+    this.setView('none');
+  }
+
+  _buildCoach() {
+    const list = this.ui.coachSteps;
+    if (!list) return;
+    list.innerHTML = '';
+    for (const step of COACH_STEPS) {
+      const li = document.createElement('li');
+      li.textContent = coachStepText(step);
+      list.appendChild(li);
+    }
+    this.ui.coachOk.addEventListener('mousedown', (e) => e.preventDefault());
+    this.ui.coachOk.addEventListener('click', () => this.dismissCoach());
   }
 
   // ---------- public API ----------
@@ -339,6 +501,61 @@ export class Hud {
   selectTool(toolId) {
     this.setActiveTool(toolId);
     this.bus.emit('tool', { tool: toolId });
+  }
+
+  // ---------- data views ----------
+
+  _scene() {
+    return this.game?.scene || (typeof window !== 'undefined' && window.citysim?.scene) || null;
+  }
+
+  // Reflect the active view on the buttons and the legend (no scene call).
+  setView(name) {
+    const view = viewForOverlay(name) || viewForOverlay('none');
+    this.view = view.name;
+    if (!this.el) return;
+    for (const b of this.ui.views.querySelectorAll('.hud-view')) {
+      const on = b.dataset.view === this.view;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    const box = this.ui.legend;
+    if (this.view === 'none') {
+      box.hidden = true;
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = `<h3><span class="hud-view-swatch js-legend-swatch" aria-hidden="true"></span>${view.label}</h3><p>${view.text}</p>`;
+    box.querySelector('.js-legend-swatch').style.background = view.color;
+  }
+
+  // User clicked a view button: tell the scene (if it supports overlays).
+  selectView(name) {
+    const view = viewForOverlay(name);
+    if (!view) return;
+    this.setView(view.name);
+    const scene = this._scene();
+    if (scene && typeof scene.setOverlay === 'function') scene.setOverlay(view.name);
+  }
+
+  // ---------- first-run coach ----------
+
+  _coachDismissed() {
+    try { return localStorage.getItem(COACH_KEY) === '1'; } catch { return !!this._coachFlag; }
+  }
+
+  dismissCoach() {
+    this._coachFlag = true;
+    try { localStorage.setItem(COACH_KEY, '1'); } catch { /* storage unavailable: remember for this session */ }
+    this._renderCoach();
+  }
+
+  _renderCoach() {
+    if (!this.el) return;
+    const show = shouldShowCoach({ population: this.game?.city?.population, dismissed: this._coachDismissed() });
+    if (this.cache.get('coach') === show) return;
+    this.cache.set('coach', show);
+    this.ui.coach.hidden = !show;
   }
 
   toast(text, level = 'info') {
@@ -394,6 +611,8 @@ export class Hud {
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
     this._syncMute();
+    this._syncView();
+    this._renderCoach();
     this._renderInfo();
   }
 
@@ -420,6 +639,23 @@ export class Hud {
     else this.game.speed = n;
     this.cache.delete('speed');
     this.update();
+  }
+
+  // Clicking the speed button that is already active pauses (and resumes
+  // from the pause button); any other button simply selects that speed.
+  _clickSpeed(n) {
+    const current = this.game.speed | 0;
+    if (n !== 0 && n === current) this._togglePause();
+    else if (n === 0 && current === 0) this._setSpeed(this.cache.get('lastSpeed') || 1);
+    else this._setSpeed(n);
+  }
+
+  // The scene owns the overlay; the buttons follow it (the scene may also
+  // change it on its own, e.g. a future minimap click). DOM write on change.
+  _syncView() {
+    const name = activeViewName(this._scene());
+    if (name === this.view) return;
+    this.setView(name);
   }
 
   _audio() {
@@ -454,7 +690,7 @@ export class Hud {
 
   _onMonth(p) {
     const r = readReport(p?.report);
-    this.monthly = { month: p?.month, year: p?.year, ...r };
+    this.monthly = { month: p?.month, year: p?.year, ...r, lines: budgetLines(p?.report) };
     this._renderBudget();
   }
 
@@ -462,13 +698,17 @@ export class Hud {
     const box = this.ui.budget;
     if (!box) return;
     const m = this.monthly;
-    const row = (k, v, cls) => `<div class="hud-budget-row"><span>${k}</span><b class="${cls || ''}">${v}</b></div>`;
-    box.innerHTML = m
-      ? row('Income', formatMoney(m.income, { sign: true }), 'is-good') +
-        row('Expenses', formatMoney(-m.expenses), 'is-bad') +
-        row('Net', formatMoney(m.net, { sign: true }), m.net < 0 ? 'is-bad' : 'is-good') +
-        `<div class="hud-budget-date">${formatDate(m.month, m.year)}</div>`
-      : '<div class="hud-empty">First monthly report arrives after 30 days.</div>';
+    if (!m) {
+      box.innerHTML = '<div class="hud-empty">First monthly report arrives after 30 days.</div>';
+      return;
+    }
+    const rows = (m.lines || budgetLines(m)).map((row) => {
+      const cls = budgetRowClass(row);
+      const zero = !row.amount;
+      const signed = zero ? formatMoney(0) : row.kind === 'bad' ? formatMoney(-Math.abs(row.amount)) : formatMoney(row.amount, { sign: true });
+      return `<div class="hud-budget-row${row.detail ? ' is-detail' : ''}${row.total ? ' is-total' : ''}"><span>${escapeHtml(row.label)}</span><b class="${zero ? 'is-zero' : cls}">${signed}</b></div>`;
+    });
+    box.innerHTML = rows.join('') + `<div class="hud-budget-date">${formatDate(m.month, m.year)}</div>`;
   }
 
   _renderNotes() {
@@ -552,6 +792,14 @@ export class Hud {
       } else if (k === 'm' || k === 'M') {
         e.__claimed = true;
         this._toggleMute();
+      } else if (k === 'Escape') {
+        // Back to the normal view. The scene also listens for Escape
+        // (deselect) and does not claim it, so both happen; the HUD only
+        // acts when a data view is showing and never inside a text input.
+        if (this.view && this.view !== 'none') {
+          e.__claimed = true;
+          this.selectView('none');
+        }
       }
     };
     window.addEventListener('keydown', this._keyHandler);
