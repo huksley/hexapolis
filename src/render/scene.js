@@ -292,15 +292,22 @@ export class Scene {
     this._clampCamera();
   }
 
-  // Keep the viewport over the map: the camera may move until the map's
-  // bounding box reaches the viewport edge (or to its centre when the map
-  // is smaller than the viewport).
+  // Keep the viewport over the map. In world space the map is the diamond
+  //   |x| / RX + |y - mapMidY| / RY <= 1   (RX = MAP_W*HW, RY = MAP_H*HH)
+  // The camera (the viewport centre) must stay inside it: then the map
+  // always fills the middle of the screen, and panning to a corner shows
+  // that corner in the centre with sky around it (which is what a player
+  // expects). Outside the diamond the camera is pulled along the line to
+  // the map centre onto the edge, exactly.
   _clampCamera() {
     const cam = this.camera;
     cam.zoom = clamp(cam.zoom, ZOOM_MIN, ZOOM_MAX);
-    const hx = this._vw / 2 / cam.zoom, hy = this._vh / 2 / cam.zoom;
-    cam.x = clampRange(cam.x, WORLD_BOUNDS.minX + hx, WORLD_BOUNDS.maxX - hx);
-    cam.y = clampRange(cam.y, WORLD_BOUNDS.minY + hy, WORLD_BOUNDS.maxY - hy);
+    const RX = MAP_W * HW, RY = MAP_H * HH;
+    const midY = (MAP_W + MAP_H - 2) * HH / 2;
+    const d = Math.abs(cam.x) / RX + Math.abs(cam.y - midY) / RY;
+    if (d <= 1) return;
+    cam.x /= d;
+    cam.y = midY + (cam.y - midY) / d;
   }
 
   // ---------- rendering ----------
@@ -429,8 +436,10 @@ export class Scene {
       if (arr && typeof arr.length === 'number' && arr.length >= MAP_W * MAP_H) return arr;
     }
     if (name === 'traffic') {
+      // No per-tile grid on the city: derive density from the live agents.
+      // An empty agent list is real data (no traffic), not a missing field.
       const agents = this.game && this.game.traffic && this.game.traffic.agents;
-      if (agents && agents.length) {
+      if (Array.isArray(agents)) {
         const dens = new Float32Array(MAP_W * MAP_H);
         for (const a of agents) {
           if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
@@ -749,7 +758,11 @@ export class Scene {
     if (!game || !d.tool) return;
     const tool = d.tool;
     if (tool.kind === 'click') {
-      if (!d.onMap) return;
+      if (!d.onMap) {
+        // Clicking the sky with inspect deselects; other tools do nothing.
+        if (tool.id === 'inspect') this.selected = null;
+        return;
+      }
       if (tool.id === 'inspect' || !tool.building) {
         this.selected = { x: d.x1, y: d.y1 };
         return;
