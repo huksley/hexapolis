@@ -38,27 +38,39 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
 
-## Art rework: isometric pixel art
+## Art rework: low poly (replaces the pixel art)
 
-Direction: `.agents/skills/pixel-art-iso/SKILL.md`. 2:1 step lines, 32x16 px
-ground diamonds, a fixed palette in `src/render/palette.js`, nearest-neighbour
-scaling, procedural sprites cached per (type, era, density, night). The game
-stays playable at every step; old sprites are replaced module by module.
+The pixel art is replaced by flat-shaded isometric low poly with higher
+production quality. Direction: `.agents/skills/lowpoly-iso/SKILL.md`
+(the pixel-art skill is retired). Quality bar: a polished diorama look,
+clean anti-aliased shapes, three-tone flat shading from one light, soft
+contact shadows, a muted palette, smooth zoom, animated water, lit windows
+at night. Everything stays procedural (Canvas 2D, no dependencies).
 
-The renderer is split into modules (draw.js is only the public facade):
+A small 3D kit does the geometry so no sprite hand-builds screen coordinates:
 
-    src/render/palette.js    shared colours              (terrain bee)
-    src/render/geometry.js   tile-space helpers          (terrain bee)
-    src/render/tiles.js      ground tiles, roads, grid   (terrain bee)
-    src/render/buildings.js  buildings, landmarks        (building bee)
-    src/render/vehicles.js   cars, trucks, people        (building bee)
-    src/render/scene.js      camera, input, backbuffer   (terrain bee)
+    src/render/lowpoly.js    mesh builder (box, prism, gable, cylinder, plane),
+                             isometric projection, face sorting, flat shading,
+                             soft shadow, palette           (queen)
+    src/render/scene.js      smooth camera (no backbuffer), continuous zoom,
+                             render order, night tint, window glow   (queen)
+    src/render/tiles.js      ground, water, trees, roads, pipes, zone strips (terrain bee)
+    src/render/buildings.js  buildings by era and density, landmarks   (building bee)
+    src/render/vehicles.js   cars, trucks, pedestrians              (building bee)
+    src/render/draw.js       public facade (unchanged contract)
 
-- [x] art: pixel grid rendering: low-res backbuffer, integer zoom, pixel-snapped camera, imageSmoothingEnabled=false (@richwick8)
-- [x] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@richwick8)
-- [x] art: building cuboids with era facades (b.era 0..5) and roofs, the six landmark sprites, night window lighting, sprite cache (@slymast9)
-- [x] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@slymast9)
-- [x] era shown in the tile info panel (eraLabel from src/sim/city.js) (@queen)
+The scene contract stays: drawTile(ctx, sx, sy, tile, zone, road, neighbors),
+drawTileShade(ctx, sx, sy, darkness), drawBuilding(ctx, sx, sy, b, opts),
+drawBuildingGlow(ctx, sx, sy, b, opts), drawVehicle(ctx, sx, sy, agent, opts),
+setAnimTime, setGridVisible, setDetail, normalizeZone.
+
+- [ ] low poly kit: meshes, projection, face sorting, shading, shadows, palette; unit tests (@queen)
+- [ ] scene: smooth camera and continuous zoom replace the pixel backbuffer; night tint and window glow kept (@queen)
+- [ ] first slice for review: ground, water, roads, trees and a few buildings in the new look, screenshot for @human (@queen)
+- [ ] terrain: grass variation, forests as tree clusters, sand, rock, animated water, roads with curbs and lanes, pipes, zone strips (@terrapin2)
+- [ ] buildings: era facades (b.era 0..5) as volumes with windows and roofs by density, the six landmarks, night glow, sprite cache (@otterholt3)
+- [ ] vehicles and pedestrians as low poly models on the road grid (@otterholt3)
+- [ ] tests: palette-only and "no drawing errors" tests for every tile, building and vehicle; smoke check clean (@queen)
 
 ## Architecture
 
