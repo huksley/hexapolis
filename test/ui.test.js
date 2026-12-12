@@ -81,6 +81,10 @@ test('readReport normalizes income/expenses/net', () => {
   assert.deepEqual(readReport(undefined), { income: 0, expenses: 0, net: 0, lines: null });
   const lines = [{ name: 'taxes', amount: 5 }];
   assert.deepEqual(readReport({ income: 5, expenses: 0, lines }).lines, lines);
+  // Tolerates alternative field names the sim might use.
+  assert.equal(readReport({ revenue: 900, costs: 300 }).net, 600);
+  assert.equal(readReport({ income: 900, expenses: -300 }).expenses, 300);
+  assert.equal(readReport({ income: 900, expenses: 300, balance: 123 }).net, 123);
 });
 
 function fakeCity() {

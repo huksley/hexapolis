@@ -158,13 +158,17 @@ export function readStats(city) {
 // Normalizes the monthly report: { income, expenses, net }.
 export function readReport(report) {
   const r = report || {};
-  const income = Number(r.income) || 0;
-  const expenses = Number(r.expenses) || 0;
+  const pick = (...names) => {
+    for (const n of names) if (typeof r[n] === 'number') return r[n];
+    return 0;
+  };
+  const income = pick('income', 'revenue', 'taxes');
+  const expenses = Math.abs(pick('expenses', 'costs', 'upkeep', 'spending'));
   return {
     income,
     expenses,
-    net: typeof r.net === 'number' ? r.net : income - expenses,
-    lines: Array.isArray(r.lines) ? r.lines : null,
+    net: pick('net', 'balance', 'profit') || income - expenses,
+    lines: Array.isArray(r.lines) ? r.lines : Array.isArray(r.items) ? r.items : null,
   };
 }
 
@@ -176,13 +180,11 @@ export class Hud {
     this.el = null;
     this.cache = new Map(); // key -> last value written to the DOM
     this.activeTool = null;
-    this.toasts = [];
     this.notes = [];
     this.monthly = null; // last month report { month, year, income, expenses, net }
     this.maxNotes = 4;
     this.toastMs = 3200;
     this._offs = [];
-    this._selectedKey = '';
   }
 
   // ---------- mounting ----------
@@ -209,6 +211,7 @@ export class Hud {
 
     this._buildToolbar();
     this._buildSpeed();
+    this.ui.mute.addEventListener('mousedown', (e) => e.preventDefault());
     this.ui.mute.addEventListener('click', () => this._toggleMute());
     this._bindKeys();
 
@@ -292,6 +295,9 @@ export class Hud {
         b.title = `${t.label} — ${formatMoney(t.cost)}${t.kind === 'rect' || t.kind === 'line' ? ' per tile' : ''}${t.key ? ` [${t.key}]` : ''}`;
         b.setAttribute('aria-label', t.label);
         b.setAttribute('aria-pressed', 'false');
+        // Keep mouse focus off the button so the scene's number-key shortcuts
+        // keep working right after a click (keyboard focus via Tab is unaffected).
+        b.addEventListener('mousedown', (e) => e.preventDefault());
         b.addEventListener('click', () => this.selectTool(t.id));
         row.appendChild(b);
       }
@@ -311,6 +317,7 @@ export class Hud {
       b.title = s.title;
       b.setAttribute('aria-label', s.title);
       b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('mousedown', (e) => e.preventDefault());
       b.addEventListener('click', () => this._setSpeed(s.n));
       this.ui.speed.appendChild(b);
     }
@@ -387,6 +394,7 @@ export class Hud {
     // Power/water shortage tinting.
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
+    this._syncMute();
     this._renderInfo();
   }
 
@@ -415,17 +423,34 @@ export class Hud {
     this.update();
   }
 
-  _toggleMute() {
-    const audio = this.game?.audio || (typeof window !== 'undefined' && window.citysim?.audio);
-    let muted = false;
-    if (audio && typeof audio.toggleMute === 'function') muted = !!audio.toggleMute();
-    else if (audio) muted = audio.muted = !audio.muted;
-    else muted = this.cache.get('muted') !== true;
+  _audio() {
+    return this.game?.audio || (typeof window !== 'undefined' && window.citysim?.audio) || null;
+  }
+
+  // Reflects the audio engine's mute state on the button (DOM write on change only).
+  _syncMute() {
+    const audio = this._audio();
+    if (!audio || typeof audio.muted !== 'boolean') return;
+    if (this.cache.get('muted') === audio.muted) return;
+    this._showMute(audio.muted);
+  }
+
+  _showMute(muted) {
     this.cache.set('muted', muted);
     this.ui.mute.classList.toggle('is-active', muted);
     this.ui.mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
     this.ui.mute.title = muted ? 'Unmute audio (M)' : 'Mute audio (M)';
     this.ui.mute.textContent = muted ? '🔈' : '🔇';
+  }
+
+  _toggleMute() {
+    const audio = this._audio();
+    let muted;
+    if (audio && typeof audio.toggleMute === 'function') muted = !!audio.toggleMute();
+    else if (audio) muted = audio.muted = !audio.muted;
+    else muted = this.cache.get('muted') !== true; // no engine yet: remember locally
+    this._showMute(muted);
+    this.toast(muted ? 'Audio muted' : 'Audio on', 'info');
   }
 
   _onMonth(p) {
@@ -465,6 +490,12 @@ export class Hud {
     const scene = typeof window !== 'undefined' ? window.citysim?.scene : null;
     const sel = scene?.selected;
     const panel = this.ui.info;
+    // Cheap polling: the panel is rebuilt at most every 150 ms, immediately
+    // when the selection itself changes.
+    const selKey = sel ? sel.x + ',' + sel.y : 'none';
+    if (!force && selKey === this._selKey && performance.now() - this._selTime < 150) return;
+    this._selKey = selKey;
+    this._selTime = performance.now();
     if (!sel) {
       if (force || this.cache.get('sel') !== 'none') {
         this.cache.set('sel', 'none');
@@ -495,7 +526,9 @@ export class Hud {
     }
     rows.push(`<button class="hud-btn hud-danger js-demolish" type="button">Demolish</button>`);
     body.innerHTML = rows.join('');
-    body.querySelector('.js-demolish').addEventListener('click', () => {
+    const demolish = body.querySelector('.js-demolish');
+    demolish.addEventListener('mousedown', (e) => e.preventDefault());
+    demolish.addEventListener('click', () => {
       const applied = this.game.bulldozeRect(d.x, d.y, 1, 1);
       if (applied) this.toast(`Demolished tile ${d.x}, ${d.y}`, 'info');
       else this.toast('Nothing to demolish here', 'warn');
@@ -503,12 +536,24 @@ export class Hud {
   }
 
   _bindKeys() {
+    // Keyboard: the scene owns tool shortcuts (number keys). The HUD only
+    // handles Space (pause) and M (mute) for the buttons it draws, and it
+    // backs off if another handler already claimed the key
+    // (e.defaultPrevented or an e.__claimed marker set by the scene).
     this._keyHandler = (e) => {
+      if (e.defaultPrevented || e.__claimed) return;
       if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const k = e.key;
-      if (k === ' ') { e.preventDefault(); this._togglePause(); }
-      else if (k === 'm' || k === 'M') this._toggleMute();
+      if (k === ' ') {
+        if (e.target && e.target.tagName === 'BUTTON') return; // native button activation
+        e.preventDefault();
+        e.__claimed = true;
+        this._togglePause();
+      } else if (k === 'm' || k === 'M') {
+        e.__claimed = true;
+        this._toggleMute();
+      }
     };
     window.addEventListener('keydown', this._keyHandler);
     this._offs.push(() => window.removeEventListener('keydown', this._keyHandler));
