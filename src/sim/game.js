@@ -13,9 +13,11 @@
 // are left untouched.
 import {
   MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST,
+  LANDMARKS, UNLOCKS,
 } from './core.js';
 import {
   createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
+  lockedReason, landmarkUnlocked,
 } from './city.js';
 import { TrafficSystem } from './traffic.js';
 
@@ -48,6 +50,24 @@ function inRect(tx, ty, x, y, w, h) {
   return tx >= x && ty >= y && tx < x + w && ty < y + h;
 }
 
+// Player-facing text for a landmark that is not available: `reason` is the
+// value lockedReason() returns ('population' | 'jobs' | 'landmarks' | 'built'
+// | 'unknown'); anything else reads as an unknown landmark.
+export function landmarkLockedMessage(city, type, reason) {
+  const spec = BUILDINGS[type];
+  const unlock = UNLOCKS[type];
+  if (!spec || !unlock || !city || reason === 'unknown') return 'That landmark is not available.';
+  const name = spec.name;
+  const count = (v) => (Number.isFinite(v) ? Math.round(v) : 0);
+  switch (reason) {
+    case 'population': return `${name} unlocks at ${unlock.population} residents (you have ${count(city.population)}).`;
+    case 'jobs': return `${name} unlocks at ${unlock.jobs} jobs (you have ${count(city.jobs)}).`;
+    case 'landmarks': return `${name} unlocks after building ${unlock.landmarks} landmark${unlock.landmarks === 1 ? '' : 's'}.`;
+    case 'built': return `There can be only one ${name}.`;
+    default: return 'That landmark is not available.';
+  }
+}
+
 // Player-facing text for a placement problem.
 export function placementMessage(problem, spec) {
   const name = spec?.name || spec?.label || spec?.id || 'Building';
@@ -71,6 +91,7 @@ export class Game {
     this.traffic = new TrafficSystem(this.city);
     this._acc = 0;               // fractional tick milliseconds carried over
     this._lastAlertMonth = {};   // alert key -> absolute month it was last raised
+    this._announced = new Set();  // landmark types whose unlock was announced
   }
 
   // -------------------------------------------------------------------------
@@ -120,6 +141,7 @@ export class Game {
     }
     this._announce(growStep(city));
     recompute(city);
+    this._checkUnlocks();
     this._checkAlerts();
     if (this.tick % TICKS_PER_MONTH === 0) this._endOfMonth();
   }
@@ -134,6 +156,19 @@ export class Game {
       if (c.kind === 'grown') bus.emit('built', { type: c.type, x: c.x, y: c.y });
       else if (c.kind === 'levelup') bus.emit('levelup', { type: c.type, x: c.x, y: c.y });
       else if (c.kind === 'demolished') bus.emit('demolished', { type: c.type, x: c.x, y: c.y });
+      else if (c.kind === 'era') bus.emit('era', { id: c.b.id, type: c.type, x: c.x, y: c.y, era: c.era });
+    }
+  }
+
+  // Once per day, right after recompute(): a landmark that has just become
+  // buildable is announced once per game.
+  _checkUnlocks() {
+    if (!this.bus) return;
+    for (const type of LANDMARKS) {
+      if (this._announced.has(type)) continue;
+      if (!landmarkUnlocked(this.city, type)) continue;
+      this._announced.add(type);
+      this._emit('unlocked', { type });
     }
   }
 
@@ -252,6 +287,16 @@ export class Game {
   placeBuilding(type, x, y) {
     const spec = BUILDINGS[type];
     const city = this.city;
+    // A locked landmark (city too small, or one already standing) is refused
+    // before the site is even looked at, and the player hears which
+    // condition is still missing.
+    if (spec?.kind === 'landmark') {
+      const reason = lockedReason(city, type);
+      if (reason !== null) {
+        this._emit('toast', { text: landmarkLockedMessage(city, type, reason), level: 'warn' });
+        return false;
+      }
+    }
     const problem = placementProblem(city, x, y, spec);
     if (problem) {
       this._emit('toast', { text: placementMessage(problem, spec), level: problem === 'money' ? 'warn' : 'bad' });
@@ -262,6 +307,7 @@ export class Game {
     city.funds -= spec.cost;
     recompute(city);
     this._emit('built', { type, x, y });
+    this._checkUnlocks(); // a landmark may complete the condition for the next one
     return true;
   }
 
@@ -309,6 +355,7 @@ export class Game {
     if (!changed) return false;
     city.funds -= charged;
     recompute(city);
+    this._checkUnlocks(); // a bulldozed landmark changes the count the others need
     return true;
   }
 }

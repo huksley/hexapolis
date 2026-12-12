@@ -4,12 +4,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
+  ERAS, UNLOCKS, LANDMARKS, landmarkSpecs,
 } from '../src/sim/core.js';
 import {
   LAND_BASE, createCity, inBounds, isLand, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget,
   zoneId, zoneName, ROAD_UPKEEP, plantStarterTown, STARTER_TOWN,
+  eraFor, eraLabel, buildingValue, LANDMARK_LAND_BONUS,
+  landmarkUnlocked, lockedReason, landmarkProgress, hasLandmark,
 } from '../src/sim/city.js';
-import { Game } from '../src/sim/game.js';
+import { Game, landmarkLockedMessage } from '../src/sim/game.js';
 
 // The centre of the map is kept flat and buildable (see generateTerrain).
 const CX = MAP_W / 2, CY = MAP_H / 2;
@@ -900,4 +903,557 @@ test('a placement that fails says why: money, water, road, occupied, edge', () =
   assert.ok(toasts.some((t) => /Not enough funds/.test(t.text)), 'money reason');
   assert.ok(toasts.some((t) => /already built/.test(t.text)), 'occupied reason');
   assert.ok(toasts.every((t) => t.level === 'warn' || t.level === 'bad'));
+});
+
+// ---------------------------------------------------------------------------
+// Eras
+
+// A blank city whose land is worth the maximum everywhere, with one live
+// building on it: value then grows by exactly the building's worth per day.
+function eraCity(type, x = CX, y = CY) {
+  const city = blankCity(7);
+  city.landValue.fill(100);
+  const b = placeBuilding(city, type, x, y);
+  b.powered = true;
+  b.watered = true;
+  return { city, b };
+}
+
+test('a zone building earns value every day: residents or jobs times land value / 100', () => {
+  const { city, b } = eraCity('house');
+  assert.equal(b.value, 0, 'a new building starts at 0');
+  assert.equal(b.era, 0, 'and in era 0');
+  assert.equal(buildingValue(b, city), 8 * 100 / 100, 'house: 8 residents x land value 100 / 100');
+  growStep(city);
+  assert.equal(b.value, 8);
+  for (let d = 0; d < 49; d++) growStep(city);
+  assert.equal(b.value, 400, 'fifty days at 8 a day');
+
+  // Land value scales the earnings; a shop earns by its jobs.
+  city.landValue.fill(50);
+  const shop = placeBuilding(city, 'shop', CX + 3, CY);
+  shop.powered = true; shop.watered = true;
+  assert.equal(buildingValue(shop, city), 6 * 50 / 100, 'shop: 6 jobs x land value 50 / 100');
+  growStep(city);
+  assert.equal(b.value, 404);
+  assert.equal(shop.value, 3);
+
+  // Nothing else earns: industry, services, parks, landmarks and ruins.
+  for (const type of ['warehouse', 'coal', 'park', 'coit']) {
+    const x = placeBuilding(city, type, CX + 6, CY + 6);
+    assert.equal(buildingValue(x, city), 0, `${type} earns nothing`);
+  }
+  const ruin = placeBuilding(city, 'house', CX + 6, CY + 9);
+  ruin.abandoned = true;
+  assert.equal(buildingValue(ruin, city), 0, 'an abandoned building earns nothing');
+  assert.equal(buildingValue(null, city), 0);
+  assert.equal(buildingValue(b, null), 0);
+});
+
+test('eraFor is the highest era whose minValue and minDensity the building meets', () => {
+  const at = (value, density) => eraFor({ value, density });
+  assert.equal(at(0, 1), 0);
+  assert.equal(at(399, 1), 0);
+  assert.equal(at(400, 1), 1, '1922 at 400');
+  assert.equal(at(1199, 1), 1);
+  assert.equal(at(1200, 1), 2, '1940 at 1200');
+  assert.equal(at(2999, 1), 2);
+  assert.equal(at(3000, 1), 2, 'a 1-tile building stays in 1940: 1980 needs density 2');
+  assert.equal(at(3000, 2), 3, '1980 at 3000 with density 2');
+  assert.equal(at(7000, 2), 4, '2000 at 7000 with density 2');
+  assert.equal(at(16000, 2), 4, '2026 needs density 3');
+  assert.equal(at(16000, 3), 5);
+  assert.equal(at(1e9, 3), ERAS.length - 1, 'never beyond the last era');
+  // Records from older saves: no value, no era, odd input.
+  assert.equal(eraFor({ density: 3 }), 0);
+  assert.equal(eraFor({}), 0);
+  assert.equal(eraFor({ value: NaN, density: 2 }), 0);
+  assert.equal(eraFor({ value: '1200', density: 1 }), 0, 'a string is not a value');
+  assert.equal(eraFor(null), 0);
+  assert.equal(eraFor(undefined), 0);
+});
+
+test('eraLabel names the era and falls back to 1890', () => {
+  assert.deepEqual(ERAS.map((_, e) => eraLabel(e)), ['1890', '1922', '1940', '1980', '2000', '2026']);
+  assert.equal(eraLabel(ERAS.length), '1890');
+  assert.equal(eraLabel(-1), '1890');
+  assert.equal(eraLabel('1940'), '1890');
+  assert.equal(eraLabel(null), '1890');
+  assert.equal(eraLabel(undefined), '1890');
+  assert.equal(eraLabel(1.5), '1890');
+});
+
+test('a building moves up an era at the threshold and the change is reported once', () => {
+  const { city, b } = eraCity('house');
+  b.value = ERAS[1].minValue - 1; // one day short of 1922
+  let changes = growStep(city);
+  assert.equal(b.value, ERAS[1].minValue + 7);
+  assert.equal(b.era, 1);
+  const era = changes.filter((c) => c.kind === 'era');
+  assert.equal(era.length, 1, 'one era change');
+  assert.equal(era[0].b, b);
+  assert.deepEqual([era[0].kind, era[0].type, era[0].x, era[0].y, era[0].era], ['era', 'house', b.x, b.y, 1]);
+
+  // No announcement while the era stays the same.
+  changes = growStep(city);
+  assert.equal(changes.filter((c) => c.kind === 'era').length, 0);
+  assert.equal(b.era, 1);
+});
+
+test('era never decreases, not even when the value or the density is lowered', () => {
+  const { city, b } = eraCity('house');
+  b.value = 5000;
+  growStep(city);
+  assert.equal(b.era, 2, '1940: a house cannot go further');
+  b.value = 0;
+  growStep(city);
+  assert.equal(b.era, 2, 'the era is kept when the value drops');
+
+  b.era = 5; // a record that is ahead of what it has earned
+  growStep(city);
+  assert.equal(b.era, 5, 'growStep never lowers an era');
+});
+
+test('era respects minDensity: the same value is 1940 on a house and 2000 on an office', () => {
+  const city = blankCity(7);
+  const house = placeBuilding(city, 'house', CX - 8, CY);
+  const shop = placeBuilding(city, 'shop', CX - 6, CY);
+  const apartment = placeBuilding(city, 'apartment', CX - 4, CY);
+  const office = placeBuilding(city, 'office', CX, CY);
+  const tower = placeBuilding(city, 'tower', CX + 4, CY);
+  for (const b of [house, shop, apartment, office, tower]) { b.value = 16000; b.powered = true; b.watered = true; }
+  growStep(city);
+  assert.equal(house.era, 2, 'house (density 1) stops at 1940');
+  assert.equal(shop.era, 2, 'shop (density 1) stops at 1940');
+  assert.equal(apartment.era, 4, 'apartment (density 2) reaches 2000');
+  assert.equal(office.era, 4, 'office (density 2) reaches 2000');
+  assert.equal(tower.era, 5, 'tower (density 3) reaches 2026');
+});
+
+test('an era change becomes an `era` event on the bus, once per building and era', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const city = game.city;
+  city.landValue.fill(100);
+  const b = placeBuilding(city, 'house', CX, CY);
+  b.powered = true;
+  b.watered = true;
+  b.value = ERAS[2].minValue - 1;
+  const eras = [];
+  bus.on('era', (p) => eras.push(p));
+  game.update(TICKS_PER_DAY * 250); // one day: the house earns 8 and jumps two eras
+  assert.equal(b.era, 2);
+  assert.deepEqual(eras, [{ id: b.id, type: 'house', x: b.x, y: b.y, era: 2 }]);
+  game.update(TICKS_PER_DAY * 250);
+  assert.equal(eras.length, 1, 'no repeat while the era stays');
+});
+
+test('buildings from older saves carry no value or era and still work', () => {
+  const game = new Game({ seed: 7 }); // the starter village grows on its own
+  const city = game.city;
+  runDays(game, 3);
+  const zone = city.buildings.filter((b) => b.kind === 'zone');
+  assert.ok(zone.length > 0, 'the village grew');
+  for (const b of city.buildings) { delete b.value; delete b.era; }
+  assert.doesNotThrow(() => { growStep(city); recompute(city); });
+  for (const b of city.buildings) {
+    assert.equal(typeof b.value, 'number', `${b.type} has a value again`);
+    assert.ok(Number.isFinite(b.value) && b.value >= 0);
+    assert.equal(typeof b.era, 'number');
+    assert.ok(b.era >= 0 && b.era < ERAS.length);
+  }
+  assert.doesNotThrow(() => runDays(game, 5));
+  assert.ok(zone.some((b) => b.value > 0), 'the old houses earn again');
+  assert.ok(zone.every((b) => b.era >= 0), 'eras stay valid');
+});
+
+// A lot that can grow: an apartment on valuable land (two parks beside it)
+// with power, water and a street, on a blank map.
+function growingLot() {
+  const city = blankCity(7);
+  for (let x = CX - 6; x <= CX + 6; x++) city.road[idx(x, CY + 2)] = 1; // a street south of the lot
+  placeBuilding(city, 'park', CX + 3, CY);
+  placeBuilding(city, 'park', CX - 4, CY);
+  placeBuilding(city, 'wind', CX - 6, CY + 6);
+  placeBuilding(city, 'watertower', CX - 2, CY - 3);
+  for (let y = CY - 2; y <= CY; y++) city.water[idx(CX - 2, y)] = 1; // a pipe from the tower...
+  city.water[idx(CX - 1, CY)] = 1; // ...to the lot's west edge
+  const b = placeBuilding(city, 'apartment', CX, CY);
+  b.value = 8000;
+  b.age = 100;
+  recompute(city);
+  city.rng = () => 0; // every upgrade roll succeeds
+  return { city, b };
+}
+
+test('a levelup keeps the value and the era of the building it replaces', () => {
+  const { city, b } = growingLot();
+  assert.equal(b.powered && b.watered, true, 'the lot is served');
+  assert.ok(b.landValue >= 60, `land value allows density 3 (${b.landValue})`);
+  // The first day already earns (and announces) the 2000 era; the upgrade
+  // roll follows in the same growStep.
+  const first = growStep(city);
+  assert.equal(b.era, 4, '2000');
+  let level = first.find((c) => c.kind === 'levelup') || null;
+  for (let d = 0; d < 10 && !level; d++) {
+    for (const x of city.buildings) x.age = 100;
+    for (const c of growStep(city)) if (c.kind === 'levelup') level = c;
+  }
+  assert.ok(level, 'the apartment grew into a tower');
+  assert.equal(level.from, 'apartment');
+  assert.equal(level.type, 'tower');
+  assert.equal(level.b.density, 3);
+  assert.ok(level.b.value >= 8000, `value carried over (${level.b.value})`);
+  assert.equal(level.b.era, 4, 'era carried over');
+  assert.equal(city.buildings.filter((x) => x.id === b.id).length, 1, 'the record was replaced in place');
+  // The tower can now reach the last era once its value grows past 16000.
+  level.b.value = ERAS[5].minValue;
+  const changes = growStep(city);
+  assert.equal(level.b.era, 5, '2026 once it is dense enough');
+  assert.ok(changes.some((c) => c.kind === 'era' && c.b === level.b && c.era === 5), 'announced as an era change');
+});
+
+test('houses of the starter village reach 1922 on their own within a year', () => {
+  const bus = new EventBus();
+  const game = new Game({ seed: 7, bus });
+  const eras = [];
+  bus.on('era', (p) => eras.push(p));
+  runDays(game, 360);
+  const zone = game.city.buildings.filter((b) => b.kind === 'zone');
+  assert.ok(zone.length > 0);
+  assert.ok(zone.some((b) => b.era >= 1), `some building reached 1922 (${zone.map((b) => b.era).join(',')})`);
+  assert.ok(eras.length > 0, 'era events were announced');
+  for (const e of eras) {
+    const b = game.city.buildings.find((x) => x.id === e.id);
+    assert.ok(b && e.era <= b.era, 'the event names a building that is at least in that era');
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Landmarks
+
+test('every landmark in the catalog has an unlock condition, a radius and pride', () => {
+  const specs = landmarkSpecs();
+  assert.deepEqual(specs.map((s) => s.type), [...LANDMARKS]);
+  for (const s of specs) {
+    assert.equal(s.kind, 'landmark');
+    assert.ok(s.unlock && s.unlock.population > 0 && s.unlock.jobs > 0, `${s.type} asks for people and jobs`);
+    assert.ok(s.radius > 0 && s.pride >= 2 && s.pride <= 8, `${s.type} has a radius and pride`);
+    assert.ok(s.cost >= BUILDINGS.fire.cost, `${s.type} costs at least a fire station`);
+  }
+  // Unlock order: each landmark asks for more than the previous one.
+  for (let i = 1; i < LANDMARKS.length; i++) {
+    const a = UNLOCKS[LANDMARKS[i - 1]], b = UNLOCKS[LANDMARKS[i]];
+    assert.ok(b.population > a.population && b.jobs > a.jobs, `${LANDMARKS[i]} is harder than ${LANDMARKS[i - 1]}`);
+  }
+  assert.equal(UNLOCKS[LANDMARKS[0]].landmarks, undefined, 'the first landmark needs none');
+  assert.equal(UNLOCKS[LANDMARKS[1]].landmarks, undefined);
+  for (let i = 2; i < LANDMARKS.length; i++) {
+    assert.equal(UNLOCKS[LANDMARKS[i]].landmarks, i - 1, `${LANDMARKS[i]} needs ${i - 1} landmark(s) first`);
+  }
+});
+
+test('lockedReason names the first unmet condition; landmarkUnlocked is its negation', () => {
+  const city = blankCity(7);
+  assert.equal(lockedReason(city, 'transamerica'), 'population');
+  assert.equal(landmarkUnlocked(city, 'transamerica'), false);
+  city.population = 299;
+  assert.equal(lockedReason(city, 'transamerica'), 'population');
+  city.population = 300;
+  assert.equal(lockedReason(city, 'transamerica'), 'jobs', 'population met, jobs next');
+  city.jobs = 149;
+  assert.equal(lockedReason(city, 'transamerica'), 'jobs');
+  city.jobs = 150;
+  assert.equal(lockedReason(city, 'transamerica'), null);
+  assert.equal(landmarkUnlocked(city, 'transamerica'), true);
+  assert.equal(lockedReason(city, 'coit'), 'population', 'the next landmark still waits');
+
+  // The landmark count is a condition too.
+  city.population = 1200;
+  city.jobs = 600;
+  assert.equal(lockedReason(city, 'ferry'), 'landmarks');
+  city.landmarks = 1;
+  assert.equal(lockedReason(city, 'ferry'), null);
+
+  // A city without the fields (an older save) is simply too small.
+  const bare = { buildings: [] };
+  assert.equal(lockedReason(bare, 'coit'), 'population');
+  assert.equal(lockedReason(null, 'coit'), 'unknown');
+  assert.equal(lockedReason(city, 'park'), 'unknown', 'not a landmark');
+  assert.equal(lockedReason(city, 'nope'), 'unknown');
+  assert.equal(lockedReason(city, undefined), 'unknown');
+  assert.equal(landmarkUnlocked(city, 'nope'), false);
+});
+
+test('landmarkProgress reports have and need for every condition', () => {
+  const city = blankCity(7);
+  city.population = 120;
+  city.jobs = 60;
+  city.landmarks = 0;
+  assert.deepEqual(landmarkProgress(city, 'transamerica'), { population: [120, 300], jobs: [60, 150], landmarks: [0, 0] });
+  assert.deepEqual(landmarkProgress(city, 'ferry'), { population: [120, 1200], jobs: [60, 600], landmarks: [0, 1] });
+  assert.deepEqual(landmarkProgress(city, 'salesforce'), { population: [120, 8000], jobs: [60, 5000], landmarks: [0, 4] });
+  assert.deepEqual(landmarkProgress(city, 'nope'), { population: [120, 0], jobs: [60, 0], landmarks: [0, 0] });
+  assert.deepEqual(landmarkProgress(null, 'coit'), { population: [0, 600], jobs: [0, 300], landmarks: [0, 0] });
+});
+
+test('city.landmarks counts the landmarks still standing', () => {
+  const city = blankCity(7);
+  assert.equal(city.landmarks, 0);
+  placeBuilding(city, 'coit', CX, CY);
+  placeBuilding(city, 'transamerica', CX + 3, CY);
+  placeBuilding(city, 'park', CX + 8, CY);
+  assert.equal(hasLandmark(city, 'coit'), true);
+  assert.equal(hasLandmark(city, 'ferry'), false);
+  recompute(city);
+  assert.equal(city.landmarks, 2);
+  assert.equal(city.jobs, BUILDINGS.coit.jobs + BUILDINGS.transamerica.jobs, 'landmark jobs count like any other');
+  // A ruin is not counted, but it still holds the city's one Coit Tower.
+  const coit = city.buildings.find((b) => b.type === 'coit');
+  coit.abandoned = true;
+  recompute(city);
+  assert.equal(city.landmarks, 1, 'a ruin is not a landmark');
+  city.population = 600; city.jobs = 300;
+  assert.equal(lockedReason(city, 'coit'), 'built', 'a ruin still blocks a second one');
+});
+
+test('a landmark raises land value around it, about three times a park, and adds pride to happiness', () => {
+  const city = blankCity(7);
+  const plain = Array.from(city.landValue);
+
+  placeBuilding(city, 'coit', CX, CY);
+  recompute(city);
+  const r = BUILDINGS.coit.radius;
+  const near = city.landValue[idx(CX + 3, CY)];
+  assert.ok(near > plain[idx(CX + 3, CY)], `land value near Coit Tower rises (${plain[idx(CX + 3, CY)]} -> ${near})`);
+  assert.ok(city.landValue[idx(CX + r, CY)] > plain[idx(CX + r, CY)], 'raised out to the radius');
+  assert.equal(city.landValue[idx(CX + r + 2, CY)], plain[idx(CX + r + 2, CY)], 'untouched beyond it');
+  assert.ok(Math.abs(city.landValue[idx(CX - 3, CY)] - city.landValue[idx(CX + 3, CY)]) < 1e-6, 'symmetric to the west');
+  for (let i = 0; i < city.landValue.length; i++) assert.ok(city.landValue[i] >= 0 && city.landValue[i] <= 100, 'land value stays in 0..100');
+
+  // The lift uses the park's falloff with a bonus of 120 instead of 40, so
+  // where nothing is clamped it is exactly three times a park's. Coit's
+  // radius is 8, a park's 6: at three tiles from the footprint the bonus is
+  // 120 x (1 - 3/9) = 80 against 40 x (1 - 3/7).
+  const withPark = blankCity(7);
+  placeBuilding(withPark, 'park', CX, CY);
+  recompute(withPark);
+  const lift = (c, x, y) => c.landValue[idx(x, y)] - LAND_BASE;
+  const parkLift = lift(withPark, CX + 5, CY + 1);   // 4 tiles east of the park's edge
+  const landmarkLift = lift(city, CX + 4, CY);       // 4 tiles east of the tower
+  assert.ok(Math.abs(parkLift - 40 * (1 - 4 / 7)) < 1e-4, `the park's lift follows its falloff (${parkLift})`); // landValue is a Float32Array
+  assert.ok(Math.abs(landmarkLift - 120 * (1 - 4 / 9)) < 1e-4, `the landmark's lift follows the same falloff at three times the bonus (${landmarkLift})`);
+  assert.ok(landmarkLift > parkLift * 3, `the landmark lifts more than three times as much (${landmarkLift} vs ${parkLift})`);
+  assert.equal(LANDMARK_LAND_BONUS, 120);
+
+  // Civic pride: a powered landmark adds its pride to the happiness score.
+  // The same city without the landmark is the baseline.
+  placeBuilding(city, 'wind', CX + 6, CY + 6);
+  recompute(city);
+  const coit = city.buildings.find((b) => b.type === 'coit');
+  assert.equal(coit.powered, true, 'the landmark is powered');
+  const withLandmark = city.happiness;
+  const baseline = blankCity(7);
+  placeBuilding(baseline, 'wind', CX + 6, CY + 6);
+  recompute(baseline);
+  assert.equal(withLandmark, Math.min(100, baseline.happiness + BUILDINGS.coit.pride), `happiness ${baseline.happiness} -> ${withLandmark}`);
+  placeBuilding(city, 'salesforce', CX - 12, CY + 6);
+  placeBuilding(city, 'wind', CX - 8, CY + 6); // a second plant within its reach
+  recompute(city);
+  assert.equal(city.buildings.find((b) => b.type === 'salesforce').powered, true);
+  assert.equal(city.happiness, Math.min(100, baseline.happiness + BUILDINGS.coit.pride + BUILDINGS.salesforce.pride), 'pride adds up');
+  // The total stays clamped to 0..100, however much pride is piled on.
+  const pride = BUILDINGS.coit.pride;
+  BUILDINGS.coit.pride = 500;
+  try {
+    recompute(city);
+    assert.equal(city.happiness, 100, 'clamped at 100');
+  } finally {
+    BUILDINGS.coit.pride = pride;
+  }
+  // A ruin adds no pride.
+  for (const b of city.buildings) if (BUILDINGS[b.type].kind === 'landmark') b.abandoned = true;
+  recompute(city);
+  assert.equal(city.happiness, baseline.happiness, 'ruins add no pride');
+});
+
+test('a locked landmark is refused with a toast that says what is missing', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const city = game.city;
+  const toasts = [];
+  bus.on('toast', (t) => toasts.push(t));
+  const built = [];
+  bus.on('built', (p) => built.push(p));
+  city.funds = 1e6;
+  const funds = city.funds;
+
+  city.population = 120;
+  city.jobs = 60;
+  assert.equal(game.placeBuilding('transamerica', CX, CY), false);
+  assert.deepEqual(toasts.at(-1), { text: 'Transamerica Pyramid unlocks at 300 residents (you have 120).', level: 'warn' });
+
+  city.population = 300;
+  assert.equal(game.placeBuilding('transamerica', CX, CY), false);
+  assert.deepEqual(toasts.at(-1), { text: 'Transamerica Pyramid unlocks at 150 jobs (you have 60).', level: 'warn' });
+
+  city.population = 1200;
+  city.jobs = 600;
+  assert.equal(game.placeBuilding('ferry', CX, CY), false);
+  assert.deepEqual(toasts.at(-1), { text: 'Ferry Building unlocks after building 1 landmark.', level: 'warn' });
+
+  // An unknown building is not a landmark: the usual placement check
+  // refuses it.
+  assert.equal(game.placeBuilding('nope', CX, CY), false, 'an unknown building is refused');
+  assert.deepEqual(toasts.at(-1), { text: 'Building cannot be built there.', level: 'bad' });
+  assert.equal(built.length, 0, 'nothing was built');
+  assert.equal(city.funds, funds, 'nothing was charged');
+  assert.equal(city.buildings.length, 0);
+  assert.equal(toasts.length, 4, 'one toast per refusal');
+  assert.ok(toasts.slice(0, 3).every((t) => t.level === 'warn'));
+  // The lock is checked before the site: even a blocked site gives the
+  // unlock message, not the placement one.
+  city.terrain[idx(CX, CY)] = TILE.WATER;
+  city.population = 10;
+  assert.equal(game.placeBuilding('transamerica', CX, CY), false);
+  assert.equal(toasts.at(-1).text, 'Transamerica Pyramid unlocks at 300 residents (you have 10).');
+});
+
+test('landmarkLockedMessage covers every reason', () => {
+  const city = { population: 120, jobs: 60, landmarks: 0 };
+  assert.equal(landmarkLockedMessage(city, 'transamerica', 'population'), 'Transamerica Pyramid unlocks at 300 residents (you have 120).');
+  assert.equal(landmarkLockedMessage(city, 'transamerica', 'jobs'), 'Transamerica Pyramid unlocks at 150 jobs (you have 60).');
+  assert.equal(landmarkLockedMessage(city, 'ferry', 'landmarks'), 'Ferry Building unlocks after building 1 landmark.');
+  assert.equal(landmarkLockedMessage(city, 'palace', 'landmarks'), 'Palace of Fine Arts unlocks after building 3 landmarks.');
+  assert.equal(landmarkLockedMessage(city, 'salesforce', 'built'), 'There can be only one Salesforce Tower.');
+  assert.equal(landmarkLockedMessage(city, 'coit', 'unknown'), 'That landmark is not available.');
+  assert.equal(landmarkLockedMessage(city, 'coit', 'nonsense'), 'That landmark is not available.');
+  assert.equal(landmarkLockedMessage(city, 'nope', 'population'), 'That landmark is not available.');
+  assert.equal(landmarkLockedMessage(null, 'coit', 'population'), 'That landmark is not available.');
+  for (const type of LANDMARKS) {
+    assert.ok(landmarkLockedMessage(city, type, 'built').includes(BUILDINGS[type].name));
+  }
+});
+
+test('an unlocked landmark can be built, and only once; it then counts for the next unlock', () => {
+  const bus = new EventBus();
+  const game = new Game({ seed: 3, bus });
+  const city = game.city;
+  const toasts = [];
+  bus.on('toast', (t) => toasts.push(t));
+  city.funds = 1e6;
+  // A site well away from the starter village.
+  const site = { x: CX + 6, y: CY - 6 };
+  assert.ok(canBuildAt(city, site.x, site.y, 3, 3), 'the site is free');
+  city.population = 300;
+  city.jobs = 150;
+  assert.equal(landmarkUnlocked(city, 'transamerica'), true);
+
+  assert.equal(game.placeBuilding('transamerica', site.x, site.y), true);
+  assert.equal(city.funds, 1e6 - BUILDINGS.transamerica.cost);
+  assert.equal(city.landmarks, 1, 'recompute counted it');
+  assert.ok(city.jobs >= BUILDINGS.transamerica.jobs, 'its jobs count');
+  assert.equal(toasts.length, 0, 'no toast when it works');
+
+  // One of each: a second pyramid is refused even where the city qualifies.
+  city.population = 300;
+  city.jobs = 150;
+  assert.equal(game.placeBuilding('transamerica', site.x + 4, site.y), false);
+  assert.deepEqual(toasts.at(-1), { text: 'There can be only one Transamerica Pyramid.', level: 'warn' });
+  assert.equal(lockedReason(city, 'transamerica'), 'built');
+  assert.equal(landmarkUnlocked(city, 'transamerica'), false);
+  assert.equal(city.landmarks, 1);
+
+  // Bulldozing it frees the type again.
+  assert.equal(game.bulldozeRect(site.x, site.y, 2, 2), true);
+  assert.equal(city.landmarks, 0);
+  assert.equal(lockedReason(city, 'transamerica'), 'population', 'back to the real population');
+});
+
+test('`unlocked` fires once per landmark, the day the city first qualifies', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const city = game.city;
+  const unlocked = [];
+  bus.on('unlocked', (p) => unlocked.push(p));
+  // Apartments house 40 residents each, offices offer 40 jobs each. Both
+  // are 2x2; rows of eight, three tiles apart, fit in the flat centre.
+  const add = (type, n, x0, y0) => {
+    for (let i = 0; i < n; i++) assert.ok(placeBuilding(city, type, x0 + (i % 8) * 3, y0 + Math.floor(i / 8) * 3), `${type} placed`);
+  };
+  add('apartment', 8, 24, 20);   // 320 residents
+  runDays(game, 2);
+  assert.deepEqual(unlocked, [], 'no jobs yet, so nothing unlocks');
+
+  add('office', 4, 24, 23);     // 160 jobs
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }], 'announced on the first day it qualifies');
+  runDays(game, 5);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }], 'and never again');
+
+  add('apartment', 8, 24, 26);  // another 320 residents: 640 in all
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }], 'coit still waits for 300 jobs');
+  add('office', 4, 24, 29);     // another 160 jobs: 320 in all
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }, { type: 'coit' }], 'the next one follows');
+
+  // Ferry Building needs a landmark first: more people and jobs alone do
+  // not unlock it.
+  add('apartment', 24, 24, 32); // 1600 residents
+  add('office', 12, 24, 41);    // 640 jobs
+  runDays(game, 1);
+  assert.deepEqual(unlocked.map((p) => p.type), ['transamerica', 'coit'], 'ferry still waits for a landmark');
+
+  // A landmark built before it was ever announced does not get an
+  // announcement afterwards.
+  const g3 = blankGame(7);
+  const quiet = [];
+  g3.bus = new EventBus();
+  g3.bus.on('unlocked', (p) => quiet.push(p));
+  for (let i = 0; i < 8; i++) placeBuilding(g3.city, 'apartment', 24 + (i % 8) * 3, 20 + Math.floor(i / 8) * 3);
+  for (let i = 0; i < 4; i++) placeBuilding(g3.city, 'office', 24 + (i % 8) * 3, 23 + Math.floor(i / 8) * 3);
+  placeBuilding(g3.city, 'transamerica', CX + 10, CY);
+  runDays(g3, 2);
+  assert.ok(!quiet.some((p) => p.type === 'transamerica'), 'a built landmark is not announced');
+  assert.deepEqual(quiet, [], 'nothing else is in reach');
+});
+
+test('a landmark completed by a command is announced at once, without waiting a day', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const city = game.city;
+  const unlocked = [];
+  bus.on('unlocked', (p) => unlocked.push(p));
+  city.funds = 1e6;
+  // 1200 residents and 600 jobs: the Ferry Building waits for one landmark.
+  for (let i = 0; i < 30; i++) assert.ok(placeBuilding(city, 'apartment', 24 + (i % 8) * 3, 20 + Math.floor(i / 8) * 3));
+  for (let i = 0; i < 15; i++) assert.ok(placeBuilding(city, 'office', 24 + (i % 8) * 3, 32 + Math.floor(i / 8) * 3));
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }, { type: 'coit' }], 'ferry still needs a landmark');
+  assert.equal(game.placeBuilding('transamerica', CX - 10, CY - 10), true);
+  assert.deepEqual(unlocked.at(-1), { type: 'ferry' }, 'announced by the command itself');
+  // Bulldozing it takes the condition away again; rebuilding re-announces nothing new.
+  assert.equal(game.bulldozeRect(CX - 10, CY - 10, 2, 2), true);
+  assert.equal(landmarkUnlocked(city, 'ferry'), false);
+  assert.equal(game.placeBuilding('transamerica', CX - 10, CY - 10), true);
+  assert.equal(unlocked.filter((p) => p.type === 'ferry').length, 1, 'still once per game');
+});
+
+test('two landmarks that become available on the same day are announced in unlock order', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const unlocked = [];
+  bus.on('unlocked', (p) => unlocked.push(p));
+  // One day the city is big enough for the pyramid and the tower at once:
+  // 640 residents and 320 jobs.
+  for (let i = 0; i < 16; i++) assert.ok(placeBuilding(game.city, 'apartment', 24 + (i % 8) * 3, 20 + Math.floor(i / 8) * 3));
+  for (let i = 0; i < 8; i++) assert.ok(placeBuilding(game.city, 'office', 24 + (i % 8) * 3, 26 + Math.floor(i / 8) * 3));
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }, { type: 'coit' }]);
 });
