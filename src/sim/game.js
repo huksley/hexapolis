@@ -12,7 +12,7 @@
 // out mid-drag the tiles that can still be paid for are applied and the rest
 // are left untouched.
 import {
-  MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, BULLDOZE_COST,
+  MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST,
 } from './core.js';
 import {
   createCity, canBuildAt, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
@@ -209,6 +209,27 @@ export class Game {
     }
     if (!changed) return false;
     city.funds -= charged;
+    return true;
+  }
+
+  // Lay water pipes along a line. Charges PIPE_COST per tile that gets a new
+  // pipe; existing pipes, water terrain and building footprints are skipped.
+  // A pipe may share a tile with a road (the pipe runs under the street) but
+  // roads alone never carry water. Water actually reaches a building only when
+  // the pipe network connects it to a powered water tower (see city.js).
+  layPipeLine(x0, y0, x1, y1) {
+    const tiles = lineTiles(x0, y0, x1, y1);
+    const city = this.city;
+    let charged = 0, changed = 0;
+    for (const [, , i] of tiles) {
+      if (city.water[i] || city.footprint[i] || city.terrain[i] === 'water' || city.funds - charged < PIPE_COST) continue;
+      city.water[i] = 1;
+      charged += PIPE_COST;
+      changed++;
+    }
+    if (!changed) return false;
+    city.funds -= charged;
+    recompute(city);
     return true;
   }
 

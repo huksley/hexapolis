@@ -84,7 +84,7 @@ export const BUILDINGS = Object.freeze({
   factory:   { name: 'Factory', kind: 'zone', zone: ZONE.INDUSTRIAL, w: 2, h: 2, density: 2, cost: 0, upkeep: 0, power: -6, jobs: 60, population: 0, pollution: 5 },
   refinery:  { name: 'Refinery', kind: 'zone', zone: ZONE.INDUSTRIAL, w: 3, h: 3, density: 3, cost: 0, upkeep: 0, power: -14, jobs: 150, population: 0, pollution: 8 },
   coal:      { name: 'Coal Plant', kind: 'power', w: 2, h: 2, cost: 3000, upkeep: 40, power: 120, jobs: 8, pollution: 6, radius: 14 },
-  wind:      { name: 'Wind Turbine', kind: 'power', w: 1, h: 1, cost: 500, upkeep: 5, power: 20, jobs: 0, pollution: 0, radius: 10 },
+  wind:      { name: 'Wind Turbine', kind: 'power', w: 1, h: 1, cost: 500, upkeep: 5, power: 30, jobs: 0, pollution: 0, radius: 10 },
   solar:     { name: 'Solar Farm', kind: 'power', w: 2, h: 2, cost: 1200, upkeep: 10, power: 60, jobs: 0, pollution: 0, radius: 12 },
   watertower:{ name: 'Water Tower', kind: 'water', w: 1, h: 1, cost: 600, upkeep: 8, power: -1, jobs: 2, radius: 12 },
   fire:      { name: 'Fire Station', kind: 'service', w: 2, h: 2, cost: 2500, upkeep: 30, power: -2, jobs: 10, service: 'fire', radius: 14 },
@@ -102,6 +102,7 @@ export const ZONE_COST = Object.freeze({
   [ZONE.INDUSTRIAL]: 100,
 });
 export const ROAD_COST = 10;
+export const PIPE_COST = 5;       // per new water pipe tile (game.layPipeLine)
 export const BULLDOZE_COST = 5;
 export const POWER_RADIUS = 10; // default coverage radius when catalog omits it
 export const START_FUNDS = 20000;
@@ -113,6 +114,7 @@ export const TOOLS = Object.freeze([
   { id: 'inspect', label: 'Inspect', icon: '🔍', kind: 'click', cost: 0 },
   { id: 'bulldoze', label: 'Bulldoze', icon: '⛏️', kind: 'rect', cost: BULLDOZE_COST },
   { id: 'road', label: 'Road', icon: '🛣️', kind: 'line', cost: ROAD_COST },
+  { id: 'pipe', label: 'Water Pipe', icon: '🔧', kind: 'line', cost: PIPE_COST },
   { id: 'zone-residential', label: 'Zone Homes', icon: '🏠', kind: 'rect', zone: ZONE.RESIDENTIAL, cost: ZONE_COST[ZONE.RESIDENTIAL] },
   { id: 'zone-commercial', label: 'Zone Shops', icon: '🏬', kind: 'rect', zone: ZONE.COMMERCIAL, cost: ZONE_COST[ZONE.COMMERCIAL] },
   { id: 'zone-industrial', label: 'Zone Industry', icon: '🏭', kind: 'rect', zone: ZONE.INDUSTRIAL, cost: ZONE_COST[ZONE.INDUSTRIAL] },

@@ -3,11 +3,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
+  MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
 } from '../src/sim/core.js';
 import {
   LAND_BASE, createCity, inBounds, isLand, canBuildAt, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget,
-  zoneId, zoneName, ROAD_UPKEEP,
+  zoneId, zoneName, ROAD_UPKEEP, plantStarterTown, STARTER_TOWN,
 } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 
@@ -22,13 +22,46 @@ const sum = (city, x, y, w, h, grid) => {
   return s;
 };
 
-// A minimal starter town: a road, power, water and a zoned row below it.
-function starterTown(seed = 7) {
+// A fresh city ships with the starter village around the map centre (see
+// plantStarterTown). Tests of the raw mechanics use a blank map instead: the
+// same terrain with the village stripped, so the centre is free again.
+function blankCity(seed = 7) {
+  const city = createCity(seed);
+  const s = city.starter;
+  city.buildings.length = 0;
+  city.footprint.fill(0);
+  for (let y = s.y - 1; y <= s.y + s.h; y++) {
+    for (let x = s.x - 1; x <= s.x + s.w; x++) {
+      const i = idx(x, y);
+      city.road[i] = 0; city.water[i] = 0; city.zone[i] = 0;
+    }
+  }
+  city.nextId = 1;
+  delete city.starter;
+  recompute(city);
+  return city;
+}
+function blankGame(seed = 7) {
   const game = new Game({ seed });
-  game.buildRoadLine(CX - 10, CY, CX + 10, CY);
-  game.placeBuilding('wind', CX - 2, CY - 2);
-  game.placeBuilding('watertower', CX + 2, CY - 2);
-  game.zoneRect(CX - 5, CY + 1, 11, 2, 'residential');
+  game.city = blankCity(seed);
+  game.traffic.city = game.city;
+  return game;
+}
+
+// The scripted "first ten minutes": extend the starter road eastwards by
+// eight tiles, run pipes under the new street and zone homes on both sides.
+// Returns the game; the caller advances the clock.
+function firstTenMinutes(seed = 7) {
+  const game = new Game({ seed });
+  const city = game.city;
+  const s = city.starter;
+  let rx1 = s.x;
+  for (let x = s.x; x < s.x + s.w; x++) if (city.road[idx(x, s.y + 2)]) rx1 = x;
+  const ry = s.y + 2;
+  game.buildRoadLine(rx1, ry, rx1 + 8, ry);
+  game.layPipeLine(rx1 + 1, ry, rx1 + 8, ry);
+  game.zoneRect(rx1 + 1, ry + 1, 8, 1, 'residential');
+  game.zoneRect(rx1 + 1, ry - 1, 8, 1, 'residential');
   return game;
 }
 
@@ -50,7 +83,7 @@ test('terrain is deterministic for a seed and has water', () => {
 
 test('terrain keeps a buildable area at the centre of the map', () => {
   for (const seed of [1, 2, 3, 7, 42, 99, 2024]) {
-    const city = createCity(seed);
+    const city = blankCity(seed);
     assert.ok(canBuildAt(city, CX - 8, CY - 8, 17, 17), `seed ${seed}: 17x17 buildable centre`);
     assert.equal(isLand(city, 0, 0), city.terrain[0] !== TILE.WATER);
     assert.equal(isLand(city, -1, 0), false);
@@ -61,7 +94,7 @@ test('terrain keeps a buildable area at the centre of the map', () => {
 });
 
 test('growth never depends on Math.random (same seed, same city after 60 days)', () => {
-  const run = () => { const g = starterTown(11); runDays(g, 60); return g.city; };
+  const run = () => { const g = firstTenMinutes(11); runDays(g, 60); return g.city; };
   const a = run(), b = run();
   assert.deepEqual(a.buildings.map((x) => [x.type, x.x, x.y]), b.buildings.map((x) => [x.type, x.x, x.y]));
   assert.equal(a.population, b.population);
@@ -72,7 +105,7 @@ test('growth never depends on Math.random (same seed, same city after 60 days)',
 // Helpers
 
 test('canBuildAt rejects water, roads, buildings and partial footprints', () => {
-  const city = createCity(7);
+  const city = blankCity(7);
   assert.ok(canBuildAt(city, CX, CY, 2, 2));
   assert.ok(!canBuildAt(city, -1, 0, 2, 2));
   assert.ok(!canBuildAt(city, MAP_W - 1, MAP_H - 1, 2, 2));
@@ -96,7 +129,7 @@ test('canBuildAt rejects water, roads, buildings and partial footprints', () => 
 });
 
 test('placeBuilding lays the footprint and does not touch funds', () => {
-  const city = createCity(3);
+  const city = blankCity(3);
   const b = placeBuilding(city, 'coal', CX, CY);
   assert.ok(b.id > 0);
   assert.equal(b.w, BUILDINGS.coal.w);
@@ -124,12 +157,16 @@ test('zoneId accepts ZONE strings, ids and aliases; zoneName round-trips', () =>
 // Recompute: power, water, jobs, population, land value, happiness
 
 test('recompute pools power and water and counts jobs and population', () => {
-  const city = createCity(7);
-  placeBuilding(city, 'wind', CX, CY);          // +20 power
+  const city = blankCity(7);
+  placeBuilding(city, 'wind', CX, CY);          // +30 power
   placeBuilding(city, 'watertower', CX + 2, CY); // needs 1 power, supplies 60 water
+  // A pipe from the tower to the house's street corner; the house sits on
+  // the zoned lot next to it (water needs a pipe connection, see city.js).
+  city.water[idx(CX + 1, CY)] = 1;
+  city.zone[idx(CX + 1, CY + 1)] = 1;
   const h = placeBuilding(city, 'house', CX + 1, CY + 1);
   recompute(city);
-  assert.deepEqual({ ...city.power }, { supply: 20, demand: 2 });
+  assert.deepEqual({ ...city.power }, { supply: 30, demand: 2 });
   assert.deepEqual({ ...city.waterSupply }, { supply: 60, demand: 1 });
   assert.equal(city.population, 8);
   assert.equal(city.jobs, 2);
@@ -137,31 +174,34 @@ test('recompute pools power and water and counts jobs and population', () => {
   assert.equal(h.watered, true);
   assert.equal(city.buildings[1].powered, true, 'water tower is powered');
   assert.ok(city.powerCover[idx(CX + 1, CY + 1)] && city.waterCover[idx(CX + 1, CY + 1)]);
+  assert.ok(city.waterLive[idx(CX + 1, CY + 1)], 'the lot is reached by the pipe');
 
   // Overflow: more consumers than capacity -> the excess stays dark.
   for (let i = 0; i < 20; i++) placeBuilding(city, 'apartment', 5 + (i % 10) * 2, 50 + Math.floor(i / 10) * 2);
   recompute(city);
   assert.equal(city.power.demand, 2 + 80);
-  assert.equal(city.power.supply, 20);
+  assert.equal(city.power.supply, 30);
   const dark = city.buildings.filter((b) => !b.powered && !b.abandoned).length;
   assert.ok(dark >= 19, `${dark} buildings are unpowered`);
   assert.ok(city.happiness >= 0 && city.happiness <= 100);
 });
 
 test('water towers only pump with power; land value reflects parks, water and pollution', () => {
-  const city = createCity(7);
+  const city = blankCity(7);
   const t = placeBuilding(city, 'watertower', CX, CY); // no power plant
+  city.water[idx(CX + 1, CY)] = 1; // a pipe towards the house
   const h = placeBuilding(city, 'house', CX + 2, CY);
   recompute(city);
   assert.equal(t.powered, false);
   assert.equal(city.waterSupply.supply, 0);
   assert.equal(h.watered, false);
   assert.equal(city.waterCover[idx(CX + 2, CY)], 0);
+  assert.equal(city.waterLive[idx(CX + 2, CY)], 0);
 
   placeBuilding(city, 'wind', CX + 5, CY);
   recompute(city);
   assert.equal(city.waterSupply.supply, 60);
-  assert.equal(h.watered, true);
+  assert.equal(h.watered, true, 'powered tower feeds the pipe next to the house');
 
   const plain = city.landValue[idx(CX + 2, CY)];
   placeBuilding(city, 'park', CX + 2, CY + 2);
@@ -192,9 +232,11 @@ test('water towers only pump with power; land value reflects parks, water and po
 });
 
 test('happiness drops without power and recovers with services and parks', () => {
-  const city = createCity(7);
+  const city = blankCity(7);
   placeBuilding(city, 'wind', CX, CY);
   placeBuilding(city, 'watertower', CX + 2, CY);
+  // Pipes along the street north of the houses so all of them get water.
+  for (let i = 0; i < 12; i++) city.water[idx(CX + 4 + i, CY + 1)] = 1;
   for (let i = 0; i < 12; i++) placeBuilding(city, 'house', CX + 4 + i, CY + 2);
   recompute(city);
   const base = city.happiness;
@@ -214,10 +256,12 @@ test('happiness drops without power and recovers with services and parks', () =>
 // Growth
 
 test('zoned land with road access, power and water grows; without them it does not', () => {
-  const game = new Game({ seed: 7 });
+  const game = blankGame(7);
   const city = game.city;
   game.buildRoadLine(CX - 10, CY, CX + 10, CY);
-  game.zoneRect(CX - 5, CY + 1, 11, 2, 'residential');
+  game.layPipeLine(CX - 10, CY, CX + 10, CY); // pipes under the street
+  game.zoneRect(CX - 5, CY + 1, 11, 1, 'residential'); // lots touch street and pipe
+  game.zoneRect(CX - 5, CY + 3, 11, 1, 'residential'); // two tiles from any pipe
   assert.equal(count(city.zone), 22);
   for (let d = 0; d < 10; d++) growStep(city);
   assert.equal(city.buildings.length, 0, 'no utilities -> no growth');
@@ -227,23 +271,29 @@ test('zoned land with road access, power and water grows; without them it does n
   for (let d = 0; d < 10; d++) growStep(city);
   assert.equal(zoneBuildings().length, 0, 'no water -> no growth');
 
-  game.placeBuilding('watertower', CX + 2, CY - 2);
+  game.placeBuilding('watertower', CX + 2, CY - 1); // next to the piped street
   recompute(city);
   for (let d = 0; d < 20 && zoneBuildings().length < 6; d++) growStep(city);
+  recompute(city);
   assert.ok(zoneBuildings().length >= 6, `grew ${zoneBuildings().length} buildings`);
   for (const b of zoneBuildings()) {
     assert.equal(BUILDINGS[b.type].kind, 'zone');
     assert.equal(b.zone, ZONE.RESIDENTIAL);
+    assert.equal(b.y, CY + 1, 'only the lots beside the piped street grow');
     assert.ok(city.road[idx(b.x, CY)] || city.road[idx(b.x + b.w - 1, CY)], 'grown building touches the road');
     assert.equal(city.footprint[idx(b.x, b.y)], b.id);
     assert.equal(city.zone[idx(b.x, b.y)], 0, 'built lot is no longer zoned');
+    assert.equal(b.watered, true, 'grown building is watered through the street pipe');
   }
+  assert.equal(sum(city, CX - 5, CY + 3, 11, 1, city.waterLive), 0, 'the far row is not reached by water');
+  assert.equal(city.buildings.filter((b) => b.y === CY + 3).length, 0, 'the far row stays empty');
 });
 
 test('a building upgrades density on valuable land and abandons without power', () => {
-  const game = starterTown(5);
+  const game = new Game({ seed: 5 }); // the starter village
   const city = game.city;
-  game.placeBuilding('park', CX + 5, CY + 3);
+  const s = city.starter;
+  game.placeBuilding('park', s.x + 1, s.y); // raises land value along the north lots
   recompute(city);
   for (let d = 0; d < 120; d++) growStep(city);
   recompute(city);
@@ -265,7 +315,7 @@ test('a building upgrades density on valuable land and abandons without power', 
 });
 
 test('an abandoned building is re-occupied once power and water return', () => {
-  const game = starterTown(7);
+  const game = new Game({ seed: 7 }); // the starter village
   const city = game.city;
   for (let d = 0; d < 30; d++) { growStep(city); recompute(city); }
   const zoneBuildings = city.buildings.filter((b) => b.kind === 'zone');
@@ -273,18 +323,244 @@ test('an abandoned building is re-occupied once power and water return', () => {
   const population = city.population;
 
   // Cut the power for a month: everyone leaves.
-  removeBuilding(city, city.buildings.find((b) => b.type === 'wind'));
+  const wind = city.buildings.find((b) => b.type === 'wind');
+  const [wx, wy] = [wind.x, wind.y];
+  removeBuilding(city, wind);
   recompute(city);
   for (let d = 0; d < 31; d++) { growStep(city); recompute(city); }
   assert.ok(zoneBuildings.every((b) => b.abandoned), 'all abandoned');
   assert.equal(city.population, 0);
 
   // Restore power: the buildings are re-occupied within days.
-  game.placeBuilding('wind', CX - 2, CY - 2);
+  game.placeBuilding('wind', wx, wy);
   for (let d = 0; d < 3; d++) { growStep(city); recompute(city); }
   assert.ok(zoneBuildings.every((b) => !b.abandoned), 're-occupied');
   assert.equal(city.population, population);
   assert.ok(city.happiness >= 0 && city.happiness <= 100);
+});
+
+// ---------------------------------------------------------------------------
+// Water pipes
+
+test('layPipeLine charges only new tiles, skips water and footprints, runs under roads', () => {
+  const game = blankGame(7);
+  const city = game.city;
+  const f0 = city.funds;
+
+  // A plain line of 5 tiles.
+  assert.equal(game.layPipeLine(CX, CY + 6, CX + 4, CY + 6), true);
+  assert.equal(sum(city, CX, CY + 6, 5, 1, city.water), 5);
+  assert.equal(city.funds, f0 - 5 * PIPE_COST, 'charged per new pipe tile');
+
+  // Laying the same line again changes nothing and costs nothing.
+  assert.equal(game.layPipeLine(CX, CY + 6, CX + 4, CY + 6), false);
+  assert.equal(city.funds, f0 - 5 * PIPE_COST);
+
+  // Extending it by two tiles charges only the two new tiles.
+  assert.equal(game.layPipeLine(CX + 2, CY + 6, CX + 6, CY + 6), true);
+  assert.equal(sum(city, CX, CY + 6, 7, 1, city.water), 7);
+  assert.equal(city.funds, f0 - 7 * PIPE_COST, 'existing pipe tiles are free');
+
+  // Pipes may share a tile with a road.
+  game.buildRoadLine(CX, CY + 8, CX + 4, CY + 8);
+  const f1 = city.funds;
+  assert.equal(game.layPipeLine(CX, CY + 8, CX + 4, CY + 8), true);
+  assert.equal(sum(city, CX, CY + 8, 5, 1, city.road), 5, 'the road is still there');
+  assert.equal(sum(city, CX, CY + 8, 5, 1, city.water), 5, 'and the pipe is under it');
+  assert.equal(city.funds, f1 - 5 * PIPE_COST);
+
+  // Building footprints are skipped (a house between two pipe tiles).
+  const h = placeBuilding(city, 'house', CX + 1, CY + 10);
+  const f2 = city.funds;
+  assert.equal(game.layPipeLine(CX, CY + 10, CX + 2, CY + 10), true);
+  assert.equal(sum(city, CX, CY + 10, 3, 1, city.water), 2, 'the house tile is left alone');
+  assert.equal(city.water[idx(h.x, h.y)], 0);
+  assert.equal(city.funds, f2 - 2 * PIPE_COST);
+
+  // Water terrain is skipped.
+  let w = -1;
+  for (let i = 0; i < city.terrain.length && w < 0; i++) if (city.terrain[i] === TILE.WATER) w = i;
+  const wx = w % MAP_W, wy = Math.floor(w / MAP_W);
+  const f3 = city.funds;
+  assert.equal(game.layPipeLine(wx, wy, wx, wy), false, 'no pipe on water');
+  assert.equal(city.funds, f3);
+
+  // Not enough money: only the affordable prefix is laid.
+  city.funds = 2 * PIPE_COST + 1;
+  assert.equal(game.layPipeLine(CX, CY + 12, CX + 4, CY + 12), true);
+  assert.equal(sum(city, CX, CY + 12, 5, 1, city.water), 2);
+  assert.equal(city.funds, 1);
+
+  // Bulldozing removes pipes and charges for them.
+  city.funds = 1000;
+  assert.equal(game.bulldozeRect(CX, CY + 12, 5, 1), true);
+  assert.equal(sum(city, CX, CY + 12, 5, 1, city.water), 0);
+  assert.equal(city.funds, 1000 - 2 * BULLDOZE_COST, 'only the two pipe tiles cost');
+
+  // Out of bounds lines do nothing.
+  assert.equal(game.layPipeLine(-3, CY, -1, CY), false);
+  assert.equal(game.layPipeLine(200, 200, 210, 200), false);
+  assert.equal(game.layPipeLine(NaN, CY, CX, CY), false);
+});
+
+test('a building next to a tower is unwatered without a pipe, watered with one', () => {
+  const city = blankCity(7);
+  placeBuilding(city, 'wind', CX, CY);
+  placeBuilding(city, 'watertower', CX + 2, CY);
+  const h = placeBuilding(city, 'house', CX + 3, CY); // right next to the tower, no pipe
+  recompute(city);
+  assert.equal(city.waterCover[idx(h.x, h.y)], 1, 'inside the tower radius');
+  assert.equal(city.waterLive[idx(h.x, h.y)], 0, 'the tower footprint does not water its neighbours');
+  assert.equal(h.watered, false, 'no pipe -> no water');
+
+  // A pipe that is not connected to the tower does nothing either.
+  city.water[idx(CX + 3, CY - 1)] = 1; // north of the house, two tiles from the tower
+  recompute(city);
+  assert.equal(city.waterLive[idx(CX + 3, CY - 1)], 0, 'an orphan pipe stays dry');
+  assert.equal(h.watered, false);
+
+  // Connect it: a second pipe tile touches the tower's footprint.
+  city.water[idx(CX + 2, CY - 1)] = 1;
+  recompute(city);
+  assert.equal(city.waterLive[idx(CX + 3, CY - 1)], 1, 'the pipe is live once it reaches the tower');
+  assert.equal(city.waterLive[idx(h.x, h.y)], 1, 'the lot is next to a live pipe');
+  assert.equal(h.watered, true, 'pipe connection -> watered');
+  assert.equal(city.waterSupply.demand, 1, 'the house is the only water user');
+});
+
+test('pipes carry water only within the tower radius and roads alone do not', () => {
+  const city = blankCity(7);
+  const t = placeBuilding(city, 'watertower', 10, 10);
+  placeBuilding(city, 'wind', 11, 10);
+  recompute(city);
+  const r = BUILDINGS.watertower.radius; // 12
+  // A long pipe eastwards from the tower.
+  for (let x = 10; x <= 10 + r + 6; x++) city.water[idx(x, 10)] = 1;
+  recompute(city);
+  assert.equal(city.waterLive[idx(10 + r - 1, 10)], 1, 'pipe inside the radius is live');
+  assert.equal(city.waterLive[idx(10 + r + 1, 10)], 0, 'pipe beyond the radius is dry');
+  assert.equal(city.waterCover[idx(10 + r + 1, 10)], 0, 'and outside the coverage');
+
+  // A road far from any pipe does not become live.
+  city.road[idx(10 + r + 2, 10)] = 1;
+  city.road[idx(10 + r + 2, 11)] = 1;
+  recompute(city);
+  assert.equal(city.waterLive[idx(10 + r + 2, 11)], 0, 'roads do not carry water');
+
+  // Losing power stops the pump: everything goes dry.
+  removeBuilding(city, city.buildings.find((b) => b.type === 'wind'));
+  recompute(city);
+  assert.equal(t.powered, false);
+  assert.equal(count(city.waterLive), 0, 'no power -> no live pipes');
+});
+
+// ---------------------------------------------------------------------------
+// Starter town
+
+test('the starter town is deterministic, on land, free and grows on its own', () => {
+  for (const seed of [1, 2, 3, 7, 42, 99, 2024]) {
+    const a = createCity(seed), b = createCity(seed);
+    const same = (g1, g2) => assert.equal(Array.from(g1).join(''), Array.from(g2).join(''));
+    same(a.road, b.road, `seed ${seed}: same roads`);
+    same(a.water, b.water, `seed ${seed}: same pipes`);
+    same(a.zone, b.zone, `seed ${seed}: same zones`);
+    assert.deepEqual(a.buildings.map((x) => [x.type, x.x, x.y]), b.buildings.map((x) => [x.type, x.x, x.y]));
+    assert.equal(a.funds, START_FUNDS, 'the village is free');
+    assert.equal(a.population, 0, 'nobody lives there yet');
+    same(a.terrain, b.terrain);
+
+    const s = a.starter;
+    assert.ok(s && s.w === STARTER_TOWN.w && s.h === STARTER_TOWN.h, 'village bounding box');
+    // Every road, pipe and zoned tile is on dry land (never water).
+    let roads = 0, pipes = 0, zones = 0;
+    for (let y = 0; y < MAP_H; y++) {
+      for (let x = 0; x < MAP_W; x++) {
+        const i = idx(x, y);
+        if (a.road[i] || a.water[i] || a.zone[i]) {
+          assert.ok(a.terrain[i] !== TILE.WATER, `seed ${seed}: (${x},${y}) is dry land`);
+          assert.ok(x >= s.x && x < s.x + s.w && y >= s.y && y < s.y + s.h, `seed ${seed}: (${x},${y}) inside the village`);
+        }
+        roads += a.road[i]; pipes += a.water[i]; zones += a.zone[i];
+      }
+    }
+    assert.ok(roads >= 10 && roads <= 12, `seed ${seed}: a short street (${roads} tiles)`);
+    assert.ok(pipes >= roads, 'pipes run under the street');
+    assert.ok(zones >= 20, `seed ${seed}: pre-zoned lots (${zones})`);
+    // One wind turbine, one water tower, both powered and watered.
+    const types = a.buildings.map((x) => x.type).sort();
+    assert.deepEqual(types, ['watertower', 'wind']);
+    assert.ok(a.buildings.every((x) => x.powered && x.watered), 'utilities are live');
+    assert.ok(Math.abs((s.x + s.w / 2) - CX) <= 8 && Math.abs((s.y + s.h / 2) - CY) <= 8, 'near the centre');
+  }
+  // Different seeds give the same village (it is not random) on the same terrain.
+  const c7 = createCity(7), c42 = createCity(42);
+  assert.equal(Array.from(c7.road).join(''), Array.from(c42.road).join(''));
+  assert.equal(Array.from(c7.zone).join(''), Array.from(c42.zone).join(''));
+});
+
+test('plantStarterTown never lands on water, even with a flooded centre', () => {
+  const city = blankCity(3);
+  for (let y = CY - 7; y <= CY + 7; y++) for (let x = CX - 7; x <= CX + 7; x++) city.terrain[idx(x, y)] = (x + y) % 2 ? TILE.WATER : TILE.ROCK;
+  plantStarterTown(city);
+  recompute(city);
+  for (let i = 0; i < MAP_W * MAP_H; i++) {
+    if (city.road[i] || city.water[i] || city.zone[i]) assert.notEqual(city.terrain[i], TILE.WATER, 'nothing on water');
+  }
+  assert.ok(count(city.road) > 0 && count(city.zone) > 0, 'a partial village is still planted');
+  assert.ok(city.buildings.every((b) => city.terrain[idx(b.x, b.y)] !== TILE.WATER), 'utilities on dry land');
+});
+
+test('plantStarterTown is idempotent with respect to funds and can be re-planted', () => {
+  const city = blankCity(3);
+  const before = city.funds;
+  const s = plantStarterTown(city);
+  recompute(city);
+  assert.equal(city.funds, before);
+  assert.ok(count(city.road) >= 10);
+  assert.equal(city.buildings.length, 2);
+  assert.deepEqual(city.starter, s);
+});
+
+// ---------------------------------------------------------------------------
+// Balance: the first ten minutes
+
+test('first ten minutes: a road extension with pipes and homes reaches 150-300 people in 20 days, solvent, powered', () => {
+  const results = [];
+  for (const seed of [1, 2, 3, 7, 11, 42, 99, 2024]) {
+    const game = firstTenMinutes(seed);
+    const city = game.city;
+    const spent = START_FUNDS - city.funds;
+    // 8 road tiles, 7 new pipe tiles (the starter pipe already covers the
+    // first tile of the extension) and 16 zoned lots.
+    assert.equal(spent, 8 * ROAD_COST + 7 * PIPE_COST + 16 * ZONE_COST[ZONE.RESIDENTIAL], `seed ${seed}: spent ${spent}`);
+    assert.equal(count(city.zone), 20 + 16, 'the village lots plus the new ones');
+    assert.ok(spent < 2500, `seed ${seed}: the extension is cheap (${spent})`);
+    let minFunds = city.funds, powerShort = false;
+    for (let d = 0; d < 20; d++) {
+      game.update(TICKS_PER_DAY * 250);
+      minFunds = Math.min(minFunds, city.funds);
+      if (city.power.demand > city.power.supply) powerShort = true;
+    }
+    results.push({ seed, pop: city.population, funds: city.funds });
+    assert.ok(city.population >= 150 && city.population <= 300, `seed ${seed}: population ${city.population} after 20 days`);
+    assert.ok(minFunds >= 0, `seed ${seed}: never out of money (${minFunds})`);
+    assert.ok(!powerShort, `seed ${seed}: no power shortage on one turbine (${city.power.supply}/${city.power.demand})`);
+    assert.ok(city.buildings.every((b) => b.watered && b.powered), `seed ${seed}: everyone is served`);
+    assert.ok(city.buildings.filter((b) => b.kind === 'zone').length >= 15, `seed ${seed}: the town grew`);
+  }
+  // Report the measured range in the test output for the balance notes.
+  const pops = results.map((r) => r.pop);
+  assert.ok(Math.min(...pops) >= 150 && Math.max(...pops) <= 300, `population range ${Math.min(...pops)}..${Math.max(...pops)}`);
+});
+
+test('the starter village alone grows without any player action', () => {
+  const game = new Game({ seed: 7 });
+  const city = game.city;
+  runDays(game, 2);
+  assert.ok(city.population > 0, `houses appear within two days (${city.population})`);
+  runDays(game, 18);
+  assert.ok(city.population >= 60, `the village fills its lots (${city.population})`);
+  assert.ok(city.buildings.filter((b) => b.kind === 'zone').every((b) => b.watered), 'all watered from the village pipes');
 });
 
 // ---------------------------------------------------------------------------
@@ -338,7 +614,7 @@ test('clock: 24 ticks make a day, 30 days a month, 12 months a year; speed scale
 });
 
 test('monthlyBudget reports taxes and upkeep; funds change at month rollover', () => {
-  const game = starterTown(7);
+  const game = new Game({ seed: 7 }); // the starter village grows on its own
   const city = game.city;
   runDays(game, 20);
   assert.ok(city.population > 0, 'city has residents');
@@ -355,6 +631,7 @@ test('monthlyBudget reports taxes and upkeep; funds change at month rollover', (
   assert.equal(report.buildingUpkeep, wind + tower, 'upkeep of the two utilities');
   assert.equal(report.roadUpkeep, roadTiles * ROAD_UPKEEP);
   assert.equal(report.upkeep, Math.round(wind + tower + roadTiles * ROAD_UPKEEP));
+  for (const k of ['funds', 'population', 'jobs', 'happiness']) assert.ok(Number.isFinite(report[k]), k + ' is a number');
 
   const events = [];
   game.bus = new EventBus();
@@ -382,7 +659,8 @@ test('alert when funds go negative or utilities fall short', () => {
   for (const a of alerts) assert.ok(['info', 'warn', 'bad'].includes(a.level) && typeof a.text === 'string');
 
   // A power shortage: a water tower alone has demand 1 and supply 0.
-  const g2 = new Game({ seed: 7, bus: new EventBus() });
+  const g2 = blankGame(7);
+  g2.bus = new EventBus();
   const a2 = [];
   g2.bus.on('alert', (a) => a2.push(a));
   g2.placeBuilding('watertower', CX, CY);
@@ -394,7 +672,7 @@ test('alert when funds go negative or utilities fall short', () => {
 // Commands
 
 test('commands change state and funds, and report whether they applied', () => {
-  const game = new Game({ seed: 7 });
+  const game = blankGame(7);
   const city = game.city;
   const events = [];
   game.bus = new EventBus();
@@ -461,7 +739,7 @@ test('commands change state and funds, and report whether they applied', () => {
 });
 
 test('commands reject water, out-of-bounds tiles and unaffordable work', () => {
-  const game = new Game({ seed: 7 });
+  const game = blankGame(7);
   const city = game.city;
   let w = -1;
   for (let i = 0; i < city.terrain.length && w < 0; i++) if (city.terrain[i] === TILE.WATER) w = i;
@@ -518,20 +796,24 @@ test('commands reject water, out-of-bounds tiles and unaffordable work', () => {
 
 test('a 400-day run does not throw and the population grows', () => {
   const bus = new EventBus();
-  const game = new Game({ seed: 7, bus });
+  const game = blankGame(7);
+  game.bus = bus;
   const city = game.city;
   const built = [], levels = [], months = [];
   bus.on('built', (p) => built.push(p));
   bus.on('levelup', (p) => levels.push(p));
   bus.on('month', (p) => months.push(p));
-  game.buildRoadLine(CX - 12, CY, CX + 12, CY);
-  game.buildRoadLine(CX - 12, CY + 4, CX + 12, CY + 4);
-  game.buildRoadLine(CX - 12, CY + 8, CX + 12, CY + 8);
+  // Three piped streets; the pipes carry water from the towers to every row.
+  for (const y of [CY, CY + 4, CY + 8]) {
+    game.buildRoadLine(CX - 12, y, CX + 12, y);
+    game.layPipeLine(CX - 12, y, CX + 12, y);
+  }
+  game.layPipeLine(CX, CY, CX, CY + 8); // link the streets
   // Utilities sit between the zone rows so their coverage (radius 12-14)
   // reaches every zoned tile: coal at CY+6 covers CY-8..CY+20.
   game.placeBuilding('coal', CX - 10, CY + 6);
-  game.placeBuilding('watertower', CX - 2, CY - 4);
-  game.placeBuilding('watertower', CX + 2, CY + 6);
+  game.placeBuilding('watertower', CX - 2, CY + 5); // adjacent to the CY+4 pipe
+  game.placeBuilding('watertower', CX + 2, CY + 7); // adjacent to the CY+8 pipe
   game.placeBuilding('park', CX + 4, CY + 2);
   game.placeBuilding('school', CX - 6, CY + 2);
   // Every zone row is adjacent to a road: CY+1..CY+3 touch CY and CY+4,
@@ -556,7 +838,7 @@ test('a 400-day run does not throw and the population grows', () => {
 });
 
 test('traffic system is driven by the game clock', () => {
-  const game = starterTown(7);
+  const game = new Game({ seed: 7 }); // the starter village has a street
   assert.ok(game.traffic, 'game owns a TrafficSystem');
   assert.equal(game.traffic.city, game.city);
   const t0 = game.traffic.time;

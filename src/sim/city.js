@@ -8,8 +8,22 @@
 //   footprint[]   building id on every tile of its footprint (0 = empty)
 //   powerCover[]  1 inside the coverage radius of a power plant
 //   waterCover[]  1 inside the coverage radius of a powered water tower
+//   waterLive[]   1 on tiles that get water (see the water rule below)
 //   landValue[]   0..100 per tile, from parks, waterfront, services, pollution
 //   pollution[]   0..~20 per tile
+//
+// WATER RULE (keep it simple):
+//   Water travels through pipes, not through air. A building is watered when
+//   its footprint touches a tile in waterLive[] AND there is spare water.
+//   waterLive[] is rebuilt in recompute() by flooding from each powered water
+//   tower: the tower's own footprint is live, then the flood spreads through
+//   orthogonally adjacent PIPE tiles (city.water), but only over tiles inside
+//   the tower's coverage radius (waterCover, radius 12). Finally every road or
+//   zoned tile orthogonally adjacent to a live pipe becomes live too, so a
+//   house next to a pipe in the street gets water without a pipe under it.
+//   Roads never carry water by themselves and neither do bare zoned tiles.
+//   Water is still pooled: once demand exceeds supply the last buildings in
+//   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
   POWER_RADIUS, makeRng,
@@ -38,7 +52,7 @@ export function zoneName(id) { return ZONE_NAMES[id] || ZONE.NONE; }
 
 // Tuning knobs for growth, abandonment and the economy (per month).
 export const GROWTH = Object.freeze({
-  BASE_CHANCE: 0.15,            // chance per zoned tile per day at demand 1, happiness 100
+  BASE_CHANCE: 0.3,             // chance per zoned tile per day at demand 1, happiness 100
   MAX_NEW_PER_DAY: 20,
   MAX_UPGRADES_PER_DAY: 10,
   MIN_LAND_VALUE: [0, 0, 45, 60], // lowest land value that allows density 1..3
@@ -169,6 +183,7 @@ export function createCity(seed = 1) {
     footprint: new Int32Array(N),
     powerCover: new Uint8Array(N),
     waterCover: new Uint8Array(N),
+    waterLive: new Uint8Array(N),        // 1 on tiles reached by water (pipes + their neighbours)
     parkCover: new Uint8Array(N),
     serviceCover: { fire: new Uint8Array(N), police: new Uint8Array(N), school: new Uint8Array(N), health: new Uint8Array(N) },
     landValue: new Float32Array(N),
@@ -189,8 +204,89 @@ export function createCity(seed = 1) {
     // Separate stream for growth so terrain never depends on play.
     rng: makeRng((seed ^ 0x9e3779b9) >>> 0),
   };
+  plantStarterTown(city);
   recompute(city);
   return city;
+}
+
+// ---------------------------------------------------------------------------
+// Starter town ("the old village core")
+//
+// A brand-new map gets a small, free village near the centre so the game
+// starts alive: a short road, homes along both sides of it, a wind turbine,
+// a water tower and the pipes that connect the tower to the lots. It is
+// deterministic (the layout is fixed and uses no randomness; it is only
+// shifted to fit the terrain) and never costs money. The map centre is always
+// flat grass (generateTerrain keeps a 17x17 patch), so the village normally
+// sits exactly there; a spiral search over nearby offsets keeps it on land
+// and off the water for any map.
+
+export const STARTER_TOWN = Object.freeze({ w: 12, h: 6 }); // bounding box of the layout below
+
+// Layout (12 x 6), relative to the top-left of the village bounding box:
+//   W wind turbine   T water tower   R road   p pipe   h residential zone
+//   P a zoned lot with a pipe on it (the stub to the tower passes through it)
+// The pipe runs the whole length of the street, under it, and one tile beyond
+// each end; a stub through the south row joins the water tower to the street.
+// Every lot in rows 1 and 3 touches the road (road access) and is adjacent
+// to the pipe underneath it (water). The turbine stands north of the lots.
+// `city.starter` records the bounding box so tests and tools can find it.
+const STARTER_LAYOUT = Object.freeze([
+  '.....W......',
+  '.hhhhhhhhhh.',
+  'pRRRRRRRRRRp',
+  '.hhhhhhPhhh.',
+  '.......p....',
+  '.......T....',
+]);
+const STARTER_RADIUS = 6; // how far from the centre the village may be shifted to find land
+
+export function plantStarterTown(city) {
+  const rows = STARTER_LAYOUT, H = rows.length, W = rows[0].length;
+  // Buildable like canBuildAt: water blocks, rock does not.
+  const land = (x, y) => inBounds(x, y) && city.terrain[y * MAP_W + x] !== TILE.WATER && !city.footprint[y * MAP_W + x];
+  const siteIsClear = (x0, y0) => {
+    for (let dy = 0; dy < H; dy++) for (let dx = 0; dx < W; dx++) if (!land(x0 + dx, y0 + dy)) return false;
+    return true;
+  };
+  // Prefer the exact centre; spiral outwards in whole tiles if needed. If
+  // nothing fits, the centre is used and water tiles are simply skipped.
+  let x0 = CX - Math.floor(W / 2), y0 = CY - Math.floor(H / 2);
+  if (!siteIsClear(x0, y0)) {
+    outer:
+    for (let r = 1; r <= STARTER_RADIUS; r++) {
+      for (let dy = -r; dy <= r; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) !== r) continue;
+          if (siteIsClear(CX + dx - Math.floor(W / 2), CY + dy - Math.floor(H / 2))) {
+            x0 = CX + dx - Math.floor(W / 2); y0 = CY + dy - Math.floor(H / 2);
+            break outer;
+          }
+        }
+      }
+    }
+  }
+  const at = (dx, dy) => (y0 + dy) * MAP_W + x0 + dx;
+  for (let dy = 0; dy < H; dy++) {
+    for (let dx = 0; dx < W; dx++) {
+      const ch = rows[dy][dx];
+      if (ch === '.' || !land(x0 + dx, y0 + dy)) continue;
+      const i = at(dx, dy);
+      if (ch === 'p') city.water[i] = 1;
+      else if (ch === 'R') { city.road[i] = 1; city.water[i] = 1; }
+      else if (ch === 'P') { city.water[i] = 1; city.zone[i] = 1; }
+      else if (ch === 'h') city.zone[i] = 1;
+    }
+  }
+  // Buildings last, through the plain grid API (no funds involved).
+  for (const [type, ch] of [['wind', 'W'], ['watertower', 'T']]) {
+    for (let dy = 0; dy < H; dy++) {
+      const dx = rows[dy].indexOf(ch);
+      if (dx >= 0 && canBuildAt(city, x0 + dx, y0 + dy, 1, 1)) insertBuilding(city, type, x0 + dx, y0 + dy, city.nextId++);
+    }
+  }
+  city.starter = { x: x0, y: y0, w: W, h: H };
+  return city.starter;
 }
 
 // ---------------------------------------------------------------------------
@@ -308,14 +404,64 @@ function waterSupplyOf(spec) { return typeof spec.water === 'number' ? spec.wate
 
 function covered(grid, b) {
   for (let ty = b.y; ty < b.y + b.h; ty++) {
-    for (let tx = b.x; tx < b.x + b.w; tx++) {
+    for (let tx = b.x; tx < b.w + b.x; tx++) {
       if (grid[ty * MAP_W + tx]) return true;
     }
   }
   return false;
 }
 
+// Flood fill from a powered water tower: the tower's footprint is live, the
+// flood then spreads over orthogonally adjacent pipe tiles that lie inside the
+// tower's coverage radius. Finally road and zoned tiles next to a live pipe
+// become live too (a building on a lot beside the pipe is served). Marking
+// adds to `live`; it never clears, so several towers simply add their reach.
+function floodWater(city, tower, radius, live) {
+  const r2 = radius * radius;
+  const inReach = (tx, ty) => {
+    const dx = Math.max(0, tower.x - tx, tx - (tower.x + tower.w - 1));
+    const dy = Math.max(0, tower.y - ty, ty - (tower.y + tower.h - 1));
+    return dx * dx + dy * dy <= r2;
+  };
+  const queue = [];
+  for (let ty = tower.y; ty < tower.y + tower.h; ty++) {
+    for (let tx = tower.x; tx < tower.x + tower.w; tx++) {
+      if (!inBounds(tx, ty)) continue;
+      const i = ty * MAP_W + tx;
+      if (!live[i]) { live[i] = 1; queue.push(i); }
+    }
+  }
+  const frontier = []; // live pipe tiles, kept for the neighbour pass
+  while (queue.length) {
+    const i = queue.pop();
+    if (city.water[i]) frontier.push(i); // the tower footprint itself is not a pipe
+    const x = i % MAP_W, y = (i - x) / MAP_W;
+    for (const [dx, dy] of NEIGHBOURS) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      const ni = ny * MAP_W + nx;
+      if (live[ni] || !city.water[ni] || !inReach(nx, ny)) continue;
+      live[ni] = 1;
+      queue.push(ni);
+    }
+  }
+  // Tiles next to a live pipe are served too: roads, zoned lots and the
+  // built lots (whose zoning was cleared when the building appeared). Pipe
+  // tiles are left alone here: they are live only through the flood, so a
+  // pipe beyond the tower's reach stays dry.
+  for (const i of frontier) {
+    const x = i % MAP_W, y = (i - x) / MAP_W;
+    for (const [dx, dy] of NEIGHBOURS) {
+      const nx = x + dx, ny = y + dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+      const ni = ny * MAP_W + nx;
+      if (!live[ni] && !city.water[ni] && city.terrain[ni] !== TILE.WATER) live[ni] = 1;
+    }
+  }
+}
 function weightOf(spec) { return (spec.population || 0) + (spec.jobs || 0); }
+
+const NEIGHBOURS = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
 
 // ---------------------------------------------------------------------------
 // Recompute derived state: utilities, population, jobs, land value, happiness.
@@ -359,20 +505,25 @@ export function recompute(city) {
     else b.powered = false;
   }
 
-  // Water towers only pump when they have power themselves.
+  // Water towers only pump when they have power themselves. Their coverage
+  // radius (waterCover) limits how far pipes may carry water; waterLive marks
+  // the tiles that actually receive it (see the WATER RULE at the top).
+  const live = city.waterLive;
+  live.fill(0);
   let wSupply = 0, wDemand = 0;
   for (const b of buildings) {
     const spec = BUILDINGS[b.type];
     if (spec && spec.kind === 'water' && !b.abandoned && b.powered) {
       wSupply += waterSupplyOf(spec);
       forEachNear(b.x, b.y, b.w, b.h, radiusOf(spec), (tx, ty, i) => { waterCover[i] = 1; });
+      floodWater(city, b, radiusOf(spec), live);
     }
   }
   for (const b of waterUsers) wDemand += waterDemand(BUILDINGS[b.type]);
   let wSpare = wSupply;
   for (const b of waterUsers) {
     const need = waterDemand(BUILDINGS[b.type]);
-    if (wSpare >= need && covered(waterCover, b)) { b.watered = true; wSpare -= need; }
+    if (wSpare >= need && covered(live, b)) { b.watered = true; wSpare -= need; }
     else b.watered = false;
   }
 
@@ -548,12 +699,18 @@ function maxDensityFor(landValue) {
 }
 
 // Relative demand for each zone id (1..3), from the jobs/population balance.
+// Relative demand for each zone id (1..3), from the jobs/population balance.
+// Homes slow down when few jobs are on offer, but never stall completely
+// (RES_DEMAND_FLOOR): a village of a few dozen people must be able to grow
+// into a town before anyone has zoned a single shop. Shops and industry are
+// wanted most when many residents are looking for work.
+export const RES_DEMAND_FLOOR = 0.35;
 function demandFactors(city) {
   const workforce = city.population * 0.6;
   const jobs = city.jobs;
   const clamp = (v) => Math.max(0.1, Math.min(1.3, v));
   return {
-    1: clamp(0.6 + (jobs - workforce) / Math.max(40, workforce)),
+    1: Math.max(RES_DEMAND_FLOOR, clamp(0.6 + (jobs - workforce) / Math.max(40, workforce))),
     2: clamp(0.5 + (workforce - jobs) / Math.max(40, jobs + 20)),
     3: clamp(0.4 + (workforce - jobs) / Math.max(40, jobs + 20)),
   };
@@ -607,7 +764,8 @@ export function growStep(city) {
       const z = city.zone[i];
       if (!z || city.footprint[i]) continue;
       if (rng() >= chanceScale * demand[z]) continue;
-      if (!city.powerCover[i] || !city.waterCover[i]) continue;
+      // The lot needs a power plant in reach and water from a connected pipe.
+      if (!city.powerCover[i] || !city.waterLive[i]) continue;
       const types = ZONE_BUILDINGS[zoneName(z)];
       if (!types) continue;
       const lv = city.landValue[i];
