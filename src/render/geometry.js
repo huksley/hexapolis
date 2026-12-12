@@ -14,6 +14,11 @@ let _maxZ = 0; // highest wall top drawn by the current sprite (derelict wash)
 export const px = (cx, a, b) => cx + (a - b) * HALF_W;
 export const py = (cy, a, b, z) => cy + (a + b) * HALF_H - z;
 
+// Pixel grid: the scene draws world units at half scale, so one art pixel
+// is 2 world units. Round every sprite coordinate to a whole art pixel
+// (an even world number) before filling, or the edge is anti-aliased.
+export const snap = (v) => Math.round(v / 2) * 2;
+
 // Filled quadrilateral given four screen points.
 export function quad(ctx, x1, y1, x2, y2, x3, y3, x4, y4, fill) {
   ctx.fillStyle = fill;
