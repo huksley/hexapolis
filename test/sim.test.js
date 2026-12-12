@@ -6,7 +6,7 @@ import {
   MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
 } from '../src/sim/core.js';
 import {
-  LAND_BASE, createCity, inBounds, isLand, canBuildAt, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget,
+  LAND_BASE, createCity, inBounds, isLand, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget,
   zoneId, zoneName, ROAD_UPKEEP, plantStarterTown, STARTER_TOWN,
 } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
@@ -847,4 +847,57 @@ test('traffic system is driven by the game clock', () => {
   runDays(game, 30);
   assert.ok(Array.isArray(game.traffic.agents));
   assert.ok(game.traffic.agents.length <= game.traffic.agents.length + 1);
+});
+
+test('a placement that fails says why: money, water, road, occupied, edge', () => {
+  const bus = new EventBus();
+  const game = new Game({ seed: 3, bus });
+  const city = game.city;
+  const toasts = [];
+  bus.on('toast', (t) => toasts.push(t));
+  const spec = BUILDINGS.police;
+  // Find a free 2x2 site on plain land, away from the starter village.
+  let site = null;
+  for (let y = 2; y < MAP_H - 2 && !site; y++) {
+    for (let x = 2; x < MAP_W - 2; x++) {
+      if (canBuildAt(city, x, y, 2, 2)) { site = { x, y }; break; }
+    }
+  }
+  assert.ok(site, 'a free site exists');
+  assert.equal(placementProblem(city, site.x, site.y, spec), null, 'the site is fine');
+
+  // Money: drain the treasury, then try.
+  const funds = city.funds;
+  city.funds = spec.cost - 1;
+  assert.equal(game.placeBuilding('police', site.x, site.y), false);
+  assert.equal(placementProblem(city, site.x, site.y, spec), 'money');
+  city.funds = funds;
+
+  // Occupied: build one, then try to put another on the same spot.
+  assert.equal(game.placeBuilding('police', site.x, site.y), true);
+  assert.equal(game.placeBuilding('police', site.x, site.y), false);
+  assert.equal(placementProblem(city, site.x, site.y, spec), 'occupied');
+
+  // Road: lay a road next to it and try to build across it.
+  const rx = site.x + 2, ry = site.y;
+  if (canBuildAt(city, rx, ry, 1, 1)) {
+    city.road[ry * MAP_W + rx] = 1;
+    assert.equal(placementProblem(city, rx, ry, spec), 'road');
+  }
+  // Water: any water tile.
+  const wi = city.terrain.findIndex((t) => t === TILE.WATER);
+  if (wi >= 0) {
+    const wx = wi % MAP_W, wy = Math.floor(wi / MAP_W);
+    assert.equal(placementProblem(city, wx, wy, spec), 'water');
+  }
+  // Edge: a 2x2 whose origin is the last column.
+  assert.equal(placementProblem(city, MAP_W - 1, 10, spec), 'edge');
+  assert.equal(placementProblem(city, 0, 0, null), 'unknown');
+
+  // The player is told, with the building's name and the reason.
+  assert.ok(toasts.length >= 2, 'each failed click raised a toast');
+  assert.ok(toasts.every((t) => typeof t.text === 'string' && /Police Station/.test(t.text)), toasts.map((t) => t.text).join(' | '));
+  assert.ok(toasts.some((t) => /Not enough funds/.test(t.text)), 'money reason');
+  assert.ok(toasts.some((t) => /already built/.test(t.text)), 'occupied reason');
+  assert.ok(toasts.every((t) => t.level === 'warn' || t.level === 'bad'));
 });

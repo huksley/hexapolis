@@ -342,6 +342,7 @@ export class Hud {
     this._bindKeys();
 
     this.bus.on('alert', (a) => this.notify(a?.text ?? String(a), a?.level || 'info'));
+    this.bus.on('toast', (t) => this.toast(String(t?.text ?? t ?? ''), t?.level || 'info'));
     this.bus.on('month', (p) => this._onMonth(p));
     this.bus.on('tool', ({ tool }) => this.setActiveTool(tool));
 

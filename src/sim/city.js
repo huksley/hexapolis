@@ -318,6 +318,25 @@ export function canBuildAt(city, x, y, w = 1, h = 1) {
   return true;
 }
 
+// Why a catalog building of footprint w x h cannot be built with its origin
+// tile at (x, y): a short reason for the player, or null when it can be.
+//   'water' | 'road' | 'occupied' | 'edge' | 'money' | 'unknown'
+export function placementProblem(city, x, y, spec) {
+  if (!spec) return 'unknown';
+  const w = spec.w || 1, h = spec.h || 1;
+  if (city.funds < (spec.cost || 0)) return 'money';
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 'edge';
+      const i = ty * MAP_W + tx;
+      if (city.terrain[i] === TILE.WATER) return 'water';
+      if (city.road[i]) return 'road';
+      if (city.footprint[i]) return 'occupied';
+    }
+  }
+  return null;
+}
+
 // The building whose footprint covers (x, y), or null.
 export function buildingAt(city, x, y) {
   if (!inBounds(x, y)) return null;

@@ -15,7 +15,7 @@ import {
   MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST,
 } from './core.js';
 import {
-  createCity, canBuildAt, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
+  createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
 } from './city.js';
 import { TrafficSystem } from './traffic.js';
 
@@ -46,6 +46,19 @@ export function lineTiles(x0, y0, x1, y1) {
 
 function inRect(tx, ty, x, y, w, h) {
   return tx >= x && ty >= y && tx < x + w && ty < y + h;
+}
+
+// Player-facing text for a placement problem.
+export function placementMessage(problem, spec) {
+  const name = spec?.name || spec?.label || spec?.id || 'Building';
+  switch (problem) {
+    case 'money': return `Not enough funds for ${name} (costs $${spec.cost}).`;
+    case 'water': return `${name} cannot be built on water.`;
+    case 'road': return `${name} needs a clear site: a road is in the way.`;
+    case 'occupied': return `${name} needs a clear site: something is already built there.`;
+    case 'edge': return `${name} does not fit at the edge of the map.`;
+    default: return `${name} cannot be built there.`;
+  }
 }
 
 export class Game {
@@ -234,10 +247,16 @@ export class Game {
   }
 
   // Build a catalog building with its footprint's origin tile at (x, y).
+  // On failure the player hears why (bus event 'toast'), so a click never
+  // just does nothing.
   placeBuilding(type, x, y) {
     const spec = BUILDINGS[type];
     const city = this.city;
-    if (!spec || !canBuildAt(city, x, y, spec.w, spec.h) || city.funds < spec.cost) return false;
+    const problem = placementProblem(city, x, y, spec);
+    if (problem) {
+      this._emit('toast', { text: placementMessage(problem, spec), level: problem === 'money' ? 'warn' : 'bad' });
+      return false;
+    }
     const b = placeBuilding(city, type, x, y);
     if (!b) return false;
     city.funds -= spec.cost;
