@@ -1422,6 +1422,28 @@ test('`unlocked` fires once per landmark, the day the city first qualifies', () 
   assert.deepEqual(quiet, [], 'nothing else is in reach');
 });
 
+test('a landmark completed by a command is announced at once, without waiting a day', () => {
+  const bus = new EventBus();
+  const game = blankGame(7);
+  game.bus = bus;
+  const city = game.city;
+  const unlocked = [];
+  bus.on('unlocked', (p) => unlocked.push(p));
+  city.funds = 1e6;
+  // 1200 residents and 600 jobs: the Ferry Building waits for one landmark.
+  for (let i = 0; i < 30; i++) assert.ok(placeBuilding(city, 'apartment', 24 + (i % 8) * 3, 20 + Math.floor(i / 8) * 3));
+  for (let i = 0; i < 15; i++) assert.ok(placeBuilding(city, 'office', 24 + (i % 8) * 3, 32 + Math.floor(i / 8) * 3));
+  runDays(game, 1);
+  assert.deepEqual(unlocked, [{ type: 'transamerica' }, { type: 'coit' }], 'ferry still needs a landmark');
+  assert.equal(game.placeBuilding('transamerica', CX - 10, CY - 10), true);
+  assert.deepEqual(unlocked.at(-1), { type: 'ferry' }, 'announced by the command itself');
+  // Bulldozing it takes the condition away again; rebuilding re-announces nothing new.
+  assert.equal(game.bulldozeRect(CX - 10, CY - 10, 2, 2), true);
+  assert.equal(landmarkUnlocked(city, 'ferry'), false);
+  assert.equal(game.placeBuilding('transamerica', CX - 10, CY - 10), true);
+  assert.equal(unlocked.filter((p) => p.type === 'ferry').length, 1, 'still once per game');
+});
+
 test('two landmarks that become available on the same day are announced in unlock order', () => {
   const bus = new EventBus();
   const game = blankGame(7);

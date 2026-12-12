@@ -307,6 +307,7 @@ export class Game {
     city.funds -= spec.cost;
     recompute(city);
     this._emit('built', { type, x, y });
+    this._checkUnlocks(); // a landmark may complete the condition for the next one
     return true;
   }
 
@@ -354,6 +355,7 @@ export class Game {
     if (!changed) return false;
     city.funds -= charged;
     recompute(city);
+    this._checkUnlocks(); // a bulldozed landmark changes the count the others need
     return true;
   }
 }

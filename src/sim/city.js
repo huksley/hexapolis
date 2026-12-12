@@ -26,7 +26,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, ERAS, UNLOCKS, LANDMARKS, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, makeRng,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
