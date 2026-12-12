@@ -28,9 +28,12 @@ export const TILE_H = 32;
 const HW = TILE_W / 2; // 32
 const HH = TILE_H / 2; // 16
 
-// Light direction (from the surface toward the light), upper left front:
-// from -x (back left in iso), -y and above.
-const LIGHT = normalise({ x: -0.55, y: -0.75, z: 0.9 });
+// Light direction (from the surface toward the light). The camera is on
+// the +x, +y side, so the two visible walls of a box are y = y1 (lower
+// left on screen) and x = x1 (lower right). The light comes from the upper
+// left front: the left wall (normal +y) is lit, the right wall (normal +x)
+// is in shade, the top is brightest.
+const LIGHT = normalise({ x: -0.2, y: 0.45, z: 0.9 });
 
 function normalise(v) {
   const l = Math.hypot(v.x, v.y, v.z) || 1;
@@ -51,9 +54,10 @@ export function faceColour(base, normal) {
   return k >= 1 ? base : shade(base, k);
 }
 
-// View direction (from the scene toward the camera): the camera looks along
-// (+x, +y, -z) in world space, i.e. from the upper left front.
-const VIEW = normalise({ x: -1, y: -1, z: 1.2 });
+// View direction (from the scene toward the camera): with this projection
+// (x = (px - py) * HW, y = (px + py) * HH) the camera sits on the +x, +y
+// side, above the scene.
+const VIEW = normalise({ x: 1, y: 1, z: 1.2 });
 
 // Normal of a planar polygon (Newell's method), normalised and flipped to
 // point toward the camera, so a face is lit the same whatever its winding.
@@ -94,20 +98,18 @@ export class Mesh {
   }
 
   // Axis aligned box from (x0, y0) to (x1, y1) on the ground, from z0 to z1.
-  // Draws the four side faces and the top. `side` colours may differ per
-  // face: { top, left (toward -y, the lit front), right (toward +x), back }.
+  // Draws the two walls the camera sees and the top: the left wall at
+  // y = y1 (lit) and the right wall at x = x1 (shaded). `sides` may give a
+  // colour per face: { top, left (y = y1, lit), right (x = x1, shaded) }.
+  // The two hidden walls (y0 and x0) are never drawn.
   box(x0, y0, x1, y1, z0, z1, colour, sides = {}) {
     const c = sides;
-    // front face y = y0 (toward -y): lit
-    this.face([{ x: x0, y: y0, z: z0 }, { x: x1, y: y0, z: z0 }, { x: x1, y: y0, z: z1 }, { x: x0, y: y0, z: z1 }], c.front || colour, { x: 0, y: -1, z: 0 });
-    // right face x = x1 (toward +x): shaded
+    // left wall y = y1: lit
+    this.face([{ x: x1, y: y1, z: z0 }, { x: x0, y: y1, z: z0 }, { x: x0, y: y1, z: z1 }, { x: x1, y: y1, z: z1 }], c.left || colour, { x: 0, y: 1, z: 0 });
+    // right wall x = x1: shaded
     this.face([{ x: x1, y: y0, z: z0 }, { x: x1, y: y1, z: z0 }, { x: x1, y: y1, z: z1 }, { x: x1, y: y0, z: z1 }], c.right || colour, { x: 1, y: 0, z: 0 });
     // top
     this.face([{ x: x0, y: y0, z: z1 }, { x: x1, y: y0, z: z1 }, { x: x1, y: y1, z: z1 }, { x: x0, y: y1, z: z1 }], c.top || colour, { x: 0, y: 0, z: 1 });
-    if (c.back) {
-      this.face([{ x: x0, y: y1, z: z0 }, { x: x0, y: y0, z: z0 }, { x: x0, y: y0, z: z1 }, { x: x0, y: y1, z: z1 }], c.back, { x: -1, y: 0, z: 0 });
-      this.face([{ x: x1, y: y1, z: z0 }, { x: x0, y: y1, z: z0 }, { x: x0, y: y1, z: z1 }, { x: x1, y: y1, z: z1 }], c.back, { x: 0, y: 1, z: 0 });
-    }
     return this;
   }
 
@@ -171,12 +173,10 @@ export class Mesh {
   // `dim` (0..1) darkens every colour (abandoned or unpowered buildings).
   draw(ctx, sx, sy, opts = {}) {
     const dim = opts.dim || 0;
-    const faces = this.faces;
-    // Paint order: faces are painted in the order the builders added them
-    // (each primitive adds its faces back to front and the builders add
-    // their volumes back to front), then any face with an explicit `layer`
-    // is grouped by it. Insertion order is the painter's order.
-    faces.sort((a, b) => (a.layer || 0) - (b.layer || 0));
+    // Paint order is the order the builders added the faces (each primitive
+    // adds its faces back to front and the builders add their volumes back
+    // to front); an explicit `layer` groups faces before that.
+    const faces = [...this.faces].sort((a, b) => (a.layer || 0) - (b.layer || 0));
     for (const f of faces) {
       const pts = f.points.map((p) => project(p, sx, sy));
       let fill = f.colour;
