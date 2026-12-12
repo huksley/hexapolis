@@ -1,331 +1,1437 @@
-// Buildings and landmarks as flat-shaded low poly volumes, built with the
-// kit in lowpoly.js. Art direction: .agents/skills/lowpoly-iso/SKILL.md
+// Buildings and landmarks as flat-shaded low poly volumes.
+// Art direction: .agents/skills/lowpoly-iso/SKILL.md
 //
 //   drawBuilding(ctx, sx, sy, b, opts)
 //          (sx, sy) = centre of the footprint's base diamond:
-//          isoToScreen(b.x + (w-1)/2, b.y + (h-1)/2). b = { type, era (0..5),
+//          isoToScreen(b.x + (w-1)/2, b.y + (h-1)/2). b = { id, type, era (0..5),
 //          density (1..3), w, h, abandoned?, powered? } and opts = { night
-//          (0..1), powered, hovered, zone, abandoned, time }.
-//   drawBuildingGlow(ctx, sx, sy, b, opts)   only the lit windows (above the
-//          night tint), same contract.
+//          (0..1), powered, hovered, zone, abandoned, time, zoom }.
+//          Returns the height of the model in tile units.
+//   drawBuildingGlow(ctx, sx, sy, b, opts)   only the lit windows (drawn by
+//          the scene above the night tint), same contract.
 //
-// Every building is composed of a few volumes (box, gable, pyramid,
-// cylinder) whose faces the kit shades from one light, plus soft contact
-// shadows. Windows are small flat quads on the two visible facades. The
-// facade materials follow the era: 1890/1922 brick and plaster with pitched
-// roofs and small windows, 1940/1980 concrete slabs with flat roofs and
-// ribbon windows, 2000/2026 glass towers with setbacks. Density sets the
-// number of floors and the footprint.
+// Every model is composed of a few volumes (box, slab, hip or gable roof,
+// cylinder) whose faces are flat-shaded from one light: the top face is the
+// lightest, the wall facing the lower left of the screen (south, +y) is lit,
+// the wall facing the lower right (east, +x) is in shade. With this
+// projection the camera sits toward +x, +y, so those two walls and the top
+// are the only faces a closed volume shows; the primitives below add exactly
+// those, in painter order.
+//
+// Eras (San Francisco 1890 / 1922 / 1940 / 1980 / 2000 / 2026) are told
+// apart by silhouette and materials: brick boxes with pitched roofs,
+// cornices and bay windows; plaster with hip tile roofs, arched openings
+// and paired casement windows; white streamline blocks with ribbon windows
+// and rounded corners; concrete slabs with dark glass bands and rooftop
+// plants; glass curtain walls with setbacks; slender glass towers with
+// white slab balconies, roof gardens and crowns. Density sets the floors.
+//
+// Sprite cache: each model is built once per (type, era, density, footprint,
+// variant, detail level) as a kit Mesh, then compiled once into local screen
+// polygons with their shaded colours. Drawing is a run of moveTo/lineTo and
+// one fill per run of equal colour, so a tower with 200 windows costs a
+// handful of fill calls. `node tools/eye/view.mjs <type>,era=N` shows a
+// model as text.
 
-import { BUILDINGS } from '../sim/core.js';
+import { BUILDINGS, ZONE } from '../sim/core.js';
 import { C, normalizeZone } from './palette.js';
 import { Mesh, contactShadow, hash01, shade } from './lowpoly.js';
+import { project, faceNormal, faceColour } from './lowpoly.js';
 
-const HW = 32, HH = 16;
+// ---------------------------------------------------------------- primitives
 
-// Era style table: wall, roof, window colour, window width/height (in tile
-// units), floors per density, pitched roof or flat, glass curtain wall.
-const ERA = [
-  { wall: C.brick, roof: C.roofRed, win: C.windowDark, ww: 0.1, wh: 0.16, pitched: true, floors: [2, 2, 3] },
-  { wall: C.wallCream, roof: C.roofBlue, win: C.windowDark, ww: 0.12, wh: 0.18, pitched: true, floors: [2, 3, 4] },
-  { wall: C.wallWhite, roof: C.roofBlueDark, win: C.glassDark, ww: 0.16, wh: 0.16, pitched: false, floors: [3, 4, 5] },
-  { wall: C.wallCreamMid, roof: C.steel, win: C.glassDim, ww: 0.2, wh: 0.14, pitched: false, floors: [4, 6, 8] },
-  { wall: C.glass, roof: C.steel, win: C.glassDark, ww: 0.22, wh: 0.3, pitched: false, floors: [6, 9, 12], glass: true },
-  { wall: C.glass, roof: C.wallWhite, win: C.glassDark, ww: 0.24, wh: 0.34, pitched: false, floors: [8, 12, 16], glass: true },
+// Shade factor of a face from its true outward unit normal, for one light
+// from the upper left of the screen: surfaces that turn toward screen left
+// and up are lit.   left = (ny - nx) / sqrt(2)
+// Anchors: top 1.0, south wall 0.93, east wall 0.72.
+export function tone(n) {
+  const left = (n.y - n.x) * 0.70710678;
+  const k = 0.825 + 0.148 * left + 0.175 * n.z;
+  return k > 1 ? 1 : k < 0.72 ? 0.72 : k;
+}
+
+const P = (x, y, z) => ({ x, y, z });
+const SOUTH = { x: 0, y: 1, z: 0 }, EAST = { x: 1, y: 0, z: 0 }, UP = { x: 0, y: 0, z: 1 };
+function norm(x, y, z) { const l = Math.hypot(x, y, z) || 1; return { x: x / l, y: y / l, z: z / l }; }
+
+// Model builder on top of the kit's Mesh: adds the visible faces of simple
+// volumes, shaded by tone(), in the order they must be painted.
+export class V {
+  // glow: add only the windows that are lit at night (in windowLit).
+  constructor(o = {}) { this.m = new Mesh(); this.glow = !!o.glow; this.detail = o.detail === undefined ? 1 : o.detail; this.winIndex = 0; this.lit = o.lit || (() => true); }
+  // A window: dark by day, windowLit at night when lit(index). Returns whether
+  // the window is lit (so callers may add a frame around it).
+  winS(x0, x1, y, z0, z1, colour = C.windowDark) {
+    const on = this.lit(this.winIndex++, z0);
+    if (this.glow) { if (on) this.quadS(x0, x1, y, z0, z1, C.windowLit); }
+    else this.quadS(x0, x1, y, z0, z1, colour);
+    return on;
+  }
+  winE(y0, y1, x, z0, z1, colour = C.windowDark) {
+    const on = this.lit(this.winIndex++, z0);
+    if (this.glow) { if (on) this.quadE(y0, y1, x, z0, z1, C.windowLit); }
+    else this.quadE(y0, y1, x, z0, z1, colour);
+    return on;
+  }
+  face(points, colour, normal) { if (this.glow) return this; this.m.poly(points, shade(colour, tone(normal)), { flat: true }); return this; }
+  // A flat detail drawn in its own colour (signs, doors).
+  flat(points, colour) { if (this.glow) return this; this.m.poly(points, colour, { flat: true }); return this; }
+  // Horizontal face at height z.
+  top(x0, y0, x1, y1, z, colour) { return this.face([P(x0, y0, z), P(x1, y0, z), P(x1, y1, z), P(x0, y1, z)], colour, UP); }
+  // The two visible walls of a footprint: south (y = y1) and east (x = x1).
+  wallS(x0, x1, y, z0, z1, colour) { return this.face([P(x0, y, z0), P(x1, y, z0), P(x1, y, z1), P(x0, y, z1)], colour, SOUTH); }
+  wallE(y0, y1, x, z0, z1, colour) { return this.face([P(x, y0, z0), P(x, y1, z0), P(x, y1, z1), P(x, y0, z1)], colour, EAST); }
+  // Closed box from z0 to z1. o = { top, south, east } override colours,
+  // o.top === false adds the walls only.
+  box(x0, y0, x1, y1, z0, z1, colour, o = {}) {
+    this.wallS(x0, x1, y1, z0, z1, o.south || colour);
+    this.wallE(y0, y1, x1, z0, z1, o.east || colour);
+    if (o.top !== false) this.top(x0, y0, x1, y1, z1, o.top || colour);
+    return this;
+  }
+  // Window quads on the two walls.
+  quadS(x0, x1, y, z0, z1, colour) { return this.flat([P(x0, y, z0), P(x1, y, z0), P(x1, y, z1), P(x0, y, z1)], colour); }
+  quadE(y0, y1, x, z0, z1, colour) { return this.flat([P(x, y0, z0), P(x, y1, z0), P(x, y1, z1), P(x, y0, z1)], colour); }
+
+  // Hip roof over a footprint, eaves at z, ridge at z + rise. The ridge runs
+  // along x and is `ridge` long (0 = a pyramid). Near slopes first, then the
+  // far slopes, which show above the ridge.
+  hip(x0, y0, x1, y1, z, rise, colour, ridge = 0, o = {}) {
+    const xm = (x0 + x1) / 2, ym = (y0 + y1) / 2, zt = z + rise, r = ridge / 2;
+    const dx = (x1 - x0) / 2 - r, dy = (y1 - y0) / 2;
+    const a = P(xm - r, ym, zt), b = P(xm + r, ym, zt);
+    this.face([P(x0, y1, z), P(x1, y1, z), b, a], o.south || colour, norm(0, dy, rise));
+    this.face([P(x1, y1, z), P(x1, y0, z), b], o.east || colour, norm(rise, 0, dx));
+    this.face([P(x1, y0, z), P(x0, y0, z), a, b], colour, norm(0, -dy, rise));
+    this.face([P(x0, y0, z), P(x0, y1, z), a], colour, norm(-rise, 0, dx));
+    return this;
+  }
+
+  // Gable roof, ridge along x: slopes face south and north, the gable
+  // triangles face east (visible) and west.
+  gableX(x0, y0, x1, y1, z, rise, colour, gableColour) {
+    const ym = (y0 + y1) / 2, zt = z + rise, d = (y1 - y0) / 2;
+    this.face([P(x0, y1, z), P(x1, y1, z), P(x1, ym, zt), P(x0, ym, zt)], colour, norm(0, d, rise));
+    this.face([P(x1, y0, z), P(x0, y0, z), P(x0, ym, zt), P(x1, ym, zt)], colour, norm(0, -d, rise));
+    this.face([P(x1, y0, z), P(x1, y1, z), P(x1, ym, zt)], gableColour || colour, EAST);
+    return this;
+  }
+  // Gable roof, ridge along y: slopes face east and west, the south gable
+  // triangle is visible.
+  gableY(x0, y0, x1, y1, z, rise, colour, gableColour) {
+    const xm = (x0 + x1) / 2, zt = z + rise, d = (x1 - x0) / 2;
+    this.face([P(x1, y1, z), P(x1, y0, z), P(xm, y0, zt), P(xm, y1, zt)], colour, norm(d, 0, rise));
+    this.face([P(x0, y0, z), P(x0, y1, z), P(xm, y1, zt), P(xm, y0, zt)], colour, norm(-d, 0, rise));
+    this.face([P(x0, y1, z), P(x1, y1, z), P(xm, y1, zt)], gableColour || colour, SOUTH);
+    return this;
+  }
+
+  // Faceted cylinder or cone standing on (cx, cy): radius r0 at z0 and r1 at
+  // z1 (r1 = 0 is a cone). Only the facets facing the camera are added, back
+  // to front, then the cap.
+  cyl(cx, cy, r0, z0, r1, z1, n, colour, o = {}) {
+    const sides = [], slope = (r0 - r1) / Math.max(0.01, z1 - z0), phase = o.phase || 0;
+    for (let i = 0; i < n; i++) {
+      const a0 = (i / n) * Math.PI * 2 + phase, a1 = ((i + 1) / n) * Math.PI * 2 + phase, am = (a0 + a1) / 2;
+      const facing = Math.cos(am) + Math.sin(am);
+      if (facing <= 0.02) continue;
+      sides.push({ facing, a0, a1, am });
+    }
+    sides.sort((p, q) => p.facing - q.facing);
+    for (const s of sides) {
+      const hl = Math.hypot(1, slope);
+      this.face([P(cx + Math.cos(s.a0) * r0, cy + Math.sin(s.a0) * r0, z0), P(cx + Math.cos(s.a1) * r0, cy + Math.sin(s.a1) * r0, z0), P(cx + Math.cos(s.a1) * r1, cy + Math.sin(s.a1) * r1, z1), P(cx + Math.cos(s.a0) * r1, cy + Math.sin(s.a0) * r1, z1)], o.side || colour, norm(Math.cos(s.am) / hl, Math.sin(s.am) / hl, slope / hl));
+    }
+    if (r1 > 0 && o.cap !== false) {
+      const ring = [];
+      for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2 + phase; ring.push(P(cx + Math.cos(a) * r1, cy + Math.sin(a) * r1, z1)); }
+      this.face(ring, o.capColour || colour, UP);
+    }
+    return this;
+  }
+
+  // A small tree: a trunk and a faceted canopy cone.
+  tree(x, y, size, colour) {
+    this.box(x - 0.022 * size, y - 0.022 * size, x + 0.022 * size, y + 0.022 * size, 0, 0.14 * size, C.trunk);
+    return this.cyl(x, y, 0.19 * size, 0.1 * size, 0.02 * size, 0.5 * size, 6, colour, { cap: false, phase: 0.3 });
+  }
+}
+
+// ------------------------------------------------------------- compiled draw
+
+// Compile a kit mesh into local screen polygons (relative to the mesh
+// origin) with their final colours, in paint order.
+export function compile(mesh) {
+  const faces = [];
+  for (const f of mesh.faces) {
+    const n = f.points.length, xs = new Float64Array(n), ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) { const p = project(f.points[i], 0, 0); xs[i] = p.x; ys[i] = p.y; }
+    faces.push({ xs, ys, colour: f.flat ? f.colour : faceColour(f.colour, f.normal || faceNormal(f.points)) });
+  }
+  return faces;
+}
+
+function subPath(ctx, f, sx, sy) {
+  const { xs, ys } = f;
+  ctx.moveTo(sx + xs[0], sy + ys[0]);
+  for (let i = 1; i < xs.length; i++) ctx.lineTo(sx + xs[i], sy + ys[i]);
+  ctx.closePath();
+}
+
+// Paint compiled faces at (sx, sy). Consecutive faces of one colour share a
+// path, so a facade of sixty windows is one fill call. `colours`, when
+// given, replaces the compiled colours (unpowered and abandoned buildings).
+export function paint(ctx, faces, sx, sy, colours) {
+  for (let i = 0; i < faces.length; i++) {
+    const colour = colours ? colours[i] : faces[i].colour;
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    let j = i;
+    for (; j < faces.length; j++) {
+      if ((colours ? colours[j] : faces[j].colour) !== colour) break;
+      subPath(ctx, faces[j], sx, sy);
+    }
+    ctx.fill();
+    i = j - 1;
+  }
+}
+
+// ------------------------------------------------------------------- styles
+
+// Storey height in tile units (1 tile unit = 32 world px).
+const FLOOR = 0.2;
+// Margin between the footprint edge and the walls.
+const INSET = 0.07;
+
+// Wall colours by era and variant (index = variant).
+const WALLS = [
+  [C.brick, C.wallCream, C.brickDark, C.wallWhite, C.brick, C.wallCreamMid],
+  [C.wallCream, C.wallCreamMid, C.wallWhite, C.brick, C.sand, C.wallCream],
+  [C.wallWhite, C.wallWhiteMid, C.wallCream, C.wallWhite, C.wallCreamMid, C.wallWhite],
+  [C.wallCreamMid, C.pavement, C.brickDark, C.wallCreamShade, C.steelDark, C.pavementDark],
+  [C.glass, C.glassDim, C.steel, C.glass, C.wallWhite, C.glassDim],
+  [C.glass, C.wallWhite, C.glassDim, C.glass, C.wallWhiteMid, C.glass],
+];
+// Roof colours by era and variant.
+const ROOFS = [
+  [C.roofRed, C.roofRedDark, C.roofBlue, C.roofRed],
+  [C.roofRed, C.roofRedDark, C.copper, C.roofRed],
+  [C.roofBlueDark, C.steelDark, C.pavementDark, C.roofBlueDark],
+  [C.steelDark, C.pavementDark, C.roofBlueDark, C.steelDark],
+  [C.steel, C.wallWhite, C.steelDark, C.wallWhiteMid],
+  [C.wallWhite, C.steel, C.wallWhiteMid, C.wallWhite],
 ];
 
-// Floor height in tile units (z): 0.22.
-const FLOOR = 0.22;
+// Window layout of a storey per era: punched windows (1890, 1922), ribbons
+// (1940, 1980) or a curtain wall (2000, 2026). Sizes in tile units.
+const FACADE = [
+  { colour: C.windowDark, w: 0.07, h: 0.1, perTile: 3.2, spandrel: 0.075, base: 0.045 },
+  { colour: C.windowDark, w: 0.072, h: 0.095, perTile: 3.2, pair: true, spandrel: 0.08, base: 0.045 },
+  { colour: C.glassDark, ribbon: true, h: 0.075, spandrel: 0.09, base: 0.045, margin: 0.08 },
+  { colour: C.glassDark, ribbon: true, h: 0.1, spandrel: 0.07, base: 0.04, margin: 0.05 },
+  { curtain: true, wall: C.glassDim, band: C.glassDark },
+  { curtain: true, wall: C.glass, band: C.wallWhiteMid, slab: C.wallWhite },
+];
 
-// Deterministic per-building variation.
-function variantOf(b) {
-  return hash01(Math.imul((b.x || 0) + 11, 73856093) ^ Math.imul((b.y || 0) + 7, 19349663) ^ (b.era || 0) * 97);
+// Floors by building type and era.
+const FLOORS = {
+  house: [2, 1, 2, 2, 3, 4],
+  apartment: [3, 4, 5, 7, 10, 13],
+  tower: [4, 6, 8, 12, 16, 20],
+  shop: [2, 2, 2, 2, 3, 4],
+  office: [4, 6, 8, 11, 15, 19],
+  mall: [3, 4, 5, 5, 7, 9],
+  warehouse: [2, 2, 1, 1, 1, 2],
+  factory: [2, 2, 2, 2, 3, 3],
+  refinery: [1, 1, 1, 1, 1, 2],
+};
+
+// ------------------------------------------------------------ detail pieces
+
+// A horizontal ledge that overhangs the walls by `o` (cornice, floor slab,
+// balcony): its top and the two visible sides.
+function ledge(v, x0, y0, x1, y1, z, t, colour, o = 0.025) {
+  v.box(x0 - o, y0 - o, x1 + o, y1 + o, z, z + t, colour);
 }
 
-// Add a window grid to a mesh on the two facades the camera sees: y = y1
-// (lower left, lit) and x = x1 (lower right, shaded). Windows are flat
-// quads pushed slightly out of their wall so they paint over it.
-function addWindows(m, x0, y0, x1, y1, z0, z1, st, lit, seed) {
-  const rows = Math.max(1, Math.floor((z1 - z0) / FLOOR));
-  const colsX = Math.max(1, Math.floor((x1 - x0) / (st.ww * 2.6)));
-  const colsY = Math.max(1, Math.floor((y1 - y0) / (st.ww * 2.6)));
-  const e = 0.004; // push the window slightly out of the wall
-  for (let r = 0; r < rows; r++) {
-    const z = z0 + r * FLOOR + FLOOR * 0.28;
-    for (let c = 0; c < colsX; c++) {
-      const x = x0 + (c + 0.5) * (x1 - x0) / colsX - st.ww / 2;
-      if (lit && hash01(seed + r * 31 + c * 7) < 0.55) continue; // unlit window
-      m.poly([{ x, y: y1 + e, z }, { x: x + st.ww, y: y1 + e, z }, { x: x + st.ww, y: y1 + e, z: z + st.wh }, { x, y: y1 + e, z: z + st.wh }], st.win, { flat: true });
-    }
-    for (let c = 0; c < colsY; c++) {
-      const y = y0 + (c + 0.5) * (y1 - y0) / colsY - st.ww / 2;
-      if (lit && hash01(seed + r * 17 + c * 11 + 3) < 0.55) continue;
-      m.poly([{ x: x1 + e, y, z }, { x: x1 + e, y: y + st.ww, z }, { x: x1 + e, y: y + st.ww, z: z + st.wh }, { x: x1 + e, y, z: z + st.wh }], st.win, { flat: true });
+// Flat roof: the deck, then a low rim along the two near edges.
+function flatRoof(v, x0, y0, x1, y1, z, deck, rim, rimH = 0.05) {
+  v.top(x0, y0, x1, y1, z, deck);
+  if (rim) {
+    v.box(x0 - 0.02, y1 - 0.05, x1 + 0.03, y1 + 0.03, z, z + rimH, rim);
+    v.box(x1 - 0.05, y0 - 0.02, x1 + 0.03, y1 + 0.03, z, z + rimH, rim);
+  }
+}
+
+// Chimney standing on a ridge: it starts just below the ridge line, so the
+// roof slopes never have to cover it.
+function chimney(v, x, y, z, height, colour) {
+  if (!v.detail) return;
+  v.box(x - 0.035, y - 0.035, x + 0.035, y + 0.035, z, z + height, colour);
+  v.box(x - 0.045, y - 0.045, x + 0.045, y + 0.045, z + height, z + height + 0.025, C.pavementDark);
+}
+
+// Rooftop plant: a steel box with a lighter cap.
+function plant(v, x0, y0, x1, y1, z, height = 0.1) {
+  v.box(x0, y0, x1, y1, z, z + height, C.steelDark);
+  v.top(x0 - 0.01, y0 - 0.01, x1 + 0.01, y1 + 0.01, z + height, C.steel);
+}
+
+// Antenna mast with a short cross bar.
+function mast(v, x, y, z, height) {
+  v.box(x - 0.012, y - 0.012, x + 0.012, y + 0.012, z, z + height, C.steel);
+  if (v.detail) v.box(x - 0.05, y - 0.01, x + 0.05, y + 0.01, z + height * 0.72, z + height * 0.72 + 0.02, C.steel);
+}
+
+// Windows of `floors` storeys above z0 along a wall. side 'S': the wall is
+// the plane y = at and the windows run from a0 to a1 along x; side 'E': the
+// plane x = at, from a0 to a1 along y.
+function facade(v, side, at, a0, a1, z0, floors, spec) {
+  if (floors < 1 || a1 - a0 < 0.08) return;
+  const span = a1 - a0;
+  const perTile = (spec.perTile || 3) * (v.detail ? 1 : 0.55);
+  const cols = Math.max(1, Math.round(span * perTile));
+  const pitch = span / cols;
+  const w = Math.min(spec.w || 0.1, pitch * 0.6), h = spec.h || 0.1;
+  const sp = spec.spandrel === undefined ? 0.07 : spec.spandrel, base = spec.base || 0;
+  for (let r = 0; r < floors; r++) {
+    const zt = z0 + r * FLOOR + base + FLOOR - sp, zb = zt - h;
+    for (let c = 0; c < cols; c++) {
+      const mid = a0 + (c + 0.5) * pitch;
+      let p0 = mid - w / 2, p1 = mid + w / 2;
+      if (spec.ribbon) {
+        p0 = a0 + (c === 0 ? spec.margin || 0.06 : 0);
+        p1 = a1 - (c === cols - 1 ? spec.margin || 0.06 : 0);
+      } else if (spec.pair && v.detail) {
+        if (c % 2 === 0) p1 = mid + pitch / 2 - 0.012; else p0 = mid - pitch / 2 + 0.012;
+      }
+      if (side === 'S') v.winS(p0, p1, at, zb, zt, spec.colour);
+      else v.winE(p0, p1, at, zb, zt, spec.colour);
     }
   }
 }
 
-// Build the mesh of a zoned building (house, shop, warehouse ...) from its
-// era and density. Returns { mesh, top } where top is the roof height.
-function zoneMesh(b, st, seed, glow) {
-  const w = b.w || 1, h = b.h || 1;
-  const d = Math.max(1, Math.min(3, b.density || 1)) - 1;
-  const floors = st.floors[d] + (seed > 0.7 ? 1 : 0);
-  const m = new Mesh();
-  const inset = 0.08;
-  const x0 = -w / 2 + inset, x1 = w / 2 - inset, y0 = -h / 2 + inset, y1 = h / 2 - inset;
-  const floorsZ = floors * FLOOR;
-  const win = glow ? C.windowLit : st.win;
-  const wall = glow ? st.wall : st.wall;
+// Curtain wall: a dark spandrel band on every floor line and glass panels
+// between; some panels are a shade darker by day and lit at night.
+function curtain(v, side, at, a0, a1, z0, floors, spec) {
+  if (floors < 1 || a1 - a0 < 0.08) return;
+  const span = a1 - a0;
+  const cols = Math.max(2, Math.round(span * (v.detail ? 5 : 3)));
+  const pitch = span / cols;
+  const band = spec.band, gap = v.detail ? 0.008 : 0.004;
+  for (let r = 0; r < floors; r++) {
+    const zb = z0 + r * FLOOR, zt = zb + FLOOR;
+    if (side === 'S') v.quadS(a0, a1, at, zb, zb + 0.04, band);
+    else v.quadE(a0, a1, at, zb, zb + 0.04, band);
+    for (let c = 0; c < cols; c++) {
+      const p0 = a0 + c * pitch + gap, p1 = a0 + (c + 1) * pitch - gap;
+      if (side === 'S') v.winS(p0, p1, at, zb + 0.045, zt - 0.006, ((r * 7 + c * 3) % 5) === 0 ? C.glassDark : C.glass);
+      else v.winE(p0, p1, at, zb + 0.045, zt - 0.006, ((r * 5 + c * 7) % 5) === 0 ? C.glassDark : C.glass);
+    }
+  }
+}
 
-  if (st.pitched && w === 1 && h === 1) {
-    // A house: one storey box with a gable roof, ridge along x.
-    const z1 = Math.min(floorsZ, FLOOR * 2);
-    if (!glow) {
-      m.box(x0, y0, x1, y1, 0, z1, wall);
-      addWindows(m, x0, y0, x1, y1, 0, z1, st, false, seed);
-      m.gable(x0 - 0.04, y0 - 0.04, x1 + 0.04, y1 + 0.04, z1, 0.3, st.roof, shade(st.wall, 0.9));
+// Windows on both visible walls of a box from z0 up.
+function facades(v, x0, y0, x1, y1, z0, floors, spec, skipGroundS = 0) {
+  if (spec.curtain) {
+    curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, z0, floors, spec);
+    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, z0, floors, spec);
+    return;
+  }
+  facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z0 + skipGroundS * FLOOR, floors - skipGroundS, spec);
+  facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, z0, floors, spec);
+}
+
+// Shop front on the south wall: a wide window, a door and a sign band.
+function shopfront(v, x0, x1, y, z, sign = C.gold, canopy = null) {
+  const w = x1 - x0;
+  const doorW = Math.min(0.11, w * 0.22);
+  v.quadS(x0 + w * 0.08, x1 - doorW - w * 0.1, y, z + 0.03, z + 0.15, C.glassDark);
+  v.quadS(x1 - doorW - w * 0.06, x1 - w * 0.06, y, z, z + 0.15, C.windowDark);
+  v.quadS(x0 + w * 0.04, x1 - w * 0.04, y, z + 0.165, z + 0.2, sign);
+  if (canopy) {
+    // sloped awning over the window
+    v.face([P(x0 + 0.02, y, z + 0.21), P(x1 - 0.02, y, z + 0.21), P(x1 - 0.02, y + 0.09, z + 0.15), P(x0 + 0.02, y + 0.09, z + 0.15)], canopy, norm(0, 0.06, 0.09));
+  }
+}
+
+// ---------------------------------------------------------------- residential
+
+// A bay window on the south wall: a box that sticks out, glazed on its two
+// visible sides.
+function bay(v, xa, xb, y, z0, z1, wall, spec, floors) {
+  v.box(xa, y - 0.02, xb, y + 0.07, z0, z1, wall);
+  facade(v, 'S', y + 0.07, xa + 0.02, xb - 0.02, z0, floors, spec);
+  facade(v, 'E', xb, y + 0.01, y + 0.05, z0, floors, { ...spec, perTile: 1.4 });
+}
+
+// Balcony slab with a thin rail along the south wall.
+function balcony(v, xa, xb, y, z, colour) {
+  v.box(xa, y - 0.01, xb, y + 0.08, z, z + 0.022, colour);
+  if (v.detail) v.box(xa, y + 0.068, xb, y + 0.08, z + 0.022, z + 0.07, C.steelDark);
+}
+
+// Door with a lintel on the south wall.
+function door(v, xa, xb, y, z, height = 0.13, colour = C.windowDark) {
+  v.quadS(xa, xb, y, z, z + height, colour);
+  v.quadS(xa - 0.012, xb + 0.012, y, z + height, z + height + 0.02, C.wallWhite);
+}
+
+// The two visible walls of a box whose south-east corner is cut at 45
+// degrees (`c` = the cut), from z0 to z1; the top is added separately.
+function chamferWalls(v, x0, y0, x1, y1, z0, z1, c, colour) {
+  v.wallS(x0, x1 - c, y1, z0, z1, colour);
+  v.wallE(y0, y1 - c, x1, z0, z1, colour);
+  v.face([P(x1 - c, y1, z0), P(x1, y1 - c, z0), P(x1, y1 - c, z1), P(x1 - c, y1, z1)], colour, norm(1, 1, 0));
+}
+// Top face of a footprint with a chamfered south-east corner.
+function chamferTop(v, x0, y0, x1, y1, z, c, colour) {
+  v.face([P(x0, y0, z), P(x1, y0, z), P(x1, y1 - c, z), P(x1 - c, y1, z), P(x0, y1, z)], colour, UP);
+}
+
+function residential(v, era, d, w, h, wall, roof, vr) {
+  const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
+  const type = d === 1 ? 'house' : d === 2 ? 'apartment' : 'tower';
+  const spec = FACADE[era];
+  let floors = FLOORS[type][era];
+  if (d === 1 && vr % 4 === 1) floors += era === 1 ? 1 : 0;
+  let z = floors * FLOOR;
+  let top = z;
+
+  if (d === 1) {
+    // ------------------------------------------------------------- houses
+    if (era <= 1) {
+      // 1890 Victorian / Italianate, 1922 Spanish bungalow.
+      const old = era === 0;
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec);
+      const dx = old ? x0 + 0.08 : x0 + 0.12;
+      door(v, dx, dx + 0.1, y1, 0, 0.13);
+      v.box(dx - 0.02, y1, dx + 0.12, y1 + 0.07, 0, 0.018, C.pavement);
+      ledge(v, x0, y0, x1, y1, z, 0.03, C.wallCream, 0.03);
+      const rx0 = x0 - 0.04, rx1 = x1 + 0.04, ry0 = y0 - 0.04, ry1 = y1 + 0.05;
+      if (old) {
+        if (vr % 2) v.gableY(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, wall);
+        else v.gableX(rx0, ry0, rx1, ry1, z + 0.03, 0.19, roof, wall);
+        top = z + 0.23;
+        if (vr % 3) chimney(v, (vr % 2 ? x0 + 0.14 : x1 - 0.16), (vr % 2 ? y0 + 0.14 : (y0 + y1) / 2), top - 0.05, 0.1, C.brickDark);
+        if (vr >= 3 && w >= 1) bay(v, x1 - 0.42, x1 - 0.1, y1, 0.2, z, wall, spec, floors - 1);
+      } else {
+        v.hip(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, 0.2);
+        top = z + 0.24;
+        chimney(v, x0 + 0.16, (y0 + y1) / 2, top - 0.05, 0.09, C.brickDark);
+        // garden wall along the street
+        v.box(x0 - 0.04, y1 + 0.11, x1 + 0.04, y1 + 0.14, 0, 0.045, C.pavement);
+        v.box(dx - 0.03, y1 + 0.1, dx + 0.13, y1 + 0.15, 0, 0.03, C.pavement);
+      }
+    } else if (era === 2) {
+      // 1940 streamline: white, flat roof, a corner window.
+      const c = 0.12;
+      chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
+      chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.035);
+      facade(v, 'S', y1, x0 + 0.03, x1 - c - 0.02, 0, floors, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - c - 0.02, 0, floors, spec);
+      v.face([P(x1 - c, y1, 0.2), P(x1, y1 - c, 0.2), P(x1, y1 - c, 0.3), P(x1 - c, y1, 0.3)], C.glassDark, norm(1, 1, 0));
+      door(v, x0 + 0.1, x0 + 0.2, y1, 0, 0.13, C.glassDark);
+      v.box(x0 + 0.08, y1, x0 + 0.22, y1 + 0.1, 0.13, 0.145, C.wallWhiteMid);
+      top = z + 0.07;
+    } else if (era === 3) {
+      // 1980: stucco box, fascia band, garage on the east side.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec);
+      v.quadE(y0 + 0.12, y1 - 0.1, x1, 0, 0.14, C.wallWhiteMid);
+      for (let i = 1; i < 3; i++) v.quadE(y0 + 0.12, y1 - 0.1, x1, 0.14 * i / 3, 0.14 * i / 3 + 0.008, C.pavementDark);
+      door(v, x1 - 0.3, x1 - 0.2, y1, 0, 0.13);
+      ledge(v, x0, y0, x1, y1, z, 0.045, C.roofBlueDark, 0.035);
+      flatRoof(v, x0, y0, x1, y1, z + 0.045, C.pavementDark, null);
+      top = z + 0.05;
+    } else if (era === 4) {
+      // 2000 infill: glass upper storey set back over a solid base.
+      const zb = 2 * FLOOR;
+      v.box(x0, y0, x1, y1, 0, zb, C.wallCreamMid);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, 2, FACADE[2]);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, 2, FACADE[2]);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.steelDark, null);
+      ledge(v, x0, y0, x1, y1, zb, 0.03, C.wallWhite, 0.02);
+      const ux0 = x0 + 0.18, uy0 = y0 + 0.1, ux1 = x1 - 0.04, uy1 = y1 - 0.2;
+      v.box(ux0, uy0, ux1, uy1, zb + 0.03, z, spec.wall || C.glassDim);
+      curtain(v, 'S', uy1, ux0 + 0.03, ux1 - 0.03, zb + 0.03, floors - 2, FACADE[4]);
+      curtain(v, 'E', ux1, uy0 + 0.03, uy1 - 0.03, zb + 0.03, floors - 2, FACADE[4]);
+      flatRoof(v, ux0, uy0, ux1, uy1, z, C.pavementDark, C.steel, 0.04);
+      top = z + 0.04;
     } else {
-      // Glow pass: windows only.
-      addWindows(m, x0, y0, x1, y1, 0, z1, { ...st, win }, true, seed);
+      // 2026: slender glass box with white slab balconies and a penthouse.
+      v.box(x0 + 0.04, y0, x1 - 0.04, y1 - 0.06, 0, z, FACADE[5].wall);
+      curtain(v, 'S', y1 - 0.06, x0 + 0.07, x1 - 0.07, 0, floors, FACADE[5]);
+      curtain(v, 'E', x1 - 0.04, y0 + 0.03, y1 - 0.09, 0, floors, FACADE[5]);
+      for (let r = 1; r < floors; r++) ledge(v, x0 + 0.04, y0, x1 - 0.04, y1 - 0.06, r * FLOOR, 0.018, C.wallWhite, 0.04);
+      const px0 = x0 + 0.22, py0 = y0 + 0.14, px1 = x1 - 0.22, py1 = y1 - 0.3;
+      v.box(px0, py0, px1, py1, z, z + 0.18, C.wallWhite);
+      facade(v, 'S', py1, px0 + 0.03, px1 - 0.03, z, 1, FACADE[2]);
+      flatRoof(v, px0, py0, px1, py1, z + 0.18, C.pavementDark, null);
+      top = z + 0.2;
     }
-    return { mesh: m, top: z1 + 0.3 };
+    return top;
   }
 
-  // Slab: a box with the facade's window grid, optional setbacks for the
-  // glass eras (a smaller box on top). The glow pass draws windows only.
-  if (!glow) m.box(x0, y0, x1, y1, 0, floorsZ, wall);
-  if (!glow) {
-    addWindows(m, x0, y0, x1, y1, 0, floorsZ, st, false, seed);
-    if (st.glass && d >= 1) {
-      const sx0 = x0 + 0.15, sx1 = x1 - 0.15, sy0 = y0 + 0.15, sy1 = y1 - 0.15;
-      m.box(sx0, sy0, sx1, sy1, floorsZ, floorsZ + FLOOR * 2, wall);
-      addWindows(m, sx0, sy0, sx1, sy1, floorsZ, floorsZ + FLOOR * 2, st, false, seed + 5);
-      m.box(sx0 + 0.1, sy0 + 0.1, sx1 - 0.1, sy1 - 0.1, floorsZ + FLOOR * 2, floorsZ + FLOOR * 2 + 0.08, C.steel);
-      return { mesh: m, top: floorsZ + FLOOR * 2 + 0.08 };
+  if (d === 2) {
+    // -------------------------------------------------------- apartments
+    if (era === 0) {
+      // 1890 brick block: bay windows, a heavy cornice, a parapet.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, 1, spec);
+      const bw = 0.36;
+      bay(v, x0 + 0.12, x0 + 0.12 + bw, y1, 0.2, z, wall, spec, floors - 1);
+      bay(v, x1 - 0.12 - bw, x1 - 0.12, y1, 0.2, z, wall, spec, floors - 1);
+      door(v, -0.07, 0.07, y1, 0, 0.14);
+      ledge(v, x0, y0, x1, y1, z, 0.04, C.wallCream, 0.04);
+      flatRoof(v, x0, y0, x1, y1, z + 0.04, C.pavementDark, C.wallCream, 0.07);
+      if (v.detail) chimney(v, x0 + 0.3, y0 + 0.3, z + 0.11, 0.12, C.brickDark);
+      top = z + 0.23;
+    } else if (era === 1) {
+      // 1922 stucco block: paired windows, balconies, a hip tile roof.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+      facade(v, 'S', y1, x0 + 0.24, x1 - 0.24, 0, 1, spec);
+      door(v, -0.08, 0.08, y1, 0, 0.15);
+      // arched entry: a lighter surround with a dark arch top
+      v.face([P(-0.11, y1, 0.15), P(0.11, y1, 0.15), P(0.08, y1, 0.2), P(-0.08, y1, 0.2)], C.wallWhite, SOUTH);
+      balcony(v, x0 + 0.12, x0 + 0.62, y1, 1 * FLOOR + 0.03, C.wallWhite);
+      balcony(v, x1 - 0.62, x1 - 0.12, y1, 1 * FLOOR + 0.03, C.wallWhite);
+      balcony(v, x0 + 0.12, x0 + 0.62, y1, 2 * FLOOR + 0.03, C.wallWhite);
+      balcony(v, x1 - 0.62, x1 - 0.12, y1, 2 * FLOOR + 0.03, C.wallWhite);
+      ledge(v, x0, y0, x1, y1, z, 0.035, C.wallWhite, 0.035);
+      v.hip(x0 - 0.07, y0 - 0.07, x1 + 0.07, y1 + 0.07, z + 0.035, 0.17, roof, 0.5);
+      top = z + 0.22;
+      chimney(v, x0 + 0.25, y0 + 0.22, top - 0.03, 0.1, C.brickDark);
+    } else if (era === 2) {
+      // 1940 white streamline block with a rounded corner.
+      const c = 0.2;
+      chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
+      chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.04);
+      facade(v, 'S', y1, x0 + 0.04, x1 - c - 0.03, 0, floors, spec);
+      facade(v, 'E', x1, y0 + 0.04, y1 - c - 0.03, 0, floors, spec);
+      // corner windows stack
+      for (let r = 1; r < floors; r++) v.face([P(x1 - c, y1, r * FLOOR + 0.05), P(x1, y1 - c, r * FLOOR + 0.05), P(x1, y1 - c, r * FLOOR + 0.13), P(x1 - c, y1, r * FLOOR + 0.13)], C.glassDark, norm(1, 1, 0));
+      door(v, -0.08, 0.08, y1, 0, 0.14, C.glassDark);
+      v.box(-0.12, y1, 0.12, y1 + 0.12, 0.14, 0.155, C.wallWhiteMid);
+      plant(v, x0 + 0.2, y0 + 0.2, x0 + 0.46, y0 + 0.44, z, 0.12);
+      top = z + 0.12;
+    } else if (era === 3) {
+      // 1980 concrete condos: dark glass bands and balcony slabs.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec);
+      for (let r = 1; r < floors; r += 2) {
+        balcony(v, x0 + 0.1, x0 + 0.8, y1, r * FLOOR + 0.005, C.wallCreamShade);
+        balcony(v, x1 - 0.8, x1 - 0.1, y1, r * FLOOR + 0.005, C.wallCreamShade);
+      }
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallCreamShade, 0.05);
+      plant(v, x0 + 0.3, y0 + 0.25, x0 + 0.62, y0 + 0.55, z + 0.05, 0.14);
+      top = z + 0.2;
+    } else if (era === 4) {
+      // 2000 glass block with a setback top.
+      const split = Math.max(2, floors - 3), zs = split * FLOOR;
+      v.box(x0, y0, x1, y1, 0, zs, FACADE[4].wall);
+      curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, split, FACADE[4]);
+      curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, split, FACADE[4]);
+      ledge(v, x0, y0, x1, y1, zs, 0.03, C.steel, 0.03);
+      const ux0 = x0 + 0.3, uy0 = y0 + 0.12, ux1 = x1 - 0.3, uy1 = y1 - 0.3;
+      v.box(ux0, uy0, ux1, uy1, zs + 0.03, z, FACADE[4].wall);
+      curtain(v, 'S', uy1, ux0 + 0.03, ux1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+      curtain(v, 'E', ux1, uy0 + 0.03, uy1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+      flatRoof(v, ux0, uy0, ux1, uy1, z, C.pavementDark, C.steel, 0.04);
+      mast(v, (ux0 + ux1) / 2, (uy0 + uy1) / 2, z + 0.04, 0.35);
+      top = z + 0.4;
+    } else {
+      // 2026 glass tower over a podium: white slabs, a roof garden.
+      const podium = 2 * FLOOR;
+      v.box(x0 - 0.04, y0, x1, y1 + 0.04, 0, podium, C.wallWhiteMid);
+      shopfront(v, x0, x1 - 0.06, y1 + 0.04, 0, C.gold);
+      v.box(x0 + 0.1, y0 + 0.06, x1 - 0.1, y1 - 0.1, podium, z, FACADE[5].wall);
+      curtain(v, 'S', y1 - 0.1, x0 + 0.13, x1 - 0.13, podium, floors - 2, FACADE[5]);
+      curtain(v, 'E', x1 - 0.1, y0 + 0.09, y1 - 0.13, podium, floors - 2, FACADE[5]);
+      for (let r = 2; r < floors; r += 2) ledge(v, x0 + 0.1, y0 + 0.06, x1 - 0.1, y1 - 0.1, podium + (r - 2) * FLOOR, 0.02, C.wallWhite, 0.05);
+      flatRoof(v, x0 + 0.1, y0 + 0.06, x1 - 0.1, y1 - 0.1, z, C.foliageDark, C.wallWhite, 0.05);
+      v.tree(x0 + 0.32, y0 + 0.3, 0.5, C.foliage);
+      v.tree(x1 - 0.35, y1 - 0.35, 0.42, C.foliageLight);
+      top = z + 0.3;
     }
-    // Flat roof: a rim and a rooftop unit.
-    m.box(x0, y0, x1, y1, floorsZ, floorsZ + 0.05, st.roof);
-    if ((w >= 2 || h >= 2) && seed > 0.3) m.box(-0.12 + seed * 0.2, -0.12, 0.12 + seed * 0.2, 0.12, floorsZ + 0.05, floorsZ + 0.2, C.steel);
+    return top;
+  }
+
+  // -------------------------------------------------------------- towers
+  if (era === 0) {
+    // 1890 hotel: brick block, corner turret, heavy cornice.
+    v.box(x0, y0, x1, y1, 0, z, wall);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec);
+    door(v, -0.08, 0.08, y1, 0, 0.15);
+    v.box(-0.12, y1, 0.12, y1 + 0.1, 0.15, 0.17, C.wallCream);
+    ledge(v, x0, y0, x1, y1, z, 0.05, C.wallCream, 0.045);
+    flatRoof(v, x0, y0, x1, y1, z + 0.05, C.pavementDark, C.wallCream, 0.06);
+    // corner turret at the near corner
+    const r = 0.17, cx = x1 - 0.04, cy = y1 - 0.04;
+    v.cyl(cx, cy, r, 0, r, z + 0.34, 8, wall);
+    for (let f = 1; f < floors + 1; f++) v.quadS(cx - 0.025, cx + 0.025, cy + r - 0.005, f * FLOOR + 0.03, f * FLOOR + 0.11, C.windowDark);
+    v.cyl(cx, cy, r + 0.03, z + 0.34, 0, z + 0.52, 8, roof);
+    top = z + 0.52;
+  } else if (era === 1) {
+    // 1922 hotel: plaster, paired windows, a copper hip roof.
+    v.box(x0, y0, x1, y1, 0, z, wall);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+    facade(v, 'S', y1, x0 + 0.26, x1 - 0.26, 0, 1, spec);
+    door(v, -0.09, 0.09, y1, 0, 0.16);
+    v.face([P(-0.13, y1, 0.16), P(0.13, y1, 0.16), P(0.09, y1, 0.22), P(-0.09, y1, 0.22)], C.wallWhite, SOUTH);
+    ledge(v, x0, y0, x1, y1, z, 0.045, C.wallWhite, 0.04);
+    v.hip(x0 - 0.08, y0 - 0.08, x1 + 0.08, y1 + 0.08, z + 0.045, 0.2, roof, 0.6);
+    top = z + 0.26;
+    chimney(v, x0 + 0.3, y0 + 0.25, top - 0.04, 0.12, C.brickDark);
+  } else if (era === 2) {
+    // 1940 Art Deco wedding cake: three setback tiers.
+    const t1 = Math.ceil(floors * 0.5), t2 = Math.ceil(floors * 0.3), t3 = floors - t1 - t2;
+    const i1 = 0.14, i2 = 0.3;
+    const tiers = [[0, t1, x0, y0, x1, y1], [t1, t2, x0 + i1, y0 + i1, x1 - i1, y1 - i1], [t1 + t2, t3, x0 + i2, y0 + i2, x1 - i2, y1 - i2]];
+    for (const [f0, n, ax0, ay0, ax1, ay1] of tiers) {
+      const zb = f0 * FLOOR;
+      v.box(ax0, ay0, ax1, ay1, zb, zb + n * FLOOR, wall);
+      facades(v, ax0, ay0, ax1, ay1, zb, n, spec);
+      ledge(v, ax0, ay0, ax1, ay1, zb + n * FLOOR, 0.025, C.wallWhite, 0.03);
+    }
+    door(v, -0.09, 0.09, y1, 0, 0.15, C.glassDark);
+    const tz = floors * FLOOR + 0.025;
+    v.box(-0.05, -0.05, 0.05, 0.05, tz, tz + 0.2, C.steel);
+    top = tz + 0.2;
+  } else if (era === 3) {
+    // 1980 office tower: concrete frame, dark glass, rooftop plant.
+    v.box(x0, y0, x1, y1, 0, z, wall);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec);
+    ledge(v, x0, y0, x1, y1, z, 0.04, C.steelDark, 0.03);
+    flatRoof(v, x0, y0, x1, y1, z + 0.04, C.pavementDark, null);
+    plant(v, x0 + 0.2, y0 + 0.2, x1 - 0.4, y1 - 0.6, z + 0.04, 0.16);
+    top = z + 0.2;
+  } else if (era === 4) {
+    // 2000 glass tower with a setback and a mast.
+    const split = Math.max(3, floors - 4), zs = split * FLOOR;
+    v.box(x0, y0, x1, y1, 0, zs, FACADE[4].wall);
+    curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, split, FACADE[4]);
+    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, split, FACADE[4]);
+    ledge(v, x0, y0, x1, y1, zs, 0.03, C.steel, 0.03);
+    const ux0 = x0 + 0.26, uy0 = y0 + 0.14, ux1 = x1 - 0.26, uy1 = y1 - 0.26;
+    v.box(ux0, uy0, ux1, uy1, zs + 0.03, z, FACADE[4].wall);
+    curtain(v, 'S', uy1, ux0 + 0.03, ux1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+    curtain(v, 'E', ux1, uy0 + 0.03, uy1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+    flatRoof(v, ux0, uy0, ux1, uy1, z, C.pavementDark, C.steel, 0.04);
+    mast(v, (ux0 + ux1) / 2, (uy0 + uy1) / 2, z + 0.04, 0.45);
+    top = z + 0.5;
   } else {
-    addWindows(m, x0, y0, x1, y1, 0, floorsZ, { ...st, win }, true, seed);
+    // 2026: slender glass tower on a podium, white slabs, a lit crown.
+    const podium = 2 * FLOOR;
+    v.box(x0 - 0.05, y0, x1, y1 + 0.05, 0, podium, C.wallWhiteMid);
+    shopfront(v, x0, x1 - 0.08, y1 + 0.05, 0, C.gold);
+    const tx0 = x0 + 0.12, ty0 = y0 + 0.08, tx1 = x1 - 0.12, ty1 = y1 - 0.14;
+    const split = floors - 5, zs = podium + split * FLOOR;
+    v.box(tx0, ty0, tx1, ty1, podium, zs, FACADE[5].wall);
+    curtain(v, 'S', ty1, tx0 + 0.03, tx1 - 0.03, podium, split, FACADE[5]);
+    curtain(v, 'E', tx1, ty0 + 0.03, ty1 - 0.03, podium, split, FACADE[5]);
+    for (let r = 2; r < split; r += 2) ledge(v, tx0, ty0, tx1, ty1, podium + r * FLOOR, 0.02, C.wallWhite, 0.045);
+    const ux0 = tx0 + 0.2, uy0 = ty0 + 0.1, ux1 = tx1 - 0.2, uy1 = ty1 - 0.2;
+    ledge(v, tx0, ty0, tx1, ty1, zs, 0.025, C.wallWhite, 0.04);
+    v.box(ux0, uy0, ux1, uy1, zs + 0.025, z, FACADE[5].wall);
+    curtain(v, 'S', uy1, ux0 + 0.03, ux1 - 0.03, zs + 0.025, 5, FACADE[5]);
+    curtain(v, 'E', ux1, uy0 + 0.03, uy1 - 0.03, zs + 0.025, 5, FACADE[5]);
+    // crown: a lit lantern band under a white cap
+    const zc = z + 0.01;
+    v.box(ux0 + 0.03, uy0 + 0.03, ux1 - 0.03, uy1 - 0.03, z, zc + 0.07, C.steelDark);
+    v.quadS(ux0 + 0.05, ux1 - 0.05, uy1 - 0.025, zc, zc + 0.055, C.windowDark);
+    v.quadE(uy0 + 0.05, uy1 - 0.035, ux1 - 0.025, zc, zc + 0.055, C.windowDark);
+    v.top(ux0 + 0.01, uy0 + 0.01, ux1 - 0.01, uy1 - 0.01, zc + 0.07, C.wallWhite);
+    mast(v, (ux0 + ux1) / 2, (uy0 + uy1) / 2, zc + 0.07, 0.3);
+    top = zc + 0.37;
   }
-  return { mesh: m, top: floorsZ + 0.25 };
+  return top;
 }
 
-// Service, power and park buildings by type.
-function civicMesh(b, seed, glow) {
-  const t = b.type;
-  const m = new Mesh();
-  const w = b.w || 1, h = b.h || 1;
-  const x0 = -w / 2 + 0.1, x1 = w / 2 - 0.1, y0 = -h / 2 + 0.1, y1 = h / 2 - 0.1;
-  switch (t) {
-    case 'park': case 'plaza': {
-      m.ground(-0.5, -0.5, 0.5, 0.5, 0.01, C.forestLight);
-      if (!glow) {
-        m.tree(-0.2, -0.15, 0.8, C.foliage);
-        m.tree(0.22, 0.2, 0.65, C.foliageLight);
-        if (t === 'park') m.tree(0.25, -0.25, 0.7, C.foliageDark);
-      }
-      return { mesh: m, top: 0.8 };
-    }
-    case 'tree': {
-      if (!glow) m.tree(0, 0, 1, C.foliage);
-      return { mesh: m, top: 1 };
-    }
-    case 'wind': {
-      if (glow) return { mesh: m, top: 0 };
-      m.cylinder(0, 0, 0.06, 0, 0.03, 1.1, 6, C.wallWhite);
-      // three blades
-      for (let i = 0; i < 3; i++) {
-        const a = (i / 3) * Math.PI * 2 + seed * 3;
-        const bx = Math.cos(a) * 0.42, by = Math.sin(a) * 0.42;
-        m.poly([{ x: 0, y: -0.02, z: 1.1 }, { x: bx, y: by - 0.02, z: 1.1 + 0.03 }, { x: bx, y: by + 0.02, z: 1.1 - 0.03 }, { x: 0, y: 0.02, z: 1.1 }], C.wallWhite, { flat: true });
-      }
-      return { mesh: m, top: 1.5 };
-    }
-    case 'solar': {
-      m.box(x0, y0, x1, y1, 0, 0.05, C.pavement);
-      if (!glow) for (let i = 0; i < 3; i++) m.box(x0 + 0.1 + i * 0.3, y0 + 0.1, x0 + 0.32 + i * 0.3, y1 - 0.1, 0.05, 0.22, C.glassDark);
-      return { mesh: m, top: 0.3 };
-    }
-    case 'watertower': {
-      if (glow) return { mesh: m, top: 0 };
-      for (const [dx, dy] of [[-0.15, -0.15], [0.15, -0.15], [0.15, 0.15], [-0.15, 0.15]]) m.box(dx - 0.03, dy - 0.03, dx + 0.03, dy + 0.03, 0, 0.6, C.steel);
-      m.cylinder(0, 0, 0.3, 0.6, 0.3, 1.05, 8, C.wallCream, C.wallCream);
-      m.cylinder(0, 0, 0.32, 1.05, 0.0, 1.3, 8, C.roofRed);
-      return { mesh: m, top: 1.3 };
-    }
-    case 'coal': {
-      m.box(x0, y0, x1, y1, 0, 0.5, C.wallCreamMid);
-      if (!glow) {
-        m.box(x0 + 0.1, y0 + 0.1, x0 + 0.45, y0 + 0.45, 0.5, 1.1, C.brickDark);
-        m.box(x1 - 0.4, y1 - 0.4, x1 - 0.1, y1 - 0.1, 0.5, 0.9, C.brickDark);
-      }
-      return { mesh: m, top: 1.1 };
-    }
-    case 'fire': case 'police': case 'school': case 'hospital': {
-      const wall = t === 'hospital' ? C.wallWhite : t === 'fire' ? C.brick : C.wallCream;
-      const floors = t === 'hospital' ? 4 : 2;
-      const z = floors * FLOOR;
-      m.box(x0, y0, x1, y1, 0, z, wall);
-      if (!glow) {
-        addWindows(m, x0, y0, x1, y1, 0, z, ERA[2], false, seed);
-        m.box(x0, y0, x1, y1, z, z + 0.05, t === 'fire' ? C.roofRed : C.roofBlueDark);
-        if (t === 'fire') m.box(x0 + 0.2, y0 + 0.2, x0 + 0.5, y0 + 0.5, z + 0.05, z + 0.5, C.brickDark); // hose tower
-        if (t === 'hospital') m.poly([{ x: -0.1, y: y0 - 0.01, z: z - 0.1 }, { x: 0.1, y: y0 - 0.01, z: z - 0.1 }, { x: 0.1, y: y0 - 0.01, z: z - 0.3 }, { x: -0.1, y: y0 - 0.01, z: z - 0.3 }], C.roofRed, { flat: true });
-      } else addWindows(m, x0, y0, x1, y1, 0, z, { ...ERA[2], win: C.windowLit }, true, seed);
-      return { mesh: m, top: z + 0.5 };
-    }
-    default: {
-      // Generic fallback: a plaster box.
-      m.box(x0, y0, x1, y1, 0, 0.5, C.wallCream);
-      return { mesh: m, top: 0.5 };
-    }
-  }
-}
 
-// Landmarks: recognisable low poly silhouettes.
-function landmarkMesh(b, seed, glow) {
-  const t = b.type;
-  const m = new Mesh();
-  const w = b.w || 1, h = b.h || 1;
-  const x0 = -w / 2 + 0.08, x1 = w / 2 - 0.08, y0 = -h / 2 + 0.08, y1 = h / 2 - 0.08;
-  switch (t) {
-    case 'coit': {
-      if (glow) return { mesh: m, top: 0 };
-      m.cylinder(0, 0, 0.34, 0, 0.3, 0.18, 8, C.rockLight); // hill plinth
-      m.cylinder(0, 0, 0.2, 0.18, 0.16, 1.5, 10, C.wallCream);
-      m.cylinder(0, 0, 0.22, 1.5, 0.22, 1.56, 10, C.wallWhite);
-      m.cylinder(0, 0, 0.18, 1.56, 0.08, 1.75, 10, C.wallCream);
-      return { mesh: m, top: 1.75 };
-    }
-    case 'transamerica': {
-      if (glow) return { mesh: m, top: 0 };
-      // A tall tapering pyramid with a spire, white.
-      const base = 0.75, top = 0.12, z = 2.6;
-      m.poly([{ x: -base, y: -base, z: 0 }, { x: base, y: -base, z: 0 }, { x: top, y: -top, z: z }], C.wallWhite);
-      m.poly([{ x: base, y: -base, z: 0 }, { x: base, y: base, z: 0 }, { x: top, y: top, z: z }], shade(C.wallWhite, 0.82));
-      m.poly([{ x: base, y: base, z: 0 }, { x: -base, y: base, z: 0 }, { x: -top, y: top, z: z }], shade(C.wallWhite, 0.7));
-      m.poly([{ x: -base, y: base, z: 0 }, { x: -base, y: -base, z: 0 }, { x: -top, y: -top, z: z }], shade(C.wallWhite, 0.6));
-      m.box(-0.04, -0.04, 0.04, 0.04, z, z + 0.6, C.steel);
-      // Wings
-      m.box(-base, -base + 0.05, -base + 0.2, base - 0.05, 0, 0.5, shade(C.wallWhite, 0.9));
-      m.box(base - 0.2, -base + 0.05, base, base - 0.05, 0, 0.5, shade(C.wallWhite, 0.85));
-      return { mesh: m, top: z + 0.6 };
-    }
-    case 'ferry': {
-      m.box(x0, y0, x1, y1, 0, 0.55, C.brick);
-      if (!glow) {
-        addWindows(m, x0, y0, x1, y1, 0, 0.55, ERA[0], false, seed);
-        m.gable(x0 - 0.03, y0 - 0.03, x1 + 0.03, y1 + 0.03, 0.55, 0.25, C.roofBlue, C.brickDark);
-        // clock tower at the centre
-        m.box(-0.18, -0.18, 0.18, 0.18, 0.55, 1.25, C.wallCream);
-        m.pyramid(-0.22, -0.22, 0.22, 0.22, 1.25, 0.35, C.roofBlueDark);
-        m.poly([{ x: -0.1, y: -0.185, z: 0.85 }, { x: 0.1, y: -0.185, z: 0.85 }, { x: 0.1, y: -0.185, z: 1.05 }, { x: -0.1, y: -0.185, z: 1.05 }], C.gold, { flat: true });
-      } else addWindows(m, x0, y0, x1, y1, 0, 0.55, { ...ERA[0], win: C.windowLit }, true, seed);
-      return { mesh: m, top: 1.6 };
-    }
-    case 'paintedladies': {
-      const colours = [C.wallCream, C.roofRed, C.wallWhite, C.glassDim, C.wallCream, C.copper];
-      const n = 6, sw = (x1 - x0) / n;
-      for (let i = 0; i < n; i++) {
-        const cx0 = x0 + i * sw + 0.01, cx1 = x0 + (i + 1) * sw - 0.01;
-        const col = glow ? C.windowLit : colours[i % colours.length];
-        if (glow) {
-          m.poly([{ x: cx0 + 0.04, y: y0 - 0.004, z: 0.1 }, { x: cx1 - 0.04, y: y0 - 0.004, z: 0.1 }, { x: cx1 - 0.04, y: y0 - 0.004, z: 0.2 }, { x: cx0 + 0.04, y: y0 - 0.004, z: 0.2 }], col, { flat: true });
-          continue;
-        }
-        m.box(cx0, y0, cx1, y1, 0, 0.5, col);
-        m.gable(cx0, y0, cx1, y1, 0.5, 0.22, i % 2 ? C.roofBlueDark : C.roofRed, shade(col, 0.9));
-        m.poly([{ x: cx0 + 0.05, y: y0 - 0.004, z: 0.12 }, { x: cx0 + 0.05, y: y0 - 0.004, z: 0.32 }, { x: cx1 - 0.05, y: y0 - 0.004, z: 0.32 }, { x: cx1 - 0.05, y: y0 - 0.004, z: 0.12 }], C.windowDark, { flat: true });
-      }
-      return { mesh: m, top: 0.72 };
-    }
-    case 'palace': {
-      if (glow) return { mesh: m, top: 0 };
-      // rotunda on a drum, columns around, a lagoon
-      m.ground(-0.5, -0.5, 0.5, 0.5, 0.01, C.pavement);
-      m.poly([{ x: 0.05, y: -0.5, z: 0.012 }, { x: 0.5, y: -0.5, z: 0.012 }, { x: 0.5, y: 0.5, z: 0.012 }, { x: 0.05, y: 0.5, z: 0.012 }], C.water, { flat: true });
-      m.cylinder(-0.2, 0, 0.42, 0, 0.42, 0.12, 12, C.pavement);
-      for (let i = 0; i < 8; i++) {
-        const a = (i / 8) * Math.PI * 2;
-        m.cylinder(-0.2 + Math.cos(a) * 0.34, Math.sin(a) * 0.34, 0.035, 0.12, 0.035, 0.6, 5, C.wallCream);
-      }
-      m.cylinder(-0.2, 0, 0.4, 0.6, 0.4, 0.66, 12, C.wallCream);
-      m.cylinder(-0.2, 0, 0.36, 0.66, 0.12, 0.95, 12, C.copper); // dome
-      m.cylinder(-0.2, 0, 0.12, 0.95, 0.0, 1.05, 8, C.copperDark);
-      return { mesh: m, top: 1.05 };
-    }
-    case 'salesforce': {
-      if (glow) return { mesh: m, top: 0 };
-      // Tapering glass column with a rounded top and vertical fins.
-      m.box(x0, y0, x1, y1, 0, 0.9, C.glass);
-      const s0 = x0 + 0.12, s1 = x1 - 0.12, t0 = y0 + 0.12, t1 = y1 - 0.12;
-      m.box(s0, t0, s1, t1, 0.9, 2.2, shade(C.glass, 0.96));
-      m.box(s0 + 0.12, t0 + 0.12, s1 - 0.12, t1 - 0.12, 2.2, 3.1, shade(C.glass, 0.92));
-      m.cylinder(0, 0, 0.3, 3.1, 0.22, 3.3, 8, C.glassDim);
-      m.cylinder(0, 0, 0.22, 3.3, 0.0, 3.42, 8, C.wallWhite);
-      addWindows(m, x0, y0, x1, y1, 0, 0.9, { ...ERA[5], ww: 0.06, wh: 0.18 }, false, seed);
-      return { mesh: m, top: 3.4 };
-    }
-    default: return civicMesh(b, seed, glow);
-  }
-}
+// -------------------------------------------------------------------- models
 
-function buildMesh(b, opts) {
-  const glow = !!opts.glow;
-  const seed = variantOf(b);
+// Build the model of one building. Returns { mesh, top }.
+function buildModel(b, o) {
   const def = BUILDINGS[b.type] || {};
-  if (def.kind === 'landmark') return landmarkMesh(b, seed, glow);
-  if (def.kind !== 'zone') return civicMesh(b, seed, glow);
-  const st = ERA[Math.max(0, Math.min(5, b.era || 0))];
-  return zoneMesh(b, st, seed, glow);
+  const w = b.w || def.w || 1, h = b.h || def.h || 1;
+  const era = Math.max(0, Math.min(5, b.era | 0));
+  const d = Math.max(1, Math.min(3, b.density | 0 || def.density || 1));
+  const variant = o.variant, vr = variant % 6;
+  const litSeed = o.litSeed;
+  // Lit windows: a stable pseudo random subset; upper floors and later eras
+  // keep more lights on.
+  const rate = [0.42, 0.45, 0.48, 0.5, 0.55, 0.58][era];
+  const lit = (index, z) => hash01(Math.imul(index + 1, 73856093) ^ Math.imul(litSeed + 3, 19349663) ^ (z * 97 | 0)) < rate;
+  const v = new V({ glow: o.glow, detail: o.detail, lit });
+  const wall = WALLS[era][variant % WALLS[era].length];
+  const roof = ROOFS[era][variant % ROOFS[era].length];
+  let top = 0.5;
+  if (def.kind === 'landmark') top = landmark(v, b.type, w, h, vr);
+  else if (def.kind === 'zone') {
+    if (def.zone === ZONE.RESIDENTIAL) top = residential(v, era, d, w, h, wall, roof, vr);
+    else if (def.zone === ZONE.COMMERCIAL) top = commercial(v, era, d, w, h, wall, roof, vr);
+    else top = industrial(v, era, d, w, h, wall, roof, vr);
+  } else top = civic(v, b.type, w, h, wall, roof, vr, o.time);
+  return { mesh: v.m, top };
 }
 
-// Mesh cache per building state (the meshes are re-projected every frame at
-// the current zoom; building them is the expensive part).
+// --------------------------------------------------------------------- cache
+
+// Compiled models by key. A model is built once per (type, era, density,
+// footprint, variant, detail); lit variants are kept per model.
 const cache = new Map();
-function meshFor(b, opts) {
-  const key = [b.type, b.era, b.density, b.w, b.h, b.x, b.y, opts.glow ? 1 : 0].join('|');
+const MAX_CACHE = 4000;
+
+function modelFor(b, o) {
+  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail].join('|');
   let m = cache.get(key);
   if (!m) {
-    m = buildMesh(b, opts);
-    if (cache.size > 3000) cache.clear();
+    if (cache.size >= MAX_CACHE) cache.clear();
+    const built = buildModel(b, { ...o, glow: false });
+    m = { faces: compile(built.mesh), top: built.top, glows: new Map(), dims: null };
     cache.set(key, m);
   }
   return m;
 }
 
-// Draw a building. See the header.
+function glowFor(b, o, m) {
+  let g = m.glows.get(o.litSeed);
+  if (!g) {
+    const built = buildModel(b, { ...o, glow: true });
+    g = compile(built.mesh);
+    m.glows.set(o.litSeed, g);
+  }
+  return g;
+}
+
+// Variant of a building from its position: colour scheme and small shape
+// differences stay stable while the city grows.
+function variantOf(b) {
+  const n = Math.imul((b.x | 0) + 11, 73856093) ^ Math.imul((b.y | 0) + 7, 19349663) ^ Math.imul((b.id | 0) + 1, 83492791);
+  return { variant: Math.floor(hash01(n) * 6), litSeed: Math.floor(hash01(n ^ 0x5bd1) * 4) };
+}
+
+// 0 when zoomed out (fewer details), 1 otherwise.
+function detailOf(opts) {
+  const z = opts && opts.zoom;
+  return z !== undefined && z < 0.8 ? 0 : 1;
+}
+
+// --------------------------------------------------------------- public draw
+
+// Soft contact shadow of the footprint (the kit's, in tile units around
+// the footprint centre), hugging the ground toward the lower right.
+function footprintShadow(ctx, sx, sy, w, h) {
+  contactShadow(ctx, sx, sy, -w / 2 + 0.06, -h / 2 + 0.06, w / 2 - 0.06, h / 2 - 0.06);
+}
+
 export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   const def = BUILDINGS[b.type] || {};
-  const w = b.w || 1, h = b.h || 1;
-  const abandoned = opts.abandoned || b.abandoned;
-  const dim = abandoned ? 1 : 0;
-  const { mesh, top } = meshFor(b, { ...opts, glow: false });
-  if (!opts.glowOnly) {
-    contactShadow(ctx, sx, sy, -w / 2, -h / 2, w / 2, h / 2, abandoned ? 0.6 : 1);
-    mesh.draw(ctx, sx, sy, { dim });
-    if (opts.hovered) {
-      ctx.strokeStyle = C.windowLit;
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy - HH);
-      ctx.lineTo(sx + HW * w, sy - HH * (w - h));
-      ctx.lineTo(sx + HW * (w - h), sy + HH * (w + h) - HH * h);
-      ctx.lineTo(sx - HW * h, sy + HH * (h - w) + HH * h);
-      ctx.closePath();
-      ctx.stroke();
+  const w = b.w || def.w || 1, h = b.h || def.h || 1;
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
+  const m = modelFor(b, o);
+  if (b.id === -1 || opts.preview) ctx.globalAlpha = 0.6;
+  footprintShadow(ctx, sx, sy, w, h);
+  const dim = opts.powered === false || opts.abandoned || b.abandoned || b.powered === false;
+  if (dim) {
+    if (!m.dims) m.dims = dimColours(m.faces);
+    paint(ctx, m.faces, sx, sy, m.dims);
+  } else paint(ctx, m.faces, sx, sy);
+  if (opts.hovered) paintOverlay(ctx, m.faces, sx, sy, 'rgba(255,255,255,0.28)');
+  if (b.id === -1 || opts.preview) ctx.globalAlpha = 1;
+  return m.top;
+}
+
+// Lit windows, painted by the scene above the night tint.
+export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
+  const m = modelFor(b, o);
+  const g = glowFor(b, o, m);
+  if (!g.length) return;
+  // The lights breathe a little: a few more windows come on late.
+  paint(ctx, g, sx, sy);
+}
+
+export { contactShadow };
+
+// -------------------------------------------------------------- commercial
+
+// Rounded (chamfered) glass corner of a shop or lobby: the cut face glazed.
+function glazedCorner(v, x1, y1, z0, z1, c, colour = C.glassDark) {
+  v.face([P(x1 - c, y1, z0), P(x1, y1 - c, z0), P(x1, y1 - c, z1), P(x1 - c, y1, z1)], colour, norm(1, 1, 0));
+}
+
+function commercial(v, era, d, w, h, wall, roof, vr) {
+  const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
+  const type = d === 1 ? 'shop' : d === 2 ? 'office' : 'mall';
+  const spec = FACADE[era];
+  const floors = FLOORS[type][era];
+  const z = floors * FLOOR;
+  let top = z;
+
+  if (d === 1) {
+    // --------------------------------------------------------------- shops
+    if (era === 0) {
+      // 1890 store: brick, an awning over the shop window, a cornice.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold, vr % 2 ? C.roofRed : C.copper);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, spec);
+      ledge(v, x0, y0, x1, y1, z, 0.035, C.wallCream, 0.035);
+      flatRoof(v, x0, y0, x1, y1, z + 0.035, C.pavementDark, C.wallCream, 0.06);
+      top = z + 0.1;
+    } else if (era === 1) {
+      // 1922 corner store: plaster under a hip tile roof.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, spec);
+      ledge(v, x0, y0, x1, y1, z, 0.03, C.wallWhite, 0.03);
+      v.hip(x0 - 0.06, y0 - 0.06, x1 + 0.06, y1 + 0.06, z + 0.03, 0.14, roof, 0.2);
+      top = z + 0.18;
+    } else if (era === 2) {
+      // 1940 streamline shop: white, glass corner, a thin canopy.
+      const c = 0.16;
+      chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
+      chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.035);
+      facade(v, 'S', y1, x0 + 0.03, x1 - c - 0.02, 0, floors, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - c - 0.02, 0, floors, spec);
+      glazedCorner(v, x1, y1, 0, 0.16, c);
+      v.box(x0 + 0.02, y1, x1 - c, y1 + 0.07, 0.16, 0.175, C.steel);
+      top = z + 0.07;
+    } else if (era === 3) {
+      // 1980 shop: concrete box, sign band, a rooftop billboard.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, spec);
+      ledge(v, x0, y0, x1, y1, z, 0.035, C.steelDark, 0.02);
+      flatRoof(v, x0, y0, x1, y1, z + 0.035, C.pavementDark, null);
+      // billboard on two posts
+      const bx0 = x0 + 0.12, bx1 = x1 - 0.12;
+      v.box(bx0 + 0.04, y0 + 0.3, bx0 + 0.07, y0 + 0.33, z + 0.035, z + 0.16, C.steelDark);
+      v.box(bx1 - 0.07, y0 + 0.3, bx1 - 0.04, y0 + 0.33, z + 0.035, z + 0.16, C.steelDark);
+      v.box(bx0, y0 + 0.27, bx1, y0 + 0.36, z + 0.16, z + 0.36, C.wallWhite);
+      v.quadS(bx0 + 0.03, bx1 - 0.03, y0 + 0.36, z + 0.19, z + 0.33, C.gold);
+      top = z + 0.36;
+    } else if (era === 4) {
+      // 2000 glass shop: a steel canopy over a glass box.
+      v.box(x0, y0, x1, y1, 0, z, FACADE[4].wall);
+      curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, floors, FACADE[4]);
+      curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, FACADE[4]);
+      v.box(x0 - 0.02, y1, x1 + 0.02, y1 + 0.1, 0.19, 0.205, C.steel);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.steel, 0.03);
+      top = z + 0.03;
+    } else {
+      // 2026: glass box with white slabs and a green roof.
+      v.box(x0 + 0.03, y0, x1 - 0.03, y1 - 0.04, 0, z, FACADE[5].wall);
+      curtain(v, 'S', y1 - 0.04, x0 + 0.06, x1 - 0.06, 0, floors, FACADE[5]);
+      curtain(v, 'E', x1 - 0.03, y0 + 0.03, y1 - 0.07, 0, floors, FACADE[5]);
+      for (let r = 1; r < floors; r++) ledge(v, x0 + 0.03, y0, x1 - 0.03, y1 - 0.04, r * FLOOR, 0.018, C.wallWhite, 0.04);
+      flatRoof(v, x0 + 0.03, y0, x1 - 0.03, y1 - 0.04, z, C.foliageDark, null);
+      v.tree(x0 + 0.24, y0 + 0.26, 0.5, C.foliage);
+      top = z + 0.24;
     }
+    return top;
+  }
+
+  if (d === 2) {
+    // ------------------------------------------------------------- offices
+    if (era === 0) {
+      // 1890 office block: brick, arched heads, a heavy cornice.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+      shopfront(v, x0 + 0.1, x1 - 0.1, y1, 0, C.wallCream);
+      ledge(v, x0, y0, x1, y1, z, 0.05, C.wallCream, 0.045);
+      ledge(v, x0, y0, x1, y1, z - FLOOR - 0.01, 0.02, C.wallCream, 0.03);
+      flatRoof(v, x0, y0, x1, y1, z + 0.05, C.pavementDark, C.wallCream, 0.07);
+      top = z + 0.12;
+    } else if (era === 1) {
+      // 1922 Art Deco office: plaster, vertical piers, a stepped crown.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+      shopfront(v, x0 + 0.12, x1 - 0.12, y1, 0, C.gold);
+      // piers between the window bays
+      const bays = 4, pitch = (x1 - x0 - 0.06) / bays;
+      for (let i = 0; i <= bays; i++) {
+        const px = x0 + 0.03 + i * pitch;
+        v.box(px - 0.018, y1 - 0.02, px + 0.018, y1 + 0.03, 0.2, z, C.wallWhite);
+      }
+      for (let i = 0; i <= 3; i++) {
+        const py = y0 + 0.03 + i * (y1 - y0 - 0.06) / 3;
+        v.box(x1 - 0.02, py - 0.018, x1 + 0.03, py + 0.018, 0.2, z, C.wallWhite);
+      }
+      ledge(v, x0, y0, x1, y1, z, 0.04, C.wallWhite, 0.04);
+      const t0 = x0 + 0.3, t1 = x1 - 0.3;
+      v.box(t0, y0 + 0.3, t1, y1 - 0.3, z + 0.04, z + 0.16, wall);
+      v.box(t0 + 0.15, y0 + 0.45, t1 - 0.15, y1 - 0.45, z + 0.16, z + 0.26, C.wallWhite);
+      mast(v, 0, (y0 + y1) / 2, z + 0.26, 0.25);
+      top = z + 0.51;
+    } else if (era === 2) {
+      // 1940 streamline office: white, ribbons, rounded corner, two steps.
+      const c = 0.18;
+      const n1 = Math.ceil(floors * 0.6);
+      chamferWalls(v, x0, y0, x1, y1, 0, n1 * FLOOR, c, wall);
+      chamferTop(v, x0, y0, x1, y1, n1 * FLOOR, c, C.pavementDark);
+      facade(v, 'S', y1, x0 + 0.04, x1 - c - 0.02, 0, n1, spec);
+      facade(v, 'E', x1, y0 + 0.04, y1 - c - 0.02, 0, n1, spec);
+      glazedCorner(v, x1, y1, 0, 0.15, c);
+      const ux0 = x0 + 0.2, uy0 = y0 + 0.2, ux1 = x1 - 0.2, uy1 = y1 - 0.2;
+      v.box(ux0, uy0, ux1, uy1, n1 * FLOOR, z, wall);
+      facades(v, ux0, uy0, ux1, uy1, n1 * FLOOR, floors - n1, spec);
+      flatRoof(v, ux0, uy0, ux1, uy1, z, C.pavementDark, C.wallWhiteMid, 0.05);
+      top = z + 0.05;
+    } else if (era === 3) {
+      // 1980 office slab: dark glass bands, a plain flat roof.
+      v.box(x0, y0, x1, y1, 0, z, wall);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+      shopfront(v, x0 + 0.1, x1 - 0.1, y1, 0, C.steelDark);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.steelDark, 0.04);
+      plant(v, x0 + 0.25, y0 + 0.2, x1 - 0.45, y1 - 0.7, z + 0.04, 0.14);
+      top = z + 0.18;
+    } else if (era === 4) {
+      // 2000 glass office with a setback.
+      const split = Math.max(3, floors - 3), zs = split * FLOOR;
+      v.box(x0, y0, x1, y1, 0, zs, FACADE[4].wall);
+      curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, split, FACADE[4]);
+      curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, split, FACADE[4]);
+      ledge(v, x0, y0, x1, y1, zs, 0.03, C.steel, 0.03);
+      const ux0 = x0 + 0.3, uy0 = y0 + 0.2, ux1 = x1 - 0.3, uy1 = y1 - 0.3;
+      v.box(ux0, uy0, ux1, uy1, zs + 0.03, z, FACADE[4].wall);
+      curtain(v, 'S', uy1, ux0 + 0.03, ux1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+      curtain(v, 'E', ux1, uy0 + 0.03, uy1 - 0.03, zs + 0.03, floors - split, FACADE[4]);
+      flatRoof(v, ux0, uy0, ux1, uy1, z, C.pavementDark, C.steel, 0.04);
+      mast(v, (ux0 + ux1) / 2, (uy0 + uy1) / 2, z + 0.04, 0.4);
+      top = z + 0.45;
+    } else {
+      // 2026 office tower: glass over a lobby, white slabs, a lit crown.
+      const lobby = 2 * FLOOR;
+      v.box(x0 - 0.04, y0, x1, y1 + 0.04, 0, lobby, FACADE[5].wall);
+      curtain(v, 'S', y1 + 0.04, x0, x1 - 0.03, 0, 2, FACADE[4]);
+      const tx0 = x0 + 0.1, ty0 = y0 + 0.1, tx1 = x1 - 0.1, ty1 = y1 - 0.12;
+      v.box(tx0, ty0, tx1, ty1, lobby, z, FACADE[5].wall);
+      curtain(v, 'S', ty1, tx0 + 0.03, tx1 - 0.03, lobby, floors - 2, FACADE[5]);
+      curtain(v, 'E', tx1, ty0 + 0.03, ty1 - 0.03, lobby, floors - 2, FACADE[5]);
+      for (let r = 2; r < floors - 2; r += 2) ledge(v, tx0, ty0, tx1, ty1, lobby + r * FLOOR, 0.02, C.wallWhite, 0.045);
+      ledge(v, tx0, ty0, tx1, ty1, z, 0.03, C.wallWhite, 0.05);
+      const cz = z + 0.03;
+      v.box(tx0 + 0.2, ty0 + 0.2, tx1 - 0.2, ty1 - 0.2, cz, cz + 0.1, C.steelDark);
+      v.quadS(tx0 + 0.22, tx1 - 0.22, ty1 - 0.19, cz + 0.02, cz + 0.08, C.windowDark);
+      v.quadE(ty0 + 0.22, ty1 - 0.22, tx1 - 0.19, cz + 0.02, cz + 0.08, C.windowDark);
+      top = cz + 0.1;
+    }
+    return top;
+  }
+
+  // ----------------------------------------------------------------- malls
+  if (era === 0) {
+    // 1890 market hall: two pitched roofs along the long side.
+    const z0 = 2 * FLOOR, ym = (y0 + y1) / 2;
+    v.box(x0, y0, x1, y1, 0, z0, wall);
+    facades(v, x0, y0, x1, y1, 0, 2, spec, 1);
+    facade(v, 'S', y1, x0 + 0.05, x1 - 0.05, 0, 1, spec);
+    ledge(v, x0, y0, x1, y1, z0, 0.03, C.wallCream, 0.03);
+    v.gableX(x0 - 0.05, y0 - 0.05, x1 + 0.05, ym - 0.01, z0 + 0.03, 0.16, roof, wall);
+    v.gableX(x0 - 0.05, ym + 0.01, x1 + 0.05, y1 + 0.05, z0 + 0.03, 0.16, roof, wall);
+    // clerestory between the roofs
+    v.box(x0 + 0.3, ym - 0.05, x1 - 0.3, ym + 0.05, z0 + 0.03, z0 + 0.16, C.glassDark);
+    top = z0 + 0.19;
+  } else if (era === 1) {
+    // 1922 movie palace: plaster with a tall vertical sign tower.
+    v.box(x0, y0, x1, y1, 0, z, wall);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
+    facade(v, 'S', y1, x0 + 0.4, x1 - 0.4, 0, 1, spec);
+    // marquee over the entrance
+    v.box(x0 + 0.6, y1, x1 - 0.6, y1 + 0.14, 0.2, 0.23, C.wallWhite);
+    v.quadS(x0 + 0.62, x1 - 0.62, y1 + 0.14, 0.2, 0.23, C.gold);
+    ledge(v, x0, y0, x1, y1, z, 0.04, C.wallWhite, 0.04);
+    v.hip(x0 - 0.07, y0 - 0.07, x1 + 0.07, y1 + 0.07, z + 0.04, 0.14, roof, 1.2);
+    // sign tower at the east end
+    const sx0 = x1 - 0.42, sx1 = x1 - 0.16;
+    v.box(sx0, y0 + 0.3, sx1, y0 + 0.56, z + 0.04, z + 0.7, wall);
+    v.quadS(sx0 + 0.03, sx1 - 0.03, y0 + 0.56, z + 0.14, z + 0.58, C.gold);
+    v.quadE(y0 + 0.33, y0 + 0.53, sx1, z + 0.14, z + 0.58, C.goldDark);
+    v.box(sx0 - 0.02, y0 + 0.28, sx1 + 0.02, y0 + 0.58, z + 0.7, z + 0.74, C.wallWhite);
+    top = z + 0.74;
+  } else if (era === 2) {
+    // 1940 department store: white block, ribbons, a rounded corner.
+    const c = 0.22;
+    chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
+    chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
+    flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.08);
+    facade(v, 'S', y1, x0 + 0.05, x1 - c - 0.03, 0, floors, spec);
+    facade(v, 'E', x1, y0 + 0.05, y1 - c - 0.03, 0, floors, spec);
+    glazedCorner(v, x1, y1, 0.2, 0.15, c);
+    // name band along the top of the south wall
+    v.quadS(x0 + 0.2, x1 - c - 0.2, y1, z - 0.05, z + 0.08, C.gold);
+    top = z + 0.08;
+  } else if (era === 3) {
+    // 1980 shopping centre: a big flat box, a long sign, roof plants.
+    v.box(x0, y0, x1, y1, 0, z, wall);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 2);
+    v.quadS(x0 + 0.1, x1 - 0.1, y1, z - 0.07, z + 0.07, C.gold);
+    v.quadE(y0 + 0.1, y1 - 0.1, x1, z - 0.07, z + 0.07, C.gold);
+    flatRoof(v, x0, y0, x1, y1, z + 0.07, C.pavementDark, null);
+    plant(v, x0 + 0.3, y0 + 0.3, x0 + 0.8, y0 + 0.8, z + 0.07, 0.14);
+    plant(v, x0 + 1.1, y0 + 0.5, x1 - 0.5, y0 + 1.0, z + 0.07, 0.12);
+    // entrance canopy
+    v.box(x0 + 0.9, y1, x1 - 0.9, y1 + 0.2, 0.2, 0.22, C.wallWhiteMid);
+    top = z + 0.21;
+  } else if (era === 4) {
+    // 2000 mall: glass hall with a steel grid and an atrium corner.
+    v.box(x0, y0, x1, y1, 0, z, FACADE[4].wall);
+    curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, floors, FACADE[4]);
+    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, FACADE[4]);
+    for (let i = 0; i <= 6; i++) {
+      const px = x0 + 0.03 + i * (x1 - x0 - 0.06) / 6;
+      v.box(px - 0.015, y1 - 0.02, px + 0.015, y1 + 0.025, 0, z, C.steel);
+    }
+    for (let i = 0; i <= 6; i++) {
+      const py = y0 + 0.03 + i * (y1 - y0 - 0.06) / 6;
+      v.box(x1 - 0.02, py - 0.015, x1 + 0.025, py + 0.015, 0, z, C.steel);
+    }
+    flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.steel, 0.04);
+    top = z + 0.04;
+  } else {
+    // 2026 mall: glass with white slabs and a roof garden.
+    v.box(x0, y0, x1, y1, 0, z, FACADE[5].wall);
+    curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, floors, FACADE[5]);
+    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, FACADE[5]);
+    for (let r = 2; r < floors; r += 2) ledge(v, x0, y0, x1, y1, r * FLOOR, 0.02, C.wallWhite, 0.05);
+    ledge(v, x0, y0, x1, y1, z, 0.03, C.wallWhite, 0.06);
+    v.top(x0 + 0.06, y0 + 0.06, x1 - 0.06, y1 - 0.06, z + 0.03, C.foliageDark);
+    v.tree(x0 + 0.4, y0 + 0.4, 0.6, C.foliage);
+    v.tree(x0 + 0.9, y0 + 0.6, 0.5, C.foliageLight);
+    v.tree(x1 - 0.6, y1 - 0.7, 0.55, C.foliageDark);
+    top = z + 0.35;
   }
   return top;
 }
 
-// Lit windows only, drawn above the night tint.
-export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
-  if (!b || opts.abandoned || b.abandoned || opts.powered === false) return;
-  if (!((opts.night || 0) > 0.4)) return; // lit windows show at night only
-  const { mesh } = meshFor(b, { ...opts, glow: true });
-  mesh.draw(ctx, sx, sy);
+// -------------------------------------------------------------- industrial
+
+// Sawtooth roof: `teeth` teeth along x, each a long slope rising away from
+// the camera and a steep glazed face dropping toward it. Painted west to
+// east so every tooth covers the one behind.
+function sawtooth(v, x0, y0, x1, y1, z, teeth, rise, roofCol, glassCol) {
+  const tw = (x1 - x0) / teeth, g = tw * 0.38;
+  for (let i = 0; i < teeth; i++) {
+    const xa = x0 + i * tw, xb = xa + tw;
+    v.face([P(xa, y0, z), P(xa, y1, z), P(xb - g, y1, z + rise), P(xb - g, y0, z + rise)], roofCol, norm(-(rise), 0, tw - g));
+    v.face([P(xb - g, y0, z + rise), P(xb - g, y1, z + rise), P(xb, y1, z), P(xb, y0, z)], glassCol, norm(rise, 0, g));
+  }
+}
+
+// Roller shutter door on the south wall with horizontal ribs.
+function shutter(v, xa, xb, y, z0, z1) {
+  v.quadS(xa, xb, y, z0, z1, C.wallWhiteMid);
+  for (let zz = z0 + 0.03; zz < z1 - 0.01; zz += 0.03) v.quadS(xa, xb, y, zz, zz + 0.006, C.pavementDark);
+}
+
+// Tilted solar panels in rows on a flat roof.
+function solarPanels(v, x0, y0, x1, y1, z, rows) {
+  const ry = (y1 - y0) / rows;
+  for (let r = 0; r < rows; r++) {
+    const ya = y0 + r * ry + ry * 0.15, yb = ya + ry * 0.6;
+    // from west to east so the near rows and panels cover the far ones
+    for (let x = x0; x + 0.3 <= x1 + 0.001; x += 0.34) {
+      const xa = Math.min(x, x1 - 0.3), xb = xa + 0.3;
+      v.box(xa, ya, xb, yb, z, z + 0.02, C.steelDark);
+      v.face([P(xa, yb, z + 0.02), P(xb, yb, z + 0.02), P(xb, ya, z + 0.09), P(xa, ya, z + 0.09)], C.glassDark, norm(0, 0.07, yb - ya));
+    }
+  }
+}
+
+function industrial(v, era, d, w, h, wall, roof, vr) {
+  const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
+  const type = d === 1 ? 'warehouse' : d === 2 ? 'factory' : 'refinery';
+  let top = 0.5;
+
+  if (type === 'refinery') {
+    // Tanks, a distillation column and pipes on a paved yard. Later eras
+    // paint the tanks white and add solar panels.
+    const white = era >= 4, steelCol = white ? C.wallWhite : era < 2 ? C.brickDark : C.steel;
+    v.box(x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05, 0, 0.03, C.pavementDark);
+    v.box(x0 + 0.05, y0 + 0.05, x0 + 0.3, y0 + 0.3, 0.03, 0.5, C.steelDark);
+    // far tank first, then the near ones
+    v.cyl(x0 + 0.78, y0 + 0.42, 0.34, 0.03, 0.34, 0.52, 10, steelCol, { phase: 0.3 });
+    v.cyl(x0 + 0.78, y0 + 0.42, 0.355, 0.52, 0.2, 0.6, 10, steelCol, { phase: 0.3 });
+    v.cyl(x0 + 0.45, y1 - 0.42, 0.36, 0.03, 0.36, 0.44, 10, steelCol, { phase: 0.3 });
+    v.cyl(x0 + 0.45, y1 - 0.42, 0.375, 0.44, 0.2, 0.51, 10, roof, { phase: 0.3 });
+    // distillation column at the east, the tallest thing on the lot
+    const cx = x1 - 0.42, cy = y1 - 0.5;
+    v.cyl(cx, y0 + 0.45, 0.12, 0.03, 0.1, era >= 3 ? 1.25 : 1.05, 8, C.steel);
+    v.cyl(cx, y0 + 0.45, 0.13, 0.5, 0.13, 0.56, 8, C.steelDark);
+    v.cyl(cx, y0 + 0.45, 0.13, 0.9, 0.13, 0.96, 8, C.steelDark);
+    v.cyl(cx, y0 + 0.45, 0.1, era >= 3 ? 1.25 : 1.05, 0.06, (era >= 3 ? 1.25 : 1.05) + 0.12, 8, C.steel);
+    v.cyl(cx, cy, 0.2, 0.03, 0.2, 0.3, 10, steelCol, { phase: 0.3 });
+    v.box(cx - 0.03, y0 + 0.45, cx + 0.03, cy, 0.3, 0.34, C.steelDark);
+    v.box(x0 + 0.1, y1 - 0.18, x1 - 0.1, y1 - 0.12, 0.3, 0.34, C.steelDark);
+    if (era >= 2) {
+      // flare stack and a pipe rack
+      v.cyl(x1 - 0.3, y0 + 0.3, 0.035, 0.03, 0.03, 1.1, 6, C.steelDark);
+      v.box(x0 + 0.1, (y0 + y1) / 2 - 0.03, x1 - 0.25, (y0 + y1) / 2 + 0.03, 0.2, 0.26, C.steel);
+    }
+    if (white) solarPanels(v, x1 - 0.9, y0 + 0.75, x1 - 0.2, y0 + 1.2, 0.03, 2);
+    if (era >= 5) v.tree(x1 - 0.25, y1 - 0.25, 0.6, C.foliage);
+    return (era >= 3 ? 1.25 : 1.05) + 0.14;
+  }
+
+  // Warehouses and factories: a tall shed (two storeys) with era details.
+  const shed = 0.36;
+  if (type === 'warehouse') {
+    if (era === 0) {
+      v.box(x0, y0, x1, y1, 0, shed, wall);
+      v.quadS(x0 + 0.26, x0 + 0.44, y1, 0.2, 0.32, C.windowDark);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0.24, 1, FACADE[0]);
+      door(v, x0 + 0.08, x0 + 0.19, y1, 0, 0.13);
+      if (vr % 2) v.gableX(x0 - 0.04, y0 - 0.04, x1 + 0.04, y1 + 0.05, shed, 0.15, roof, wall);
+      else v.gableY(x0 - 0.04, y0 - 0.04, x1 + 0.04, y1 + 0.05, shed, 0.15, roof, wall);
+      top = shed + 0.15;
+    } else if (era === 1) {
+      v.box(x0, y0, x1, y1, 0, shed, wall);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0.24, 1, FACADE[1]);
+      shutter(v, x0 + 0.3, x0 + 0.56, y1, 0, 0.18);
+      sawtooth(v, x0 - 0.03, y0 - 0.03, x1 + 0.03, y1 + 0.03, shed, 3, 0.09, roof, C.glassDark);
+      top = shed + 0.09;
+    } else if (era === 2) {
+      v.box(x0, y0, x1, y1, 0, shed, wall);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0.22, 1, FACADE[2]);
+      shutter(v, x0 + 0.28, x0 + 0.6, y1, 0, 0.2);
+      flatRoof(v, x0, y0, x1, y1, shed, C.pavementDark, C.wallWhiteMid, 0.03);
+      top = shed + 0.03;
+    } else if (era === 3) {
+      v.box(x0, y0, x1, y1, 0, shed, C.steelDark);
+      for (let x = x0 + 0.08; x < x1; x += 0.09) v.box(x - 0.008, y1 - 0.01, x + 0.008, y1 + 0.012, 0, shed, C.steel);
+      shutter(v, x0 + 0.28, x0 + 0.6, y1, 0, 0.2);
+      flatRoof(v, x0, y0, x1, y1, shed, C.steel, null);
+      top = shed;
+    } else {
+      // 2000 / 2026 logistics shed: skylights or solar, a glass office corner.
+      const modern = era === 5;
+      v.box(x0, y0, x1 - 0.22, y1, 0, shed, modern ? C.wallWhite : C.wallCreamMid);
+      v.box(x1 - 0.24, y0, x1, y1 - 0.1, 0, 0.2, FACADE[4].wall);
+      curtain(v, 'S', y1 - 0.1, x1 - 0.22, x1 - 0.02, 0, 1, FACADE[4]);
+      curtain(v, 'E', x1, y0 + 0.02, y1 - 0.12, 0, 1, FACADE[4]);
+      shutter(v, x0 + 0.06, x0 + 0.36, y1, 0, 0.2);
+      flatRoof(v, x0, y0, x1 - 0.22, y1, shed, C.pavementDark, null);
+      if (modern) solarPanels(v, x0 + 0.04, y0 + 0.04, x1 - 0.3, y1 - 0.06, shed, 2);
+      else for (let i = 0; i < 2; i++) v.top(x0 + 0.06 + i * 0.2, y0 + 0.12, x0 + 0.2 + i * 0.2, y1 - 0.12, shed + 0.004, C.glassDark);
+      top = shed + 0.09;
+    }
+    return top;
+  }
+
+  // ------------------------------------------------------------- factories
+  const hall = 0.4;
+  if (era <= 1) {
+    // Brick hall with a sawtooth roof and tall stacks.
+    v.box(x0, y0, x1 - 0.42, y1, 0, hall, wall);
+    facade(v, 'S', y1, x0 + 0.03, x1 - 0.45, 0.2, 1, FACADE[era]);
+    shutter(v, x0 + 0.3, x0 + 0.62, y1, 0, 0.2);
+    sawtooth(v, x0 - 0.03, y0 - 0.03, x1 - 0.39, y1 + 0.03, hall, 4, 0.1, roof, C.glassDark);
+    // stacks at the back corner, the far one first
+    v.cyl(x0 + 0.2, y0 + 0.22, 0.075, 0, 0.055, era ? 1.15 : 0.95, 8, C.brickDark);
+    v.cyl(x0 + 0.2, y0 + 0.22, 0.065, (era ? 1.15 : 0.95) - 0.06, 0.065, (era ? 1.15 : 0.95), 8, C.brick);
+    v.box(x1 - 0.4, y0 + 0.1, x1 - 0.06, y1 - 0.3, 0, 0.24, C.brick);
+    top = era ? 1.15 : 0.95;
+  } else if (era === 2) {
+    // Concrete hall, steel stack, rooftop vents.
+    v.box(x0, y0, x1, y1, 0, hall, wall);
+    facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0.22, 1, FACADE[2]);
+    shutter(v, x0 + 0.3, x0 + 0.66, y1, 0, 0.2);
+    flatRoof(v, x0, y0, x1, y1, hall, C.pavementDark, null);
+    for (let i = 0; i < 3; i++) v.cyl(x0 + 0.35 + i * 0.5, y0 + 0.35, 0.07, hall, 0.07, hall + 0.1, 6, C.steelDark);
+    v.cyl(x1 - 0.25, y0 + 0.25, 0.07, 0, 0.055, 1.05, 8, C.steel);
+    v.cyl(x1 - 0.25, y0 + 0.25, 0.075, 0.9, 0.075, 1.0, 8, C.steelDark);
+    top = 1.05;
+  } else if (era === 3) {
+    // Steel hall with tanks and a pipe rack.
+    v.box(x0, y0, x1 - 0.5, y1, 0, hall, C.steelDark);
+    for (let x = x0 + 0.08; x < x1 - 0.5; x += 0.1) v.box(x - 0.008, y1 - 0.01, x + 0.008, y1 + 0.012, 0, hall, C.steel);
+    shutter(v, x0 + 0.3, x0 + 0.64, y1, 0, 0.2);
+    flatRoof(v, x0, y0, x1 - 0.5, y1, hall, C.steel, null);
+    v.cyl(x1 - 0.28, y1 - 0.3, 0.17, 0, 0.17, 0.42, 10, C.steel);
+    v.cyl(x1 - 0.28, y1 - 0.3, 0.18, 0.42, 0.08, 0.5, 10, C.wallWhiteMid);
+    v.cyl(x1 - 0.28, y0 + 0.3, 0.17, 0, 0.17, 0.42, 10, C.steel);
+    v.cyl(x1 - 0.28, y0 + 0.3, 0.18, 0.42, 0.08, 0.5, 10, C.wallWhiteMid);
+    v.box(x1 - 0.46, y0 + 0.3, x1 - 0.1, y1 - 0.3, 0.24, 0.28, C.steelDark);
+    v.cyl(x0 + 0.25, y0 + 0.25, 0.06, hall, 0.05, hall + 0.5, 6, C.steelDark);
+    top = hall + 0.5;
+  } else {
+    // 2000 / 2026 plant: a glass front office, solar roof, white stack.
+    v.box(x0 + 0.3, y0, x1, y1 - 0.1, 0, hall, FACADE[4].wall);
+    curtain(v, 'S', y1 - 0.1, x0 + 0.33, x1 - 0.03, 0, 2, FACADE[era - 2]);
+    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.13, 0, 2, FACADE[era - 2]);
+    v.box(x0, y0 + 0.3, x0 + 0.28, y1, 0, 0.26, C.wallWhiteMid);
+    flatRoof(v, x0, y0 + 0.3, x0 + 0.28, y1, 0.26, C.pavementDark, null);
+    solarPanels(v, x0 + 0.03, y0 + 0.34, x0 + 0.25, y1 - 0.04, 0.26, 3);
+    flatRoof(v, x0 + 0.3, y0, x1, y1 - 0.1, hall, C.pavementDark, C.wallWhite, 0.05);
+    v.cyl(x1 - 0.3, y0 + 0.28, 0.06, hall, 0.05, hall + 0.45, 6, C.wallWhite);
+    v.tree(x0 + 0.5, y0 + 0.3, 0.5, C.foliage);
+    top = hall + 0.45;
+  }
+  return top;
+}
+
+// -------------------------------------------------------------------- civic
+
+// Service, power, water and park buildings. Timeless shapes with era hints.
+function civic(v, type, w, h, wall, roof, vr, time) {
+  const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
+  const spec = FACADE[2];
+  let top = 0.5;
+  switch (type) {
+    case 'park': {
+      // lawn with a path, benches and trees
+      v.top(x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05, 0.012, C.grassLight);
+      v.top(-0.14, y0 - 0.05, 0.14, y1 + 0.05, 0.02, C.pavement);
+      v.tree(x0 + 0.32, y0 + 0.3, 1, C.foliage);
+      v.tree(x1 - 0.36, y0 + 0.42, 0.8, C.foliageLight);
+      v.tree(x1 - 0.3, y1 - 0.3, 0.9, C.foliageDark);
+      v.tree(x0 + 0.28, y1 - 0.34, 0.6, C.foliageLight);
+      v.box(-0.05, -0.26, 0.05, -0.2, 0.02, 0.06, C.trunk);
+      v.box(-0.05, 0.2, 0.05, 0.26, 0.02, 0.06, C.trunk);
+      return 0.55;
+    }
+    case 'plaza': {
+      v.top(x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05, 0.012, C.pavement);
+      v.cyl(0, 0, 0.17, 0.012, 0.17, 0.05, 8, C.pavementDark);
+      v.cyl(0, 0, 0.15, 0.05, 0.15, 0.06, 8, C.water);
+      v.cyl(0, 0, 0.03, 0.06, 0.02, 0.2, 6, C.pavementDark);
+      return 0.2;
+    }
+    case 'tree': {
+      v.tree(0, 0, 1.25, [C.foliage, C.foliageLight, C.foliageDark][vr % 3]);
+      return 0.65;
+    }
+    case 'wind': {
+      // turbine: the blades turn with time (one model per 1/12 turn)
+      v.top(x0 + 0.1, y0 + 0.1, x1 - 0.1, y1 - 0.1, 0.03, C.pavement);
+      v.cyl(0, 0, 0.05, 0.03, 0.028, 1.1, 6, C.wallWhite);
+      v.box(-0.05, -0.05, 0.1, 0.05, 1.06, 1.14, C.wallWhite);
+      const a0 = (time || 0) * 2.2;
+      for (let i = 0; i < 3; i++) {
+        const a = a0 + (i * Math.PI * 2) / 3;
+        // blade in the plane x/z (facing the camera), thin along y
+        const bx = Math.cos(a), bz = Math.sin(a), L = 0.46;
+        const px = -bz * 0.028, pz = bx * 0.028;
+        v.face([P(-0.02 + px, -0.05, 1.1 + pz), P(-0.02 - px, -0.05, 1.1 - pz), P(-0.02 + bx * L - px * 0.3, -0.05, 1.1 + bz * L - pz * 0.3), P(-0.02 + bx * L + px * 0.3, -0.05, 1.1 + bz * L + pz * 0.3)], C.wallWhite, SOUTH);
+        v.face([P(-0.02 + px, -0.05, 1.1 + pz), P(-0.02 + px, -0.035, 1.1 + pz), P(-0.02 + bx * L + px * 0.3, -0.035, 1.1 + bz * L + pz * 0.3), P(-0.02 + bx * L + px * 0.3, -0.05, 1.1 + bz * L + pz * 0.3)], C.wallWhiteMid, UP);
+      }
+      v.cyl(-0.02, -0.02, 0.04, 0, 0.04, 0.06, 6, C.steel, { cap: true });
+      // hub: a small disc facing the camera
+      v.face([P(-0.02 + 0.045, -0.055, 1.1), P(-0.02, -0.055, 1.145), P(-0.02 - 0.045, -0.055, 1.1), P(-0.02, -0.055, 1.055)], C.steel, SOUTH);
+      return 1.56;
+    }
+    case 'solar': {
+      v.top(x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05, 0.012, C.grassAlt);
+      for (let i = 0; i < 3; i++) {
+        const px = x0 + 0.12 + i * 0.56;
+        v.box(px, y0 + 0.14, px + 0.44, y1 - 0.14, 0.012, 0.06, C.steelDark);
+        v.face([P(px, y1 - 0.14, 0.06), P(px + 0.44, y1 - 0.14, 0.06), P(px + 0.44, y0 + 0.14, 0.3), P(px, y0 + 0.14, 0.3)], C.glassDark, norm(0, 0.24, 0.56));
+      }
+      return 0.3;
+    }
+    case 'watertower': {
+      for (const [dx, dy] of [[-0.2, -0.2], [0.2, -0.2], [0.2, 0.2], [-0.2, 0.2]]) v.box(dx - 0.025, dy - 0.025, dx + 0.025, dy + 0.025, 0, 0.62, C.steelDark);
+      v.box(-0.22, -0.22, 0.22, 0.22, 0.6, 0.64, C.steelDark);
+      v.cyl(0, 0, 0.32, 0.64, 0.32, 1.0, 10, C.wallCream);
+      v.cyl(0, 0, 0.335, 0.7, 0.335, 0.73, 10, C.steelDark);
+      v.cyl(0, 0, 0.36, 1.0, 0.05, 1.22, 10, roof);
+      return 1.22;
+    }
+    case 'coal': {
+      const z = 0.42;
+      v.box(x0 - 0.05, y0 - 0.05, x1 + 0.05, y1 + 0.05, 0, 0.03, C.pavementDark);
+      v.box(x0, y0, x1 - 0.5, y1, 0.03, z, C.brickDark);
+      facade(v, 'S', y1, x0 + 0.04, x1 - 0.54, 0.03, 2, FACADE[3]);
+      flatRoof(v, x0, y0, x1 - 0.5, y1, z, C.pavementDark, null);
+      plant(v, x0 + 0.2, y0 + 0.25, x0 + 0.7, y0 + 0.7, z, 0.1);
+      // two striped concrete stacks
+      v.cyl(x1 - 0.3, y0 + 0.3, 0.1, 0.03, 0.075, 1.3, 8, C.wallWhiteMid);
+      for (let i = 1; i < 4; i++) v.cyl(x1 - 0.3, y0 + 0.3, 0.098 - i * 0.007, 0.03 + i * 0.3, 0.09 - i * 0.007, 0.03 + i * 0.3 + 0.06, 8, C.brick);
+      v.cyl(x1 - 0.3, y1 - 0.32, 0.1, 0.03, 0.075, 1.15, 8, C.wallWhiteMid);
+      for (let i = 1; i < 3; i++) v.cyl(x1 - 0.3, y1 - 0.32, 0.098 - i * 0.007, 0.03 + i * 0.3, 0.09 - i * 0.007, 0.03 + i * 0.3 + 0.06, 8, C.brick);
+      // coal pile
+      v.cyl(x0 + 0.35, y1 - 0.4, 0.2, 0.03, 0.03, 0.24, 7, C.outline);
+      return 1.3;
+    }
+    case 'fire': {
+      const z = 2 * FLOOR;
+      v.box(x0, y0, x1, y1, 0, z, C.brick);
+      // two appliance doors
+      shutter(v, x0 + 0.14, x0 + 0.62, y1, 0, 0.16);
+      shutter(v, x0 + 0.76, x1 - 0.14, y1, 0, 0.16);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, 2, spec);
+      ledge(v, x0, y0, x1, y1, z, 0.035, C.wallCream, 0.03);
+      flatRoof(v, x0, y0, x1, y1, z + 0.035, C.pavementDark, C.wallCream, 0.05);
+      // hose drying tower at the back corner
+      v.box(x0 + 0.14, y0 + 0.14, x0 + 0.44, y0 + 0.44, z + 0.035, z + 0.42, C.brick);
+      v.quadS(x0 + 0.22, x0 + 0.36, y0 + 0.44, z + 0.2, z + 0.32, C.windowDark);
+      v.box(x0 + 0.12, y0 + 0.12, x0 + 0.46, y0 + 0.46, z + 0.42, z + 0.45, C.wallCream);
+      return z + 0.45;
+    }
+    case 'police': {
+      const z = 2 * FLOOR;
+      v.box(x0, y0, x1, y1, 0, z, C.wallCream);
+      facades(v, x0, y0, x1, y1, 0, 2, FACADE[2]);
+      door(v, -0.08, 0.08, y1, 0, 0.14, C.glassDark);
+      v.quadS(x0 + 0.2, x1 - 0.2, y1, z - 0.06, z + 0.05, C.glassDark);
+      v.quadE(y0 + 0.2, y1 - 0.2, x1, z - 0.06, z + 0.05, C.glassDark);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.04);
+      mast(v, x1 - 0.3, y0 + 0.3, z + 0.04, 0.4);
+      return z + 0.44;
+    }
+    case 'school': {
+      const z = 2 * FLOOR;
+      v.box(x0, y0, x1, y1 - 0.45, 0, z, C.wallCreamMid);
+      facade(v, 'S', y1 - 0.45, x0 + 0.03, x1 - 0.03, 0, 2, FACADE[1]);
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.48, 0, 2, FACADE[1]);
+      ledge(v, x0, y0, x1, y1 - 0.45, z, 0.03, C.roofRed, 0.03);
+      v.gableX(x0 - 0.03, y0 - 0.03, x1 + 0.03, y1 - 0.42, z + 0.03, 0.14, C.roofRed, C.wallCreamMid);
+      // yard and flag pole
+      v.top(x0 - 0.04, y1 - 0.46, x1 + 0.04, y1 + 0.04, 0.014, C.pavement);
+      v.box(-0.012, y1 - 0.25, 0.012, y1 - 0.226, 0.014, 0.5, C.steel);
+      v.quadS(0.012, 0.14, y1 - 0.24, 0.42, 0.48, C.gold);
+      v.tree(x1 - 0.25, y1 - 0.2, 0.5, C.foliage);
+      return z + 0.17;
+    }
+    case 'hospital': {
+      const z = 4 * FLOOR;
+      v.box(x0, y0, x1, y1, 0, z, C.wallWhite);
+      facades(v, x0, y0, x1, y1, 0, 4, FACADE[2], 1);
+      shopfront(v, x0 + 0.5, x1 - 0.5, y1, 0, C.glassDark);
+      v.box(x0 + 0.4, y1, x1 - 0.4, y1 + 0.2, 0.17, 0.19, C.wallWhiteMid);
+      flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.05);
+      plant(v, x0 + 0.3, y0 + 0.3, x1 - 1.0, y1 - 1.2, z, 0.14);
+      // red cross on the roof
+      v.box(-0.3, -0.05, 0.3, 0.05, z, z + 0.2, C.roofRed);
+      v.box(-0.05, -0.3, 0.05, 0.3, z, z + 0.2, C.roofRed);
+      return z + 0.2;
+    }
+    default: {
+      v.box(x0, y0, x1, y1, 0, 0.4, wall);
+      flatRoof(v, x0, y0, x1, y1, 0.4, C.pavementDark, null);
+      return 0.4;
+    }
+  }
+}
+
+// ---------------------------------------------------------------- landmarks
+
+// Visible facets of a tapered elliptic frustum (radii rx, ry scaled by k0 at
+// z0 and k1 at z1), back to front. Each entry carries its angles.
+function ellFacets(rx, ry, n, phase) {
+  const faces = [];
+  for (let i = 0; i < n; i++) {
+    const a0 = (i / n) * Math.PI * 2 + phase, a1 = ((i + 1) / n) * Math.PI * 2 + phase, am = (a0 + a1) / 2;
+    const facing = Math.cos(am) + Math.sin(am);
+    if (facing <= 0.02) continue;
+    faces.push({ facing, a0, a1, am });
+  }
+  return faces.sort((p, q) => p.facing - q.facing);
+}
+
+function ellPoint(rx, ry, a, k, z) { return P(rx * k * Math.cos(a), ry * k * Math.sin(a), z); }
+
+// The skin of a tapered elliptic shaft.
+function shaft(v, rx, ry, n, z0, z1, k0, k1, colour, phase = 0, o = {}) {
+  for (const f of ellFacets(rx, ry, n, phase)) {
+    const slope = ((rx + ry) / 2) * (k0 - k1) / Math.max(0.01, z1 - z0);
+    v.face([ellPoint(rx, ry, f.a0, k0, z0), ellPoint(rx, ry, f.a1, k0, z0), ellPoint(rx, ry, f.a1, k1, z1), ellPoint(rx, ry, f.a0, k1, z1)], colour, norm(Math.cos(f.am), Math.sin(f.am), slope));
+  }
+  if (o.cap) {
+    const ring = [];
+    for (let i = 0; i < n; i++) ring.push(ellPoint(rx, ry, (i / n) * Math.PI * 2 + phase, k1, z1));
+    v.face(ring, o.capColour || colour, UP);
+  }
+}
+
+// A ring ledge on an elliptic shaft (a floor line): a thin band sticking out.
+function ellRing(v, rx, ry, n, z, k, colour, phase = 0, t = 0.016, out = 0.006) {
+  for (const f of ellFacets(rx, ry, n, phase)) {
+    v.face([ellPoint(rx, ry, f.a0, k + out, z), ellPoint(rx, ry, f.a1, k + out, z), ellPoint(rx, ry, f.a1, k + out, z + t), ellPoint(rx, ry, f.a0, k + out, z + t)], colour, norm(Math.cos(f.am), Math.sin(f.am), 0.2));
+    v.face([ellPoint(rx, ry, f.a0, k, z + t), ellPoint(rx, ry, f.a1, k, z + t), ellPoint(rx, ry, f.a1, k + out, z + t), ellPoint(rx, ry, f.a0, k + out, z + t)], shade(colour, 1.06), UP);
+  }
+}
+
+// Window panels on the visible facets between angles a0..a1 (inset) and
+// heights zb..zt of a shaft whose radius scale at z is k(z).
+function ellPanels(v, rx, ry, n, z0, z1, k0, k1, zb, zt, colour, phase = 0, inset = 0.2) {
+  const k = (z) => k0 + (k1 - k0) * (z - z0) / Math.max(0.01, z1 - z0);
+  for (const f of ellFacets(rx, ry, n, phase)) {
+    const da = (f.a1 - f.a0) * inset, a0 = f.a0 + da, a1 = f.a1 - da;
+    const p = (a, z) => { const q = ellPoint(rx, ry, a, k(z) + 0.004, z); return q; };
+    v.m.poly([p(a0, zb), p(a1, zb), p(a1, zt), p(a0, zt)], colour, { flat: true });
+  }
+}
+
+function landmark(v, type, w, h, vr) {
+  switch (type) {
+    case 'salesforce': {
+      // Rounded glass column that tapers to a lantern crown.
+      const rx = w / 2 - 0.14, ry = h / 2 - 0.22, n = 14, ph = Math.PI / n;
+      const body = 3.5, top = 4.25;
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.04, C.pavement);
+      v.box(-0.9, -0.75, 0.9, 0.75, 0.04, 0.2, C.wallWhiteMid);
+      shaft(v, rx, ry, n, 0.04, body, 1, 0.94, FACADE[5].wall, ph);
+      for (let z = 0.44; z < body - 0.1; z += 0.4) ellRing(v, rx, ry, n, z, 1 - 0.06 * (z - 0.04) / (body - 0.04), C.wallWhiteMid, ph);
+      // window panels per floor on the visible facets
+      for (let z = 0.24, r = 0; z < body - 0.08; z += 0.2, r++) {
+        const k = 1 - 0.06 * (z - 0.04) / (body - 0.04);
+        ellPanels(v, rx, ry, n, 0.04, body, 1, 0.94, z + 0.01, z + 0.15, r % 2 ? C.glass : C.glassDim, ph, 0.16);
+      }
+      shaft(v, rx, ry, n, body, top, 0.94, 0.6, C.glassDim, ph, { cap: true, capColour: C.wallWhite });
+      // the lantern: a lit band near the top of the crown
+      ellPanels(v, rx, ry, n, body, top, 0.94, 0.6, top - 0.3, top - 0.12, C.windowDark, ph, 0.3);
+      return top + 0.01;
+    }
+    case 'transamerica': {
+      // A slender white pyramid with side wings, vertical window strips
+      // that follow the slopes, and a spire.
+      const b = 0.8, H = 3.0;
+      const s = (z) => b * (1 - z / H);
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.03, C.pavement);
+      // far faces first (they show beside the ridge), then the near ones
+      v.face([P(b, -b, 0), P(-b, -b, 0), P(0, 0, H)], shade(C.wallWhiteMid, 0.96), norm(0, -1, b / H));
+      v.face([P(-b, b, 0), P(-b, -b, 0), P(0, 0, H)], shade(C.wallWhiteMid, 0.9), norm(-1, 0, b / H));
+      // wings on the east and west faces
+      const wy = 0.3, wx = b + 0.14, wz = 1.15;
+      v.box(-wx, -wy, -b + 0.02, wy, 0.03, wz, C.wallWhiteMid);
+      v.face([P(-wx, -wy, wz), P(-b + 0.02, -wy, wz), P(-b + 0.02, wy, wz), P(-wx, wy, wz)], C.wallWhite, UP);
+      v.face([P(b - 0.02, -wy, 0.03), P(wx, -wy, 0.03), P(wx, wy, 0.03), P(b - 0.02, wy, 0.03)].map((p) => P(p.x, p.y, wz)), C.wallWhite, UP);
+      v.wallS(b - 0.02, wx, wy, 0.03, wz, C.wallWhiteMid);
+      v.wallE(-wy, wy, wx, 0.03, wz, shade(C.wallWhiteMid, 0.8));
+      // window strips on the south and east faces
+      const strips = [-0.74, -0.45, -0.15, 0.15, 0.45, 0.74];
+      const z0 = 0.14, z1 = 2.55;
+      strips.forEach((f, i) => {
+        const on = i % 3 !== 1;
+        for (let z = z0; z < z1; z += 0.11) {
+          if (v.glow && !(on && hash01(Math.imul(i + 3, 73856093) ^ Math.imul((z * 100) | 0, 19349663) ^ 5) < 0.6)) { v.winIndex++; continue; }
+          const k0 = f - 0.022 / s(z), k1 = f + 0.022 / s(z);
+          const ka = f - 0.022 / s(z + 0.08), kb = f + 0.022 / s(z + 0.08);
+          v.m.poly([P(k0 * s(z), s(z) + 0.004, z), P(k1 * s(z), s(z) + 0.004, z), P(kb * s(z + 0.08), s(z + 0.08) + 0.004, z + 0.08), P(ka * s(z + 0.08), s(z + 0.08) + 0.004, z + 0.08)], v.glow ? C.windowLit : C.windowDark, { flat: true });
+          v.m.poly([P(s(z) + 0.004, k0 * s(z), z), P(s(z) + 0.004, k1 * s(z), z), P(s(z + 0.08) + 0.004, kb * s(z + 0.08), z + 0.08), P(s(z + 0.08) + 0.004, ka * s(z + 0.08), z + 0.08)], v.glow ? C.windowLit : C.windowDark, { flat: true });
+          v.winIndex++;
+        }
+      });
+      // near faces are drawn over the strips' lower ends: rebuild the faces' unlit edge zones by drawing the near faces first next time
+      mast(v, 0, 0, H, 0.55);
+      return H + 0.55;
+    }
+    default: break;
+  }
+  return 0.5;
 }
