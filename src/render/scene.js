@@ -1,30 +1,888 @@
-// STUB — owned by the scene agent. See PLAN.md §4.
-// Owns the canvas, camera (pan/zoom), the render order, and input.
-import { drawTile, drawBuilding } from './draw.js';
-import { isoToScreen, TILE_W, TILE_H, MAP_W, MAP_H } from '../sim/core.js';
+// Scene: canvas, camera (pan/zoom), render order and input -> game commands.
+// Owned by the scene agent. See PLAN.md §Renderer.
+//
+// Coordinate spaces
+//   world   iso screen space from isoToScreen() in core.js, at zoom 1
+//   screen  CSS pixels inside the canvas (clientX - canvas rect left)
+//   tile    integer grid coordinates. The diamond of tile (tx,ty) is centered
+//           on isoToScreen(tx,ty) and covers the unit square around it, so the
+//           tile under a world point is round() of its fractional iso coords.
+//
+// Rendering order (painter's algorithm, back to front)
+//   1. sky/sea background (screen space)
+//   2. ground tiles, row by row (ty, then tx), only those inside the viewport
+//   3. data-view overlay tint (scene.overlay), under the buildings
+//   4. buildings sorted by x + y + h (footprint), sprites drawn by draw.js
+//   5. traffic agents
+//   6. selection outline, hover diamond and tool preview
+//
+// Input
+//   left drag   tool command on pointerup (click -> one tile, rect -> zoneRect
+//               or bulldozeRect, line -> buildRoadLine / zoneLine)
+//   wheel       zoom 0.5..2 around the cursor
+//   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
+//   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
+//
+// The module is DOM-free apart from the canvas and window listeners it binds,
+// so tests drive it with a fake canvas and synthetic events.
+
+import * as draw from './draw.js';
+import * as cityMod from '../sim/city.js';
+import {
+  isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, BUILDINGS, ZONE_COLOR,
+} from '../sim/core.js';
+
+export const ZOOM_MIN = 0.5;
+export const ZOOM_MAX = 2;
+
+export const OVERLAYS = Object.freeze(['none', 'power', 'water', 'landvalue', 'pollution', 'fire', 'police', 'traffic']);
+
+// Legend colours for the data views (the tint drawn on a tile is this colour
+// with an alpha that grows with the tile's value). Exported for the HUD.
+export const OVERLAY_COLORS = Object.freeze({
+  none: '#9aa7b5',
+  power: '#ffd84d',
+  water: '#4db8ff',
+  landvalue: '#58e07a',
+  pollution: '#d9503a',
+  fire: '#ff7a3d',
+  police: '#5b8cff',
+  traffic: '#ff4d6d',
+});
+
+// Per-tile city fields probed for each data view; the first array-like field
+// of length MAP_W*MAP_H wins. A name ending in '.x' reads city.x[name].
+// Names agreed with the sim: powerCover, waterCover, landValue, pollution and
+// serviceCover.fire / serviceCover.police (the latter via the '.x' form).
+export const OVERLAY_FIELDS = Object.freeze({
+  power: ['powerCover', 'powerGrid', 'powered', 'powerCoverage', 'powerMap'],
+  water: ['waterCover', 'watered', 'waterCoverage'],
+  landvalue: ['landValue', 'landvalue'],
+  pollution: ['pollution'],
+  fire: ['.fire', 'fireCoverage', 'fireCover', 'fire'],
+  police: ['.police', 'policeCoverage', 'policeCover', 'police'],
+  traffic: ['traffic', 'trafficDensity', 'congestion'],
+});
+
+const HW = TILE_W / 2;
+const HH = TILE_H / 2;
+const SKY = '#153350'; // sea around the map
+const HOVER_COLOR = 'rgba(255, 255, 255, 0.95)';
+const SELECT_COLOR = '#ffd84d';
+const FIT_COLOR = 'rgba(80, 230, 120, 0.45)';
+const BLOCKED_COLOR = 'rgba(240, 70, 70, 0.45)';
+const LINE_COLOR = 'rgba(230, 230, 230, 0.4)';
+// Tall sprites reach up from their base; keep buildings whose base is this
+// many tiles behind the viewport so their roofs still show.
+const SPRITE_MARGIN = Math.ceil(240 / TILE_H);
+const PAN_SPEED = 560; // CSS pixels per second for keyboard panning
+const KEY_PAN = Object.freeze({
+  ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
+  a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1],
+});
+
+const TOOL_BY_ID = new Map(TOOLS.map((t) => [t.id, t]));
+const WORLD_BOUNDS = Object.freeze({
+  minX: -MAP_H * HW, maxX: MAP_W * HW,
+  minY: -HH, maxY: (MAP_W + MAP_H - 1) * HH,
+});
+
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+// clamp() for a range that may be empty (lo > hi): use its midpoint then.
+const clampRange = (v, lo, hi) => (lo > hi ? (lo + hi) / 2 : clamp(v, lo, hi));
+const inMap = (x, y) => x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
+
+// All tiles on the 8-connected Bresenham line from (x0,y0) to (x1,y1),
+// inclusive. Used for the road preview; the sim draws the actual road.
+export function tileLine(x0, y0, x1, y1) {
+  const pts = [];
+  let x = x0, y = y0;
+  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+  let err = dx + dy;
+  for (;;) {
+    pts.push([x, y]);
+    if (x === x1 && y === y1) break;
+    const e2 = 2 * err;
+    if (e2 >= dy) { err += dy; x += sx; }
+    if (e2 <= dx) { err += dx; y += sy; }
+  }
+  return pts;
+}
+
+function isTextInput(el) {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  return /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName || '');
+}
+
+function claimKey(ev) {
+  ev.__claimed = true; // the HUD backs off keys the scene handled
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+}
 
 export class Scene {
   constructor(canvas, game, bus) {
     this.canvas = canvas;
     this.game = game;
     this.bus = bus;
-    this.camera = { x: 0, y: 0, zoom: 1 };
+    this.ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    this.camera = { x: 0, y: 0, zoom: 1 }; // world point at the viewport centre
     this.tool = 'inspect';
-    this.hover = { x: -1, y: -1 };
-    this.dragging = false;
+    this.overlay = 'none';
+    this.hover = { x: -1, y: -1 }; // tile under the cursor, (-1,-1) off-map
+    this.selected = null; // { x, y } tile picked with the inspect tool
+    this.frameCount = 0;
+    this.time = 0; // last frame time in ms (from frame())
+    this.dragging = false; // a tool drag is in progress
+    this.panning = false; // a camera drag is in progress
+
+    this._dpr = 1;
+    this._vw = 1;
+    this._vh = 1;
+    this._pointer = null; // last pointer position in canvas CSS px
+    this._drag = null;
+    this._pan = null;
+    this._keys = new Set();
+    this._space = false;
+    this._lastTime = null;
+    this._offs = [];
+
+    this._bind();
+    this.resize();
+    this.centerOn((MAP_W - 1) / 2, (MAP_H - 1) / 2);
   }
 
-  setTool(tool) { this.tool = tool; }
+  // ---------- public API ----------
 
-  // Center the camera on a tile.
+  // Set the active tool (id or TOOLS entry). Does not emit; selectTool() does.
+  setTool(tool) {
+    const id = typeof tool === 'string' ? tool : tool && tool.id;
+    if (!id || id === this.tool) return;
+    this.tool = id;
+    this._drag = null;
+    this.dragging = false;
+    if (id !== 'inspect') this.selected = null;
+  }
+
+  // Keyboard shortcut entry point: switches the tool and tells the HUD.
+  selectTool(tool) {
+    const id = typeof tool === 'string' ? tool : tool && tool.id;
+    if (!TOOL_BY_ID.has(id)) return;
+    this.setTool(id);
+    if (this.bus && typeof this.bus.emit === 'function') this.bus.emit('tool', { tool: id });
+  }
+
+  setOverlay(name) {
+    this.overlay = OVERLAYS.includes(name) ? name : 'none';
+  }
+
+  // Put the given tile at the centre of the viewport.
   centerOn(tx, ty) {
     const p = isoToScreen(tx, ty);
     this.camera.x = p.x;
     this.camera.y = p.y;
+    this._clampCamera();
+    this._updateHover();
   }
 
-  render() {}
+  // The canvas may be laid out (or re-laid-out) after construction, so
+  // every frame checks whether its CSS size changed.
+  _syncSize() {
+    const canvas = this.canvas;
+    if (!canvas) return;
+    if ((canvas.clientWidth || 0) !== this._vw || (canvas.clientHeight || 0) !== this._vh) this.resize();
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    if (dpr !== this._dpr) this.resize();
+  }
 
-  // Main loop calls this each frame; it renders and prunes hover state.
-  frame(timeMs) { this.render(); }
+  // Match the canvas backing store to its CSS size (times devicePixelRatio).
+  resize() {
+    const canvas = this.canvas;
+    if (!canvas) return;
+    const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+    let cw = canvas.clientWidth || 0;
+    let ch = canvas.clientHeight || 0;
+    if (!cw || !ch) { // not laid out yet: fall back to the current backing store
+      const old = this._dpr || 1;
+      cw = cw || (canvas.width ? canvas.width / old : 1);
+      ch = ch || (canvas.height ? canvas.height / old : 1);
+    }
+    this._dpr = dpr;
+    this._vw = Math.max(1, cw);
+    this._vh = Math.max(1, ch);
+    const w = Math.max(1, Math.round(this._vw * dpr));
+    const h = Math.max(1, Math.round(this._vh * dpr));
+    if (canvas.width !== w) canvas.width = w;
+    if (canvas.height !== h) canvas.height = h;
+  }
+
+  // Main-loop entry: pans with the keyboard, renders, counts the frame.
+  frame(timeMs) {
+    const now = Number.isFinite(timeMs) ? timeMs : 0;
+    const dt = this._lastTime == null ? 0 : clamp((now - this._lastTime) / 1000, 0, 0.1);
+    this._lastTime = now;
+    this._applyKeys(dt);
+    this.render(now);
+    this.frameCount++;
+  }
+
+  get viewWidth() { return this._vw; }
+  get viewHeight() { return this._vh; }
+
+  // ---------- coordinate helpers (also handy for the HUD) ----------
+
+  screenToWorld(sx, sy) {
+    const z = this.camera.zoom;
+    return {
+      x: (sx - this._vw / 2) / z + this.camera.x,
+      y: (sy - this._vh / 2) / z + this.camera.y,
+    };
+  }
+
+  worldToScreen(wx, wy) {
+    const z = this.camera.zoom;
+    return {
+      x: (wx - this.camera.x) * z + this._vw / 2,
+      y: (wy - this.camera.y) * z + this._vh / 2,
+    };
+  }
+
+  // Fractional tile coordinates of a canvas CSS pixel position.
+  screenToTile(sx, sy) {
+    const w = this.screenToWorld(sx, sy);
+    return screenToIso(w.x, w.y);
+  }
+
+  // Canvas CSS pixel position of a tile's diamond centre.
+  tileToScreen(tx, ty) {
+    const p = isoToScreen(tx, ty);
+    return this.worldToScreen(p.x, p.y);
+  }
+
+  // Integer tile under a canvas position, or { x: -1, y: -1 } off the map.
+  tileAtScreen(sx, sy) {
+    const t = this.screenToTile(sx, sy);
+    const x = Math.round(t.x), y = Math.round(t.y);
+    return inMap(x, y) ? { x, y } : { x: -1, y: -1 };
+  }
+
+  // ---------- camera ----------
+
+  // Multiply the zoom by `factor` while keeping the world point under
+  // canvas position (sx, sy) fixed.
+  zoomAt(sx, sy, factor) {
+    if (!(factor > 0)) return;
+    const cam = this.camera;
+    const before = this.screenToWorld(sx, sy);
+    cam.zoom = clamp(cam.zoom * factor, ZOOM_MIN, ZOOM_MAX);
+    const after = this.screenToWorld(sx, sy);
+    cam.x += before.x - after.x;
+    cam.y += before.y - after.y;
+    this._clampCamera();
+  }
+
+  zoomBy(factor) {
+    this.zoomAt(this._vw / 2, this._vh / 2, factor);
+  }
+
+  panBy(dx, dy) {
+    this.camera.x += dx;
+    this.camera.y += dy;
+    this._clampCamera();
+  }
+
+  // Keep the viewport over the map: the camera may move until the map's
+  // bounding box reaches the viewport edge (or to its centre when the map
+  // is smaller than the viewport).
+  _clampCamera() {
+    const cam = this.camera;
+    cam.zoom = clamp(cam.zoom, ZOOM_MIN, ZOOM_MAX);
+    const hx = this._vw / 2 / cam.zoom, hy = this._vh / 2 / cam.zoom;
+    cam.x = clampRange(cam.x, WORLD_BOUNDS.minX + hx, WORLD_BOUNDS.maxX - hx);
+    cam.y = clampRange(cam.y, WORLD_BOUNDS.minY + hy, WORLD_BOUNDS.maxY - hy);
+  }
+
+  // ---------- rendering ----------
+
+  render(timeMs = this.time) {
+    const ctx = this.ctx;
+    const city = this.game && this.game.city;
+    if (!ctx || !city) return;
+    if (Number.isFinite(timeMs)) this.time = timeMs;
+
+    this._syncSize();
+    const dpr = this._dpr, vw = this._vw, vh = this._vh;
+    const cam = this.camera, z = cam.zoom;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = SKY;
+    ctx.fillRect(0, 0, vw, vh);
+
+    // World transform: everything below is drawn in iso world coordinates.
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (vw / 2 - cam.x * z), dpr * (vh / 2 - cam.y * z));
+    const range = this._visibleRange();
+    this._drawTiles(city, range);
+    if (this.overlay !== 'none') this._drawOverlay(city, range);
+    this._drawBuildings(city, range);
+    this._drawTraffic(range);
+    this._drawCursor(range);
+
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
+  }
+
+  // Which tiles can touch the viewport. In tile space relative to the
+  // camera's tile (u = tx-cx, v = ty-cy) the viewport is the parallelogram
+  //   |u - v| <= a   (world x extent) and  |u + v| <= b   (world y extent)
+  // because world x = (tx-ty)*HW and world y = (tx+ty)*HH. a and b already
+  // include one tile of margin for the diamond's own extent.
+  _visibleRange() {
+    const z = this.camera.zoom;
+    const c = screenToIso(this.camera.x, this.camera.y);
+    const a = this._vw / z / TILE_W + 1;
+    const b = this._vh / z / TILE_H + 1;
+    return { cx: c.x, cy: c.y, a, b, r: (a + b) / 2 };
+  }
+
+  // Tile rows and columns to visit (clamped to the map).
+  static _rowSpan(range, ty) {
+    const v = ty - range.cy;
+    const lo = Math.max(v - range.a, -v - range.b);
+    const hi = Math.min(v + range.a, -v + range.b);
+    if (lo > hi) return null;
+    return [Math.max(0, Math.ceil(range.cx + lo)), Math.min(MAP_W - 1, Math.floor(range.cx + hi))];
+  }
+
+  static _tileVisible(range, tx, ty, margin = 0) {
+    const u = tx - range.cx, v = ty - range.cy;
+    return Math.abs(u - v) <= range.a + margin && Math.abs(u + v) <= range.b + margin;
+  }
+
+  _drawTiles(city, range) {
+    const ctx = this.ctx;
+    const terrain = city.terrain || [], zone = city.zone || [], road = city.road || [];
+    const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
+    const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const span = Scene._rowSpan(range, ty);
+      if (!span) continue;
+      const row = ty * MAP_W;
+      for (let tx = span[0]; tx <= span[1]; tx++) {
+        const i = row + tx;
+        draw.drawTile(ctx, (tx - ty) * HW, (tx + ty) * HH, terrain[i], zone[i] || 0, road[i] || 0);
+      }
+    }
+  }
+
+  _drawBuildings(city, range) {
+    const buildings = city.buildings || [];
+    if (!buildings.length || typeof draw.drawBuilding !== 'function') return;
+    const ctx = this.ctx;
+    const hx = this.hover.x, hy = this.hover.y;
+    const list = [];
+    for (const b of buildings) {
+      if (!b) continue;
+      const w = b.w || 1, h = b.h || 1;
+      // Closest footprint tile to the viewport centre decides visibility.
+      const px = clamp(range.cx, b.x, b.x + w - 1);
+      const py = clamp(range.cy, b.y, b.y + h - 1);
+      if (!Scene._tileVisible(range, px, py, SPRITE_MARGIN)) continue;
+      list.push(b);
+    }
+    // Back to front, by the front edge of the footprint (x + y + h; exact
+    // for the square footprints of the catalog, approximate for long ones).
+    list.sort((a, b) => (a.x + a.y + (a.h || 1)) - (b.x + b.y + (b.h || 1)));
+    const time = this.time / 1000;
+    for (const b of list) {
+      const w = b.w || 1, h = b.h || 1;
+      const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
+      const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
+      draw.drawBuilding(ctx, p.x, p.y, b, {
+        time, powered: b.powered, zone: b.zone, hovered,
+        zoom: this.camera.zoom,
+      });
+    }
+  }
+
+  _drawTraffic(range) {
+    const traffic = this.game && this.game.traffic;
+    if (!traffic || typeof draw.drawVehicle !== 'function') return;
+    const agents = traffic.agents || [];
+    if (!agents.length) return;
+    const ctx = this.ctx;
+    for (const a of agents) {
+      if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+      if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
+      const p = isoToScreen(a.x, a.y);
+      draw.drawVehicle(ctx, p.x, p.y, a);
+    }
+  }
+
+  // Per-tile values (0..max) for the active data view, or null when the city
+  // has no such field (the caller then draws a neutral tint).
+  _overlayValues(city, name) {
+    const fields = OVERLAY_FIELDS[name] || [];
+    for (const f of fields) {
+      let arr = city[f];
+      if (f.startsWith('.')) arr = city.serviceCover ? city.serviceCover[f.slice(1)] : undefined;
+      if (arr && typeof arr.length === 'number' && arr.length >= MAP_W * MAP_H) return arr;
+    }
+    if (name === 'traffic') {
+      const agents = this.game && this.game.traffic && this.game.traffic.agents;
+      if (agents && agents.length) {
+        const dens = new Float32Array(MAP_W * MAP_H);
+        for (const a of agents) {
+          if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+          const tx = Math.round(a.x), ty = Math.round(a.y);
+          if (inMap(tx, ty)) dens[ty * MAP_W + tx] += 1;
+        }
+        return dens;
+      }
+    }
+    return null;
+  }
+
+  _drawOverlay(city, range) {
+    const ctx = this.ctx;
+    const name = this.overlay;
+    const values = this._overlayValues(city, name);
+    const color = OVERLAY_COLORS[name] || OVERLAY_COLORS.none;
+    let max = 0;
+    if (values) {
+      for (let i = 0; i < values.length; i++) {
+        const v = values[i];
+        if (v > max) max = v;
+      }
+    }
+    ctx.fillStyle = color;
+    const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
+    const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const span = Scene._rowSpan(range, ty);
+      if (!span) continue;
+      const row = ty * MAP_W;
+      for (let tx = span[0]; tx <= span[1]; tx++) {
+        const v = values ? values[row + tx] : 0;
+        if (values && !(v > 0)) continue; // nothing to show on this tile
+        ctx.globalAlpha = values ? 0.18 + 0.55 * clamp(v / max, 0, 1) : 0.12;
+        diamondPath(ctx, (tx - ty) * HW, (tx + ty) * HH, 1);
+        ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // Selection, hover diamond and the tool preview, in world space.
+  _drawCursor(range) {
+    const ctx = this.ctx;
+    const lw = 2 / this.camera.zoom;
+    ctx.lineWidth = lw;
+    ctx.lineJoin = 'round';
+
+    const sel = this.selected;
+    if (sel && inMap(sel.x, sel.y)) {
+      diamondPath(ctx, (sel.x - sel.y) * HW, (sel.x + sel.y) * HH, 0.92);
+      ctx.strokeStyle = SELECT_COLOR;
+      ctx.setLineDash([]);
+      ctx.stroke();
+    }
+
+    const tool = TOOL_BY_ID.get(this.tool);
+    const drag = this._drag;
+    const hover = this.hover;
+    if (!tool) return;
+
+    if (drag && drag.tool === tool && drag.kind === 'rect') {
+      // Translucent zone-coloured (or red for bulldoze) rectangle.
+      const color = tool.zone ? ZONE_COLOR[tool.zone] : '#ff4a3d';
+      rectPath(ctx, Math.min(drag.x0, drag.x1), Math.min(drag.y0, drag.y1),
+        Math.abs(drag.x1 - drag.x0) + 1, Math.abs(drag.y1 - drag.y0) + 1);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.38;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = color;
+      ctx.setLineDash([]);
+      ctx.stroke();
+      return;
+    }
+    if (drag && drag.tool === tool && drag.kind === 'line') {
+      const color = tool.zone ? ZONE_COLOR[tool.zone] : '#e6e6e6';
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.45;
+      ctx.strokeStyle = color;
+      ctx.setLineDash([]);
+      for (const [tx, ty] of tileLine(drag.x0, drag.y0, drag.x1, drag.y1)) {
+        diamondPath(ctx, (tx - ty) * HW, (tx + ty) * HH, 0.95);
+        ctx.fill();
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      return;
+    }
+
+    if (!inMap(hover.x, hover.y)) return;
+    const sx = (hover.x - hover.y) * HW, sy = (hover.x + hover.y) * HH;
+    if (tool.kind === 'click' && tool.building) {
+      const def = BUILDINGS[tool.building] || { w: 1, h: 1 };
+      const w = def.w || 1, h = def.h || 1;
+      const fits = this._footprintFits(hover.x, hover.y, w, h)
+        && this._affordable(tool.cost);
+      rectPath(ctx, hover.x, hover.y, w, h);
+      ctx.fillStyle = fits ? FIT_COLOR : BLOCKED_COLOR;
+      ctx.globalAlpha = 1;
+      ctx.fill();
+      ctx.strokeStyle = fits ? '#50e678' : '#f04646';
+      ctx.setLineDash([]);
+      ctx.stroke();
+      if (fits && typeof draw.drawBuilding === 'function') {
+        // Ghost of the building on top of its footprint.
+        const c = isoToScreen(hover.x + (w - 1) / 2, hover.y + (h - 1) / 2);
+        ctx.globalAlpha = 0.55;
+        try {
+          draw.drawBuilding(ctx, c.x, c.y, { ...def, id: -1, type: tool.building, x: hover.x, y: hover.y, w, h, powered: true }, {
+            time: this.time / 1000, powered: true, hovered: false, preview: true, zoom: this.camera.zoom,
+          });
+        } catch (err) {
+          // The ghost is a synthetic record; a sprite that rejects it must
+          // not take the frame loop down.
+          if (typeof console !== 'undefined') console.warn('scene: building preview failed', err);
+        }
+        ctx.globalAlpha = 1;
+      }
+      return;
+    }
+    // Plain hover diamond; zone tools tint it in their colour.
+    if (tool.zone || tool.id === 'bulldoze') {
+      diamondPath(ctx, sx, sy, 0.95);
+      ctx.fillStyle = tool.zone ? ZONE_COLOR[tool.zone] : '#ff4a3d';
+      ctx.globalAlpha = 0.35;
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+    diamondPath(ctx, sx, sy, 0.92);
+    ctx.strokeStyle = HOVER_COLOR;
+    ctx.setLineDash([6 / this.camera.zoom, 4 / this.camera.zoom]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  // Can a w x h building stand with its back tile at (x, y)? Prefers the
+  // sim's canBuildAt; falls back to a local check against the stub city.
+  _footprintFits(x, y, w, h) {
+    const city = this.game && this.game.city;
+    if (!city) return false;
+    if (x < 0 || y < 0 || x + w > MAP_W || y + h > MAP_H) return false;
+    if (typeof cityMod.canBuildAt === 'function') {
+      try { return !!cityMod.canBuildAt(city, x, y, w, h); } catch { /* fall through */ }
+    }
+    const terrain = city.terrain || [], road = city.road || [];
+    for (let ty = y; ty < y + h; ty++) {
+      for (let tx = x; tx < x + w; tx++) {
+        const i = ty * MAP_W + tx;
+        if (terrain[i] === TILE.WATER || road[i]) return false;
+      }
+    }
+    for (const b of city.buildings || []) {
+      if (!b) continue;
+      const bw = b.w || 1, bh = b.h || 1;
+      if (x < b.x + bw && b.x < x + w && y < b.y + bh && b.y < y + h) return false;
+    }
+    return true;
+  }
+
+  _affordable(cost) {
+    const city = this.game && this.game.city;
+    if (!city || !Number.isFinite(cost) || !Number.isFinite(city.funds)) return true;
+    return city.funds >= cost;
+  }
+
+  // ---------- input ----------
+
+  _bind() {
+    const canvas = this.canvas, win = typeof window !== 'undefined' ? window : null;
+    if (!canvas || typeof canvas.addEventListener !== 'function') return;
+    this._on(canvas, 'pointerdown', (ev) => this._onPointerDown(ev));
+    this._on(canvas, 'pointermove', (ev) => this._onPointerMove(ev));
+    this._on(canvas, 'pointerup', (ev) => this._onPointerUp(ev, true));
+    this._on(canvas, 'pointercancel', (ev) => this._onPointerUp(ev, false));
+    this._on(canvas, 'pointerleave', (ev) => this._onPointerLeave(ev));
+    this._on(canvas, 'wheel', (ev) => this._onWheel(ev), { passive: false });
+    this._on(canvas, 'contextmenu', (ev) => ev.preventDefault && ev.preventDefault());
+    if (win) {
+      // Drags may end outside the canvas; keys and resize live on the window.
+      // Outside an active gesture the canvas listener is enough.
+      const active = (fn) => (ev) => { if (this._drag || this._pan) fn(ev); };
+      this._on(win, 'pointermove', active((ev) => this._onPointerMove(ev)));
+      this._on(win, 'pointerup', active((ev) => this._onPointerUp(ev, true)));
+      this._on(win, 'pointercancel', active((ev) => this._onPointerUp(ev, false)));
+      this._on(win, 'keydown', (ev) => this._onKeyDown(ev));
+      this._on(win, 'keyup', (ev) => this._onKeyUp(ev));
+      this._on(win, 'blur', () => this._resetInput());
+      this._on(win, 'resize', () => this.resize());
+    }
+  }
+
+  _on(target, type, fn, opts) {
+    target.addEventListener(type, fn, opts);
+    this._offs.push(() => target.removeEventListener(type, fn, opts));
+  }
+
+  destroy() {
+    for (const off of this._offs) off();
+    this._offs = [];
+  }
+
+  _eventPos(ev) {
+    const rect = typeof this.canvas.getBoundingClientRect === 'function' ? this.canvas.getBoundingClientRect() : null;
+    return {
+      x: (Number(ev.clientX) || 0) - (rect ? rect.left : 0),
+      y: (Number(ev.clientY) || 0) - (rect ? rect.top : 0),
+    };
+  }
+
+  _capture(ev) {
+    if (typeof this.canvas.setPointerCapture === 'function' && ev.pointerId != null) {
+      try { this.canvas.setPointerCapture(ev.pointerId); } catch { /* synthetic event */ }
+    }
+  }
+
+  _clampTile(pt) {
+    const t = this.screenToTile(pt.x, pt.y);
+    return { x: clamp(Math.round(t.x), 0, MAP_W - 1), y: clamp(Math.round(t.y), 0, MAP_H - 1) };
+  }
+
+  _updateHover() {
+    const p = this._pointer;
+    if (!p || p.x < 0 || p.y < 0 || p.x >= this._vw || p.y >= this._vh) {
+      this.hover.x = -1; this.hover.y = -1;
+      return;
+    }
+    const t = this.tileAtScreen(p.x, p.y);
+    this.hover.x = t.x;
+    this.hover.y = t.y;
+  }
+
+  _onPointerDown(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    const pt = this._eventPos(ev);
+    this._pointer = pt;
+    const button = Number(ev.button) || 0;
+    const tool = TOOL_BY_ID.get(this.tool);
+    const pan = button === 1 || button === 2
+      || (button === 0 && (this._space || (tool && tool.kind === 'pan')));
+    if (pan) {
+      claimKey(ev);
+      this._pan = { sx: pt.x, sy: pt.y };
+      this.panning = true;
+      this._capture(ev);
+      return;
+    }
+    if (button !== 0) return;
+    claimKey(ev);
+    this._updateHover();
+    const c = this._clampTile(pt);
+    const onMap = this.hover.x >= 0;
+    this._drag = {
+      kind: tool ? tool.kind : 'click', tool,
+      x0: c.x, y0: c.y, x1: c.x, y1: c.y, // tiles, clamped to the map
+      sx: pt.x, sy: pt.y, moved: false,
+      startOnMap: onMap, onMap, // pointer on the map at press / now
+    };
+    this.dragging = true;
+    this._capture(ev);
+  }
+
+  _onPointerMove(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    const pt = this._eventPos(ev);
+    if (this._pan) {
+      const z = this.camera.zoom;
+      this.panBy(-(pt.x - this._pan.sx) / z, -(pt.y - this._pan.sy) / z);
+      this._pan.sx = pt.x;
+      this._pan.sy = pt.y;
+      this._pointer = pt;
+      this._updateHover();
+      return;
+    }
+    this._pointer = pt;
+    this._updateHover();
+    const d = this._drag;
+    if (d) {
+      const c = this._clampTile(pt);
+      if (c.x !== d.x1 || c.y !== d.y1) d.moved = true;
+      d.x1 = c.x;
+      d.y1 = c.y;
+      d.onMap = this.hover.x >= 0;
+    }
+  }
+
+  _onPointerUp(ev, commit) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    if (this._pan) {
+      this._pan = null;
+      this.panning = false;
+    }
+    const d = this._drag;
+    if (!d) return;
+    this._drag = null;
+    this.dragging = false;
+    if (commit) this._commitDrag(d);
+  }
+
+  _onPointerLeave(ev) {
+    if (this._drag || this._pan) return; // captured: keep the last position
+    this._pointer = null;
+    this.hover.x = -1;
+    this.hover.y = -1;
+  }
+
+  // Turn a finished tool drag into game commands. Tiles are clamped to the
+  // map, so a rect/line drag is applied to its intersection with the map;
+  // a gesture that never touched the map does nothing.
+  _commitDrag(d) {
+    const game = this.game;
+    if (!game || !d.tool) return;
+    const tool = d.tool;
+    if (tool.kind === 'click') {
+      if (!d.onMap) return;
+      if (tool.id === 'inspect' || !tool.building) {
+        this.selected = { x: d.x1, y: d.y1 };
+        return;
+      }
+      if (typeof game.placeBuilding === 'function') game.placeBuilding(tool.building, d.x1, d.y1);
+      return;
+    }
+    if (!d.startOnMap && !d.onMap) return;
+    if (tool.kind === 'rect') {
+      const x = Math.min(d.x0, d.x1), y = Math.min(d.y0, d.y1);
+      const w = Math.abs(d.x1 - d.x0) + 1, h = Math.abs(d.y1 - d.y0) + 1;
+      if (tool.zone) {
+        if (typeof game.zoneRect === 'function') game.zoneRect(x, y, w, h, tool.zone);
+      } else if (typeof game.bulldozeRect === 'function') {
+        game.bulldozeRect(x, y, w, h);
+      }
+      return;
+    }
+    if (tool.kind === 'line') {
+      if (tool.zone) {
+        if (typeof game.zoneLine === 'function') game.zoneLine(d.x0, d.y0, d.x1, d.y1, tool.zone);
+      } else if (typeof game.buildRoadLine === 'function') {
+        game.buildRoadLine(d.x0, d.y0, d.x1, d.y1);
+      }
+    }
+  }
+
+  _onWheel(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    claimKey(ev);
+    const pt = this._eventPos(ev);
+    this._pointer = pt;
+    const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
+    const dy = (Number(ev.deltaY) || 0) * unit;
+    this.zoomAt(pt.x, pt.y, Math.exp(-dy * 0.002));
+    this._updateHover();
+  }
+
+  _onKeyDown(ev) {
+    if (ev.defaultPrevented) return;
+    if (isTextInput(ev.target)) return;
+    if (ev.ctrlKey || ev.metaKey || ev.altKey) return;
+    const k = ev.key;
+    if (k == null) return;
+    if (k === ' ') {
+      // Space is also the HUD's pause key (its listener runs after ours and
+      // yields to claimed keys), so only remember it as a pan modifier.
+      this._space = true;
+      return;
+    }
+    const lk = k.length === 1 ? k.toLowerCase() : k;
+    if (KEY_PAN[lk]) {
+      this._keys.add(lk);
+      claimKey(ev);
+      return;
+    }
+    if (k === '+' || k === '=' || k === 'Add') {
+      this.zoomBy(1.25);
+      claimKey(ev);
+      return;
+    }
+    if (k === '-' || k === '_' || k === 'Subtract') {
+      this.zoomBy(1 / 1.25);
+      claimKey(ev);
+      return;
+    }
+    if (k === 'Escape') {
+      this._drag = null;
+      this.dragging = false;
+      this.selected = null;
+      return;
+    }
+    if (/^[0-9]$/.test(k)) {
+      const tool = TOOLS[(Number(k) + 9) % 10]; // 1..9 -> 0..8, 0 -> 9
+      if (tool) {
+        this.selectTool(tool.id);
+        claimKey(ev);
+      }
+    }
+  }
+
+  _onKeyUp(ev) {
+    const k = ev.key;
+    if (k === ' ') this._space = false;
+    if (k && k.length === 1) this._keys.delete(k.toLowerCase());
+    else this._keys.delete(k);
+  }
+
+  _resetInput() {
+    this._keys.clear();
+    this._space = false;
+    this._pan = null;
+    this.panning = false;
+    this._drag = null;
+    this.dragging = false;
+  }
+
+  _applyKeys(dt) {
+    if (!this._keys.size || dt <= 0) return;
+    let dx = 0, dy = 0;
+    for (const k of this._keys) {
+      const d = KEY_PAN[k];
+      if (d) { dx += d[0]; dy += d[1]; }
+    }
+    if (!dx && !dy) return;
+    const len = Math.hypot(dx, dy) || 1;
+    const step = PAN_SPEED * this.camera.zoom * dt;
+    this.panBy((dx / len) * step, (dy / len) * step);
+    this._updateHover();
+  }
+}
+
+// Diamond (k = 1: the full tile) centered on (sx, sy) in world space.
+function diamondPath(ctx, sx, sy, k = 1) {
+  ctx.beginPath();
+  ctx.moveTo(sx, sy - HH * k);
+  ctx.lineTo(sx + HW * k, sy);
+  ctx.lineTo(sx, sy + HH * k);
+  ctx.lineTo(sx - HW * k, sy);
+  ctx.closePath();
+}
+
+// Footprint parallelogram of the w x h tile rectangle whose back tile is (x, y).
+function rectPath(ctx, x, y, w, h) {
+  const a = isoToScreen(x - 0.5, y - 0.5);
+  const b = isoToScreen(x + w - 0.5, y - 0.5);
+  const c = isoToScreen(x + w - 0.5, y + h - 0.5);
+  const d = isoToScreen(x - 0.5, y + h - 0.5);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.lineTo(c.x, c.y);
+  ctx.lineTo(d.x, d.y);
+  ctx.closePath();
 }
