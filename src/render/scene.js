@@ -471,6 +471,7 @@ export class Scene {
     this._drawBuildings(city, range);
     this._drawTraffic(range);
     this._drawNight(range);
+    this._drawWindowGlow(city, range);
     this._drawCursor(range);
 
     // Blit at the integer art scale with nearest-neighbour sampling.
@@ -654,6 +655,23 @@ export class Scene {
         night: this.nightAmount(), abandoned: b.abandoned,
         zoom: this.camera.zoom,
       });
+    }
+  }
+
+  // Lit windows are painted again above the night shade, so the lights of
+  // a powered building stay bright while its walls darken.
+  _drawWindowGlow(city, range) {
+    if (!(this.nightAmount() > 0) || typeof this._draw.drawBuildingGlow !== 'function') return;
+    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const buildings = city.buildings || [];
+    for (const b of buildings) {
+      if (!b || b.abandoned || !b.powered) continue;
+      const w = b.w || 1, h = b.h || 1;
+      const px = clamp(range.cx, b.x, b.x + w - 1);
+      const py = clamp(range.cy, b.y, b.y + h - 1);
+      if (!Scene._tileVisible(range, px, py, SPRITE_MARGIN)) continue;
+      const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
+      this._draw.drawBuildingGlow(ctx, p.x, p.y, b, { time: this.time / 1000, night: this.nightAmount(), powered: true, abandoned: false, zoom: this.camera.zoom });
     }
   }
 

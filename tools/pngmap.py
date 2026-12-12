@@ -28,6 +28,7 @@ PALETTE = {
     'outline': '#1f1f26', 'zoneResidential': '#3f9e4d', 'zoneCommercial': '#2f6fd0', 'zoneIndustrial': '#d2a018',
 }
 NAME = {v.lower(): k for k, v in PALETTE.items()}
+PALETTE_COLORS = set(NAME)
 
 
 def decode(path):
@@ -95,14 +96,24 @@ def main():
             name = NAME.get(colour, 'OFF-PALETTE' if colour not in ('#153350',) else 'sky')
             if name == 'OFF-PALETTE': off += n
             print(f'{colour} {name:14s} {100 * n / total:5.1f}%')
-        print(f'off-palette: {100 * off / total:.1f}% of sampled pixels (buildings/vehicles still use old colours)')
+        print(f'off-palette: {100 * off / total:.1f}% of sampled pixels (shadows, night shade, anti-aliasing)')
     elif cmd == 'map':
         x0, y0, mw, mh = map(int, sys.argv[3:7])
         step = int(sys.argv[7]) if len(sys.argv) > 7 else 1
         chars = {'#6ab04c': '.', '#5e9d42': ',', '#4a90d9': '~', '#3d7a3a': 'f', '#356b33': 'F', '#e8d5a3': 's', '#9a9a9a': 'r',
                  '#5b5b60': '#', '#77777c': '=', '#e9d56b': '-', '#6b4a2b': 't', '#5a9a4f': 'L', '#356b33': 'D', '#9cc8ee': 'w', '#3d7fc2': 'v', '#2f6aa8': 'p', '#d9c28b': 'x', '#7d7d7d': 'k', '#b5b5b5': 'K', '#b5453a': 'r', '#d8b24a': 'g', '#f7f3ea': 'W', '#5f9a8c': 'c', '#153350': ' ', '#3f9e4d': 'R', '#2f6fd0': 'C', '#d2a018': 'I'}
+        # Unknown palette colours are drawn as a letter by colour family, so
+        # buildings, vehicles and zone strips are told apart in the map:
+        # walls/roofs #, glass/water-blue b, outlines o, lit windows/warm w,
+        # roads/curbs =, everything else ?.
+        def family(colour):
+            r, g, b = int(colour[1:3], 16), int(colour[3:5], 16), int(colour[5:7], 16)
+            if r > 200 and g > 180 and b < 140: return 'w'
+            if b > r + 30 and b > g + 30: return 'b'
+            if r < 60 and g < 60 and b < 80: return 'o'
+            return '#'
         for y in range(y0, y0 + mh, step):
-            print(''.join(chars.get(pixel(img, x, y)[0], '?') for x in range(x0, x0 + mw, step)))
+            print(''.join(chars.get(pixel(img, x, y)[0]) or family(pixel(img, x, y)[0]) for x in range(x0, x0 + mw, step)))
     elif cmd == 'edge':
         x0, y0, ew, eh = map(int, sys.argv[3:7])
         for y in range(y0, y0 + eh):

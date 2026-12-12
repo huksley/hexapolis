@@ -1026,6 +1026,7 @@ function spriteOpts(b, opts, type, spec) {
   const variant = Math.floor(hash01(key0) * 4);
   const o = {
     type, w, h, era, density, night, powered, abandoned,
+    glow: !!opts.glow, // only the lit windows (drawn again above the night shade)
     hovered: !!opts.hovered,
     time, variant, seed: hash01(key0 + 7), salt: TYPE_SALT[type] || 0,
     detail: detailOn(),
@@ -1040,7 +1041,7 @@ function spriteOpts(b, opts, type, spec) {
 
 function spriteKey(o) {
   return [o.type, o.w, o.h, o.era, o.density, o.night ? 1 : 0, o.powered ? 1 : 0, o.abandoned ? 1 : 0,
-    o.hovered ? 1 : 0, o.variant, o.phase, o.detail ? 1 : 0].join('|');
+    o.hovered ? 1 : 0, o.variant, o.phase, o.detail ? 1 : 0, o.glow ? 1 : 0].join('|');
 }
 
 // Paint one building sprite: { buf, ax, ay } with (ax, ay) = footprint centre.
@@ -1052,7 +1053,9 @@ export function renderBuildingPixels(b, opts = {}) {
   const W = Math.ceil(16 * (o.w + o.h)) + 12, H = Math.ceil(8 * (o.w + o.h)) + rise + 12;
   const ax = W / 2, ay = H - Math.ceil(4 * (o.w + o.h)) - 5;
   const buf = new PixBuf(W, H, ax, ay);
-  buf.map = o.dim ? dimColour : null;
+  // The glow layer keeps only the lit window colour; everything else is
+  // transparent so the night shade underneath stays visible.
+  buf.map = o.glow ? (c) => (c === C.windowLit ? c : 'rgba(0,0,0,0)') : o.dim ? dimColour : null;
   // ground shadow (translucent), then the body, its outline and details
   if (o.detail && type !== 'tree' && type !== 'park') shadow(buf, 0, 0, o.w - 0.25, o.h - 0.25, type === 'wind' || type === 'watertower' ? 1 : 2);
   DRAW[type](buf, { ...o, phase: o.phase01 });
@@ -1096,6 +1099,14 @@ function spriteFor(key, paint) {
     paintCount++;
   }
   return cv;
+}
+
+// The lit windows of a building alone, to be drawn after the night shade so
+// the lights stay bright at night. Same arguments as drawBuilding; draws
+// nothing unless opts.night is set and the building is powered and occupied.
+export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
+  if (!b || !(opts.night > 0.4) || opts.powered === false || opts.abandoned === true) return;
+  drawBuilding(ctx, sx, sy, b, { ...opts, glow: true });
 }
 
 // Draw a building. (sx, sy) = centre of its footprint in world units (the
