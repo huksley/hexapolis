@@ -287,6 +287,10 @@ export function budgetRowClass(row) {
   return row?.kind === 'bad' ? 'is-bad' : row?.kind === 'good' ? 'is-good' : '';
 }
 
+import {
+  DEFAULT_SETTINGS, SETTINGS_META, loadSettings, saveSettings,
+} from './settings.js';
+
 export class Hud {
   constructor(root, game, bus) {
     this.root = root;
@@ -297,6 +301,7 @@ export class Hud {
     this.activeTool = null;
     this.notes = [];
     this.monthly = null; // last month report { month, year, income, expenses, net }
+    this.settings = loadSettings(); // player settings, persisted in localStorage
     this.maxNotes = 4;
     this.toastMs = 3200;
     this._offs = [];
@@ -324,10 +329,14 @@ export class Hud {
       budget: q('.js-budget'), notes: q('.js-notes'), toasts: q('.js-toasts'),
       views: q('.js-views'), legend: q('.js-legend'), coach: q('.js-coach'),
       coachSteps: q('.js-coach-steps'), coachOk: q('.js-coach-ok'),
+      gear: q('.js-gear'), settings: q('.js-settings'), settingsBody: q('.js-settings-body'),
+      settingsReset: q('.js-settings-reset'), settingsClose: q('.js-settings-close'),
     };
 
     this._buildToolbar();
     this._buildSpeed();
+    this._buildSettings();
+    this.applySettings();
     this._buildViews();
     this._buildCoach();
     this.ui.mute.addEventListener('mousedown', (e) => e.preventDefault());
@@ -369,6 +378,7 @@ export class Hud {
           <span class="hud-date js-date">—</span>
           <div class="hud-speed js-speed" role="group" aria-label="Game speed"></div>
           <button class="hud-btn hud-mute js-mute" type="button" title="Mute audio (M)" aria-pressed="false">🔇</button>
+          <button class="hud-btn hud-gear js-gear" type="button" title="Settings" aria-haspopup="dialog" aria-expanded="false">⚙️</button>
         </div>
       </header>
       <nav class="hud-toolbar js-toolbar" aria-label="Build tools"></nav>
@@ -388,6 +398,14 @@ export class Hud {
       </section>
       <div class="hud-views js-views" role="group" aria-label="Data views"></div>
       <section class="hud-legend js-legend" hidden aria-live="polite"></section>
+      <section class="hud-settings js-settings" role="dialog" aria-label="Settings" hidden>
+        <h3>
+          <span>Settings</span>
+          <button class="hud-btn js-settings-close" type="button" title="Close (Esc)" aria-label="Close settings">✕</button>
+        </h3>
+        <div class="js-settings-body"></div>
+        <button class="hud-btn hud-btn-ghost js-settings-reset" type="button">Reset to defaults</button>
+      </section>
       <section class="hud-coach js-coach" hidden aria-label="Getting started">
         <h3>Welcome, mayor — three steps to your first houses</h3>
         <ol class="js-coach-steps"></ol>
@@ -676,6 +694,76 @@ export class Hud {
     this.ui.mute.setAttribute('aria-pressed', muted ? 'true' : 'false');
     this.ui.mute.title = muted ? 'Unmute audio (M)' : 'Mute audio (M)';
     this.ui.mute.textContent = muted ? '🔈' : '🔇';
+  }
+
+  // ---------- settings ----------
+
+  // One checkbox per entry of SETTINGS_META, saved on every change.
+  _buildSettings() {
+    this.ui.gear.addEventListener('click', () => this._showSettings(this.ui.settings.hidden));
+    this.ui.settingsClose.addEventListener('click', () => this._showSettings(false));
+    // Clicking the backdrop (the sheet itself, outside the card) closes it.
+    this.ui.settings.addEventListener('mousedown', (e) => { if (e.target === this.ui.settings) this._showSettings(false); });
+    this.ui.settingsReset.addEventListener('click', () => this._resetSettings());
+    const body = this.ui.settingsBody;
+    for (const meta of SETTINGS_META) {
+      const row = document.createElement('label');
+      row.className = 'hud-setting';
+      row.innerHTML = `<input type="checkbox" data-setting="${escapeHtml(meta.id)}"><span><b>${escapeHtml(meta.label)}</b><small>${escapeHtml(meta.hint)}</small></span>`;
+      body.appendChild(row);
+    }
+    body.addEventListener('change', (e) => {
+      const id = e.target.dataset.setting;
+      if (id) this._changeSetting(id, e.target.checked);
+    });
+  }
+
+  // Push the settings into the audio engine and the scene. The scene may
+  // not exist yet on first mount; main.js calls this again once it does.
+  applySettings() {
+    const s = this.settings;
+    const audio = typeof window !== 'undefined' ? window.citysim?.audio : null;
+    if (audio) {
+      if (typeof audio.setMusicEnabled === 'function') audio.setMusicEnabled(s.music);
+      if (typeof audio.setSfxEnabled === 'function') audio.setSfxEnabled(s.sfx);
+    }
+    document.body.classList.toggle('low-detail', s.gear === false);
+    const scene = typeof window !== 'undefined' ? window.citysim?.scene : null;
+    if (scene) {
+      if (typeof scene.setDayNight === 'function') scene.setDayNight(s.dayNight);
+      if (typeof scene.setShowGrid === 'function') scene.setShowGrid(s.showGrid);
+      if (typeof scene.setDetail === 'function') scene.setDetail(s.gear);
+    }
+    for (const meta of SETTINGS_META) {
+      const box = this.ui.settingsBody.querySelector(`[data-setting="${meta.id}"]`);
+      if (box) box.checked = s[meta.id] !== false;
+    }
+  }
+
+  _changeSetting(id, value) {
+    if (!id || typeof this.settings[id] === 'undefined') return;
+    this.settings = { ...this.settings, [id]: !!value };
+    saveSettings(this.settings);
+    this.applySettings();
+  }
+
+  _resetSettings() {
+    this.settings = { ...DEFAULT_SETTINGS };
+    saveSettings(this.settings);
+    this.applySettings();
+  }
+
+  _showSettings(on) {
+    const panel = this.ui.settings;
+    if (!panel) return;
+    panel.hidden = !on;
+    this.ui.gear.setAttribute('aria-expanded', on ? 'true' : 'false');
+    this.ui.gear.classList.toggle('is-active', on);
+    if (on) this.applySettings();
+  }
+
+  _toggleSettings() {
+    this._showSettings(this.ui.settings.hidden);
   }
 
   _toggleMute() {

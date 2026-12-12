@@ -67,3 +67,6 @@ requestAnimationFrame(loop);
 
 // Exposed for headless smoke checks and tinkering in the console.
 window.citysim = { game, scene, hud, audio, bus };
+// Player settings (music, sound, shadows, day/night, grid) reach the audio
+// engine and the scene now that both exist.
+hud.applySettings();

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TILE, ZONE, BUILDINGS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
 import {
   drawTile, drawBuilding, drawVehicle, drawTileShade, normalizeZone, setAnimTime,
+  setGridVisible, setDetail,
 } from '../src/render/draw.js';
 
 // Mock 2D context: records every call and every property assignment
@@ -80,7 +81,31 @@ test('zoning accepts numbers and zone strings, and tints the tile', () => {
   assert.equal(normalizeZone(7), null);
 });
 
+test('tile grid and shadows are player settings (grid off, shadows on by default)', () => {
+  // Outline = stroke after the tile fill: off by default, on when switched on.
+  const strokes = () => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, false); return m.count('stroke'); };
+  setGridVisible(false);
+  assert.equal(strokes(), 0, 'no outline by default');
+  setGridVisible(true);
+  assert.ok(strokes() >= 1, 'outline drawn with the grid on');
+  setGridVisible(false);
+  // Shadows: a building paints a ground shadow when detail is on, none when off.
+  const shadowFills = () => {
+    const m = mockCtx();
+    drawBuilding(m.ctx, 100, 100, { type: 'house', density: 1 }, { time: 0, powered: true });
+    return m.styles().filter((c) => c === 'rgba(20,30,20,0.28)').length;
+  };
+  setDetail(true);
+  const withDetail = shadowFills();
+  setDetail(false);
+  const without = shadowFills();
+  setDetail(true);
+  assert.ok(withDetail >= 1, 'shadow painted with detail on');
+  assert.ok(without < withDetail, 'shadow skipped with detail off');
+});
+
 test('roads draw asphalt and a lane marking; neighbors orient the dashes', () => {
+  setGridVisible(true); // the helper below strips the outline from the path
   const plain = mockCtx();
   drawTile(plain.ctx, 0, 0, TILE.GRASS, 0, true);
   assert.ok(plain.count('fill') >= 3, 'curb, asphalt, lane');

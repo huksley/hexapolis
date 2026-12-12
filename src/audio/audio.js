@@ -159,7 +159,9 @@ export class AudioEngine {
   constructor(bus, { seed = 7 } = {}) {
     this.bus = bus;
     this.started = false;
-    this.muted = false;
+    this.muted = false;       // everything off (the mute button)
+    this.musicOn = true;      // town theme
+    this.sfxOn = true;        // build/demolish/alert/month effects
     this.volume = 1;
     this.mood = 'calm';
 
@@ -236,10 +238,16 @@ export class AudioEngine {
       const reverb = ctx.createGain();
       reverb.gain.value = 0.3;
       reverb.connect(convolver);
-      convolver.connect(master);
+      convolver.connect(comp);
+
+      // Effects get their own gain so the music switch leaves them alone.
+      const sfx = ctx.createGain();
+      sfx.gain.value = MASTER_GAIN * this.volume;
+      sfx.connect(comp);
 
       this.ctx = ctx;
       this.master = master;
+      this.sfxGain = sfx;
       this.comp = comp;
       this.reverb = reverb;
       this._noiseBuf = this._noiseBuffer(ctx, 0.3);
@@ -251,6 +259,7 @@ export class AudioEngine {
       // Half-built graph: throw it away so a later call can retry.
       this.ctx = null;
       this.master = null;
+      this.sfxGain = null;
       this.comp = null;
       this.reverb = null;
       this._noiseBuf = null;
@@ -276,6 +285,7 @@ export class AudioEngine {
     } catch { /* ignore */ }
     this.ctx = null;
     this.master = null;
+    this.sfxGain = null;
     this.comp = null;
     this.reverb = null;
     this._noiseBuf = null;
@@ -336,6 +346,25 @@ export class AudioEngine {
     return this.muted;
   }
 
+  // Music and effects have their own switches (player settings). The mute
+  // button still silences everything at once.
+  setMusicEnabled(on) {
+    this.musicOn = on !== false;
+    this._applyGain();
+    return this.musicOn;
+  }
+
+  setSfxEnabled(on) {
+    this.sfxOn = on !== false;
+    this._applyGain();
+    return this.sfxOn;
+  }
+
+  // Which sound groups are currently audible.
+  enabled() {
+    return { music: !this.muted && this.musicOn, sfx: !this.muted && this.sfxOn };
+  }
+
   // 'calm' (default), 'busy' (light percussion, faster arpeggio) or
   // 'night' (sparser, an octave lower). Unknown names fall back to 'calm'.
   setMood(mood) {
@@ -344,16 +373,25 @@ export class AudioEngine {
   }
 
   _targetGain() {
-    return this.muted ? 0 : this.volume * MASTER_GAIN;
+    return this.muted || !this.musicOn ? 0 : this.volume * MASTER_GAIN;
   }
 
   _applyGain() {
     if (!this.master || !this.ctx) return;
-    const v = this._targetGain();
+    const music = this._targetGain();
+    const sfx = this.muted || !this.sfxOn ? 0 : this.volume * MASTER_GAIN;
+    this._setGain(this.master.gain, music);
+    if (this.sfxGain) this._setGain(this.sfxGain.gain, sfx);
+  }
+
+  // Ramp when the audio clock runs (no clicks); write directly when it is
+  // suspended, because a scheduled ramp only starts once the clock moves.
+  _setGain(param, v) {
     try {
-      this.master.gain.setTargetAtTime(v, this.ctx.currentTime, 0.03);
+      if (this.ctx.state === 'running') param.setTargetAtTime(v, this.ctx.currentTime, 0.03);
+      else param.value = v;
     } catch {
-      try { this.master.gain.value = v; } catch { /* ignore */ }
+      try { param.value = v; } catch { /* ignore */ }
     }
   }
 
@@ -451,6 +489,7 @@ export class AudioEngine {
 
   // Rate-limited dispatcher: at most MAX_SFX_PER_SEC effects per second.
   _sfx(name) {
+    if (!this.sfxOn || this.muted) return;
     if (!this._allowSfx()) return;
     try {
       if (name === 'built') this._sfxBuilt();
@@ -464,6 +503,7 @@ export class AudioEngine {
 
   _sfxAlert(payload) {
     if (!payload || payload.level !== 'bad') return; // only real trouble warns
+    if (!this.sfxOn || this.muted) return;
     if (!this._allowSfx()) return;
     try {
       const t = this.ctx.currentTime;
@@ -488,31 +528,31 @@ export class AudioEngine {
   _sfxBuilt() {
     const t = this.ctx.currentTime;
     const jitter = 0.96 + this._rng() * 0.08; // a little variation
-    this._noise({ time: t, dur: 0.07, gain: 0.35, filter: 1400, filterType: 'bandpass', q: 1.2 });
-    this._tone({ type: 'sine', freq: 210 * jitter, freqEnd: 150 * jitter, time: t, dur: 0.12, gain: 0.4, attack: 0.002 });
-    this._tone({ type: 'triangle', freq: 105 * jitter, time: t, dur: 0.09, gain: 0.18, attack: 0.002, filter: 600 });
+    this._noise({ sfx: true, time: t, dur: 0.07, gain: 0.35, filter: 1400, filterType: 'bandpass', q: 1.2 });
+    this._tone({ sfx: true, type: 'sine', freq: 210 * jitter, freqEnd: 150 * jitter, time: t, dur: 0.12, gain: 0.4, attack: 0.002 });
+    this._tone({ sfx: true, type: 'triangle', freq: 105 * jitter, time: t, dur: 0.09, gain: 0.18, attack: 0.002, filter: 600 });
   }
 
   // Lower crunch: filtered noise plus a sine dropping in pitch.
   _sfxDemolished() {
     const t = this.ctx.currentTime;
-    this._noise({ time: t, dur: 0.28, gain: 0.4, filter: 700, filterType: 'lowpass', q: 0.8 });
-    this._noise({ time: t + 0.02, dur: 0.18, gain: 0.25, filter: 250, filterType: 'lowpass' });
-    this._tone({ type: 'sine', freq: 130, freqEnd: 45, time: t, dur: 0.25, gain: 0.35, attack: 0.004 });
+    this._noise({ sfx: true, time: t, dur: 0.28, gain: 0.4, filter: 700, filterType: 'lowpass', q: 0.8 });
+    this._noise({ sfx: true, time: t + 0.02, dur: 0.18, gain: 0.25, filter: 250, filterType: 'lowpass' });
+    this._tone({ sfx: true, type: 'sine', freq: 130, freqEnd: 45, time: t, dur: 0.25, gain: 0.35, attack: 0.004 });
   }
 
   // Rising two-note chime (C5 then G5) with a quiet octave sparkle.
   _sfxLevelup() {
     const t = this.ctx.currentTime;
-    this._tone({ type: 'sine', freq: midiToFreq(72), time: t, dur: 0.7, gain: 0.22, wet: true });
-    this._tone({ type: 'sine', freq: midiToFreq(79), time: t + 0.13, dur: 0.9, gain: 0.22, wet: true });
-    this._tone({ type: 'sine', freq: midiToFreq(84), time: t + 0.13, dur: 0.6, gain: 0.08, wet: true });
+    this._tone({ sfx: true, type: 'sine', freq: midiToFreq(72), time: t, dur: 0.7, gain: 0.22, wet: true });
+    this._tone({ sfx: true, type: 'sine', freq: midiToFreq(79), time: t + 0.13, dur: 0.9, gain: 0.22, wet: true });
+    this._tone({ sfx: true, type: 'sine', freq: midiToFreq(84), time: t + 0.13, dur: 0.6, gain: 0.08, wet: true });
   }
 
   // The month tick is deliberately almost inaudible.
   _sfxMonth() {
     const t = this.ctx.currentTime;
-    this._noise({ time: t, dur: 0.04, gain: 0.08, filter: 6000, filterType: 'highpass' });
+    this._noise({ sfx: true, time: t, dur: 0.04, gain: 0.08, filter: 6000, filterType: 'highpass' });
   }
 
   // ---- low-level voices ---------------------------------------------------
@@ -524,7 +564,7 @@ export class AudioEngine {
     const {
       type = 'sine', freq = 440, freqEnd = 0, time = 0, dur = 0.3,
       gain = 0.1, attack = 0.004, filter = 0, filterType = 'lowpass',
-      wet = false, pan = 0,
+      wet = false, pan = 0, sfx = false,
     } = opts;
     const t0 = Math.max(time, ctx.currentTime);
     const osc = ctx.createOscillator();
@@ -547,7 +587,7 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(Math.max(0.0002, gain), t0 + attack);
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.max(attack + 0.01, dur));
     node.connect(g);
-    this._route(g, wet, pan);
+    this._route(g, wet, pan, sfx ? this.sfxGain : this.master);
 
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
@@ -559,7 +599,7 @@ export class AudioEngine {
     if (!ctx || !this.master || !this._noiseBuf) return;
     const {
       time = 0, dur = 0.1, gain = 0.1, filter = 1000,
-      filterType = 'bandpass', q = 1, wet = false,
+      filterType = 'bandpass', q = 1, wet = false, sfx = false,
     } = opts;
     const t0 = Math.max(time, ctx.currentTime);
     const src = ctx.createBufferSource();
@@ -574,13 +614,15 @@ export class AudioEngine {
     g.gain.exponentialRampToValueAtTime(0.0001, t0 + Math.max(0.01, dur));
     src.connect(f);
     f.connect(g);
-    this._route(g, wet, 0);
+    this._route(g, wet, 0, sfx ? this.sfxGain : this.master);
     src.start(t0);
     src.stop(t0 + dur + 0.02);
   }
 
   // master <- [panner] <- voice, plus a reverb send when `wet`.
-  _route(node, wet, pan) {
+  // Connect a finished voice. `to` is the bus it belongs to: the music
+  // gain (this.master, the default) or the effects gain (this.sfxGain).
+  _route(node, wet, pan, to) {
     let out = node;
     if (pan && typeof this.ctx.createStereoPanner === 'function') {
       const p = this.ctx.createStereoPanner();
@@ -588,7 +630,7 @@ export class AudioEngine {
       out.connect(p);
       out = p;
     }
-    out.connect(this.master);
+    out.connect(to || this.master);
     if (wet && this.reverb) out.connect(this.reverb);
   }
 

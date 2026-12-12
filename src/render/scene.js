@@ -443,6 +443,7 @@ export class Scene {
   // with an override set for tests/previews) it is always day.
   nightAmount() {
     if (Number.isFinite(this.nightOverride)) return clamp(this.nightOverride, 0, 1);
+    if (this.dayNight === false) return 0;
     const game = this.game;
     const tick = game && Number.isFinite(game.tick) ? game.tick : null;
     if (tick === null) return 0;
@@ -455,6 +456,23 @@ export class Scene {
 
   setNightOverride(v) {
     this.nightOverride = Number.isFinite(v) ? clamp(v, 0, 1) : null;
+  }
+
+  // Day/night cycle on/off (player setting). Off = always daytime.
+  setDayNight(on) {
+    this.dayNight = on !== false;
+  }
+
+  // Faint tile outlines on/off (player setting).
+  setShowGrid(on) {
+    this.showGrid = on === true;
+    draw.setGridVisible(this.showGrid);
+  }
+
+  // Shadows and highlights on/off (player setting).
+  setDetail(on) {
+    this.detail = on !== false;
+    draw.setDetail(this.detail);
   }
 
   // Tint every visible tile by the night darkness (after sprites, so the

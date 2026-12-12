@@ -248,10 +248,12 @@ function blobPath(ctx, x, y, r) {
 
 // A tree with shadow and trunk, for parks and the tree building.
 function tree(ctx, x, y, r, seed) {
-  ctx.fillStyle = C.shadow;
-  ctx.beginPath();
-  ctx.ellipse(x + 2, y + 1, r * 0.9, r * 0.4, 0, 0, TAU);
-  ctx.fill();
+  if (detail) {
+    ctx.fillStyle = C.shadow;
+    ctx.beginPath();
+    ctx.ellipse(x + 2, y + 1, r * 0.9, r * 0.4, 0, 0, TAU);
+    ctx.fill();
+  }
   ctx.fillStyle = C.trunk;
   ctx.fillRect(x - 1, y - r * 1.3, 2, r * 1.3);
   const cy = y - r * 1.6;
@@ -344,6 +346,7 @@ function fillDiamond(ctx, sx, sy, fill) {
 
 // Ground shadow under a w x h footprint, offset toward the lower right.
 function groundShadow(ctx, cx, cy, w, h) {
+  if (!detail) return;
   const aw = w / 2 + 0.1, bh = h / 2 + 0.1;
   quad(ctx, px(cx + 3, -aw, -aw), py(cy + 2, -aw, -aw, 0), px(cx + 3, aw, -bh), py(cy + 2, aw, -bh, 0),
     px(cx + 3, aw, bh), py(cy + 2, aw, bh, 0), px(cx + 3, -aw, bh), py(cy + 2, -aw, bh, 0), C.shadow);
@@ -451,11 +454,27 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
     }
   }
 
-  // Tile outline so the grid reads.
-  ctx.strokeStyle = C.outline;
-  ctx.lineWidth = 1;
-  diamondPath(ctx, sx, sy);
-  ctx.stroke();
+  // Tile outline so the grid reads (optional: see setGridVisible).
+  if (gridVisible) {
+    ctx.strokeStyle = C.outline;
+    ctx.lineWidth = 1;
+    diamondPath(ctx, sx, sy);
+    ctx.stroke();
+  }
+}
+
+// Faint tile outlines on/off (player setting "Tile grid"). Off by default;
+// the checkerboard already separates the tiles.
+let gridVisible = false;
+export function setGridVisible(on) {
+  gridVisible = !!on;
+}
+
+// Ground shadows and tree shadows on/off (player setting "Detailed shadows
+// and highlights"); off saves fill work on slow computers.
+let detail = true;
+export function setDetail(on) {
+  detail = on !== false;
 }
 
 // Adds a quadrilateral to the current path (no fill).
