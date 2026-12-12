@@ -957,6 +957,132 @@ const TYPE_INDEX = {};
 Object.keys(BUILDINGS).forEach((k, i) => { TYPE_INDEX[k] = i + 1; });
 
 // Draw a building. See the header for the arguments and conventions.
+
+// ---- San Francisco landmarks (first silhouettes; see PLAN.md "Landmarks") ----
+// Each is recognisable by its outline alone: a tapered spire, a round tower
+// on a hill, a long arcade with a clock tower, a row of painted gables, a
+// rotunda under a dome, a glass high-rise with a crown. Scale follows the
+// footprint; `o.seed` varies small details only.
+
+const LM = {
+  cream: F('#f1e6cf'),
+  white: F('#f7f3ea'),
+  stone: F('#d9cdb4'),
+  stoneDark: F('#bfb096'),
+  copper: '#5f9a8c',
+  copperDark: '#3f7468',
+  gold: '#d8b24a',
+  glass: '#8fb8d8',
+  glassDark: '#5d84a6',
+  brickRed: '#a8453a',
+  brickDark: '#7e332b',
+  ink: '#2a3140',
+};
+
+DRAW.transamerica = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#cfc9bd');
+  const T = 0.9 + (w - 2) * 0.15; // 2x2: a slender, very tall pyramid
+  const H = 86 * T;
+  // Tapered shaft: a stack of thin slabs narrowing to the top.
+  const steps = 10;
+  for (let i = 0; i < steps; i++) {
+    const f0 = i / steps, f1 = (i + 1) / steps;
+    const s0 = 0.46 * (1 - f0 * 0.78), s1 = 0.46 * (1 - f1 * 0.78);
+    boxAt(ctx, cx, cy, 0, 0, s0 * 2, s0 * 2, H * f0, H * f1, i % 2 ? LM.white : LM.cream, false);
+    boxAt(ctx, cx, cy, 0, 0, s1 * 2, s1 * 2, H * f1 - 0.5, H * f1, LM.stone, false);
+  }
+  // Two "wings" at the base and the needle.
+  boxAt(ctx, cx, cy, -0.42, 0, 0.3, 0.5, 0, 10, LM.stone);
+  boxAt(ctx, cx, cy, 0.42, 0, 0.3, 0.5, 0, 10, LM.stone);
+  ctx.strokeStyle = LM.ink;
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - H);
+  ctx.lineTo(cx, cy - H - 12 * T);
+  ctx.stroke();
+};
+
+DRAW.coit = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#9fbf74');
+  // A round, fluted concrete tower with a slightly wider crown.
+  cylinder(ctx, cx, cy, 7, 0, 34, '#efe6d6', '#e3d8c3');
+  for (let i = -2; i <= 2; i++) {
+    ctx.fillStyle = '#d6cbb5';
+    ctx.fillRect(cx + i * 2.6, cy - 34, 1, 34);
+  }
+  cylinder(ctx, cx, cy, 8.5, 34, 39, '#f4ecdd', '#e3d8c3');
+  cylinder(ctx, cx, cy, 5.5, 39, 43, '#efe6d6', '#d6cbb5');
+  ctx.fillStyle = LM.ink;
+  ctx.fillRect(cx - 1, cy - 50, 2, 7);
+};
+
+DRAW.ferry = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#cfc9bd');
+  // A long 3x1 arcade with the clock tower on the north face.
+  boxAt(ctx, cx, cy, 0, 0, 1.0, 0.86, 0, 20, LM.white);
+  for (let i = -1; i <= 1; i += 0.34) {
+    ctx.fillStyle = LM.ink;
+    ctx.fillRect(px(cx, i, 0.43) - 2, cy - 15, 4, 9);
+  }
+  boxAt(ctx, cx, cy, 0, -0.1, 0.34, 0.34, 20, 46, LM.white);
+  boxAt(ctx, cx, cy, 0, -0.1, 0.4, 0.4, 46, 49, LM.stone);
+  // Clock faces and the green pediment.
+  ctx.fillStyle = '#f7f3ea';
+  ctx.beginPath(); ctx.arc(cx, cy - 33, 3.5, 0, TAU); ctx.fill();
+  ctx.strokeStyle = LM.ink; ctx.lineWidth = 0.8; ctx.stroke();
+  ctx.fillStyle = '#3f7468';
+  ctx.beginPath();
+  ctx.moveTo(cx - 7, cy - 49); ctx.lineTo(cx, cy - 58); ctx.lineTo(cx + 7, cy - 49);
+  ctx.closePath(); ctx.fill();
+};
+
+DRAW.paintedladies = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#9fbf74');
+  const cols = ['#c94f6d', '#4f8fc9', '#e0a52d', '#5aa17f'];
+  for (let i = 0; i < 4; i++) {
+    const u = -0.36 + i * 0.24;
+    boxAt(ctx, cx, cy, u, 0.05, 0.2, 0.5, 0, 16, F(cols[i]));
+    pitchedRoof(ctx, cx, cy, u, 0.05, 0.2, 0.5, 16, 5, '#fff4e0');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(px(cx, u, 0.3) - 1.5, cy - 12, 3, 8); // door
+  }
+};
+
+DRAW.palace = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#b7cf93');
+  // Rotunda under a dome, with a colonnade on each side.
+  for (let i = -1; i <= 1; i++) {
+    boxAt(ctx, cx, cy, i * 0.5, 0.2, 0.42, 0.12, 0, 12, LM.stone, false);
+    for (let k = -1; k <= 1; k++) {
+      ctx.fillStyle = '#efe6d6';
+      ctx.fillRect(px(cx, i * 0.5 + k * 0.12, 0.26) - 1.5, cy - 12, 3, 12);
+    }
+  }
+  cylinder(ctx, cx, cy, 9, 0, 22, '#efe6d6', '#e3d8c3');
+  ctx.fillStyle = '#c9a24a';
+  ctx.beginPath(); ctx.ellipse(cx, cy - 22, 10, 8, 0, Math.PI, 0); ctx.fill();
+  ctx.fillStyle = '#8c7a3a';
+  ctx.fillRect(cx - 1, cy - 36, 2, 6);
+};
+
+DRAW.salesforce = (ctx, cx, cy, w, h, o) => {
+  pad(ctx, cx, cy, w, h, '#cfc9bd');
+  // A 3x3 glass high-rise, tapering with a rounded crown.
+  const H = 120;
+  for (let i = 0; i < 12; i++) {
+    const f0 = i / 12, f1 = (i + 1) / 12;
+    const s = 0.5 * (1 - f1 * 0.28);
+    boxAt(ctx, cx, cy, 0, 0, s * 2, s * 2, H * f0, H * f1, i % 2 ? F(LM.glass) : F(LM.glassDark), false);
+  }
+  ctx.fillStyle = '#e9f1f6';
+  ctx.beginPath(); ctx.ellipse(cx, cy - H, 14, 6, 0, Math.PI, 0); ctx.fill();
+  ctx.strokeStyle = '#cfd9e2'; ctx.lineWidth = 1;
+  for (let i = -2; i <= 2; i++) {
+    ctx.beginPath(); ctx.moveTo(cx + i * 6, cy - 4); ctx.lineTo(cx + i * 2.5, cy - H + 2); ctx.stroke();
+  }
+};
+
+
 export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   if (!b) return;
   const type = b.type || 'house';

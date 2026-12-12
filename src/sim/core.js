@@ -94,7 +94,46 @@ export const BUILDINGS = Object.freeze({
   park:      { name: 'Park', kind: 'park', w: 2, h: 2, cost: 200, upkeep: 5, power: 0, jobs: 0, radius: 6 },
   plaza:     { name: 'Plaza', kind: 'park', w: 1, h: 1, cost: 100, upkeep: 1, power: 0, jobs: 0, radius: 4 },
   tree:      { name: 'Tree', kind: 'park', w: 1, h: 1, cost: 10, upkeep: 0, power: 0, jobs: 0, radius: 2 },
+  // San Francisco landmarks. kind 'landmark': one per city, unlocked by the
+  // city's size (see UNLOCKS); each raises land value in its radius and adds
+  // civic pride to happiness.
+  coit:      { name: 'Coit Tower', kind: 'landmark', icon: '🗼', w: 1, h: 1, cost: 4000, upkeep: 20, power: -1, jobs: 4, radius: 8, pride: 2 },
+  transamerica: { name: 'Transamerica Pyramid', kind: 'landmark', icon: '🕋', w: 2, h: 2, cost: 9000, upkeep: 40, power: -4, jobs: 60, radius: 10, pride: 3 },
+  ferry:     { name: 'Ferry Building', kind: 'landmark', icon: '🏛️', w: 3, h: 1, cost: 14000, upkeep: 60, power: -3, jobs: 80, radius: 10, pride: 4 },
+  paintedladies: { name: 'Painted Ladies', kind: 'landmark', icon: '🏘️', w: 2, h: 1, cost: 18000, upkeep: 80, power: -2, jobs: 10, radius: 8, pride: 4 },
+  palace:    { name: 'Palace of Fine Arts', kind: 'landmark', icon: '🎭', w: 3, h: 2, cost: 30000, upkeep: 120, power: -3, jobs: 30, radius: 12, pride: 5 },
+  salesforce: { name: 'Salesforce Tower', kind: 'landmark', icon: '🏙️', w: 3, h: 3, cost: 60000, upkeep: 300, power: -12, jobs: 400, radius: 14, pride: 8 },
 });
+
+// What the city must reach before a landmark can be built. Keys are
+// landmark types; every listed condition must be met.
+export const UNLOCKS = Object.freeze({
+  transamerica: Object.freeze({ population: 300, jobs: 150 }),
+  coit:         Object.freeze({ population: 600, jobs: 300 }),
+  ferry:        Object.freeze({ population: 1200, jobs: 600, landmarks: 1 }),
+  paintedladies: Object.freeze({ population: 2000, jobs: 1000, landmarks: 2 }),
+  palace:       Object.freeze({ population: 4000, jobs: 2000, landmarks: 3 }),
+  salesforce:   Object.freeze({ population: 8000, jobs: 5000, landmarks: 4 }),
+});
+
+// Landmarks in unlock order (easiest conditions first).
+export const LANDMARKS = Object.freeze(['transamerica', 'coit', 'ferry', 'paintedladies', 'palace', 'salesforce']);
+
+// Building eras: a zone building earns value while it stands and moves to
+// the next era's look at minValue (and minDensity). Index = era.
+export const ERAS = Object.freeze([
+  Object.freeze({ id: '1890', label: '1890', minDensity: 1, minValue: 0 }),
+  Object.freeze({ id: '1922', label: '1922', minDensity: 1, minValue: 400 }),
+  Object.freeze({ id: '1940', label: '1940', minDensity: 1, minValue: 1200 }),
+  Object.freeze({ id: '1980', label: '1980', minDensity: 2, minValue: 3000 }),
+  Object.freeze({ id: '2000', label: '2000', minDensity: 2, minValue: 7000 }),
+  Object.freeze({ id: '2026', label: '2026', minDensity: 3, minValue: 16000 }),
+]);
+
+// Every landmark with its catalog entry and unlock condition, in unlock order.
+export function landmarkSpecs() {
+  return LANDMARKS.map((type) => ({ type, ...BUILDINGS[type], unlock: UNLOCKS[type] }));
+}
 
 export const ZONE_COST = Object.freeze({
   [ZONE.RESIDENTIAL]: 100,
@@ -132,6 +171,13 @@ export const TOOLS = Object.freeze([
   { id: 'place-park', label: 'Park', icon: '🌳', kind: 'click', building: 'park', cost: BUILDINGS.park.cost, key: 'g' },
   { id: 'place-plaza', label: 'Plaza', icon: '⛲', kind: 'click', building: 'plaza', cost: BUILDINGS.plaza.cost, key: 'z' },
   { id: 'place-tree', label: 'Tree', icon: '🌲', kind: 'click', building: 'tree', cost: BUILDINGS.tree.cost, key: 'e' },
+  // Landmarks: one tool per landmark, in unlock order (keys 5-9 and 0).
+  { id: 'place-transamerica', label: 'Pyramid', icon: '🕋', kind: 'click', building: 'transamerica', cost: BUILDINGS.transamerica.cost, key: '5' },
+  { id: 'place-coit', label: 'Coit Tower', icon: '🗼', kind: 'click', building: 'coit', cost: BUILDINGS.coit.cost, key: '6' },
+  { id: 'place-ferry', label: 'Ferry Bldg', icon: '🏛️', kind: 'click', building: 'ferry', cost: BUILDINGS.ferry.cost, key: '7' },
+  { id: 'place-paintedladies', label: 'Painted Ladies', icon: '🏘️', kind: 'click', building: 'paintedladies', cost: BUILDINGS.paintedladies.cost, key: '8' },
+  { id: 'place-palace', label: 'Palace of Fine Arts', icon: '🎭', kind: 'click', building: 'palace', cost: BUILDINGS.palace.cost, key: '9' },
+  { id: 'place-salesforce', label: 'Salesforce Tower', icon: '🏙️', kind: 'click', building: 'salesforce', cost: BUILDINGS.salesforce.cost, key: '0' },
 ]);
 
 // The tool a keyboard key selects (case-insensitive), or null.

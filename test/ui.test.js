@@ -158,13 +158,15 @@ test('toolbar helpers: groups, shortcuts and labels', () => {
   const ids = groups.flatMap((g) => g.tools.map((t) => t.id));
   assert.deepEqual([...ids].sort(), TOOLS.map((t) => t.id).sort(), 'every tool appears exactly once');
   assert.equal(new Set(ids).size, ids.length);
-  assert.deepEqual(groups.map((g) => g.id), ['edit', 'zone', 'transport', 'power', 'services', 'parks']);
+  assert.deepEqual(groups.map((g) => g.id), ['edit', 'zone', 'transport', 'power', 'services', 'landmarks', 'parks']);
   assert.deepEqual(groups.find((g) => g.id === 'zone').tools.map((t) => t.id), ['zone-residential', 'zone-commercial', 'zone-industrial']);
   assert.deepEqual(groups.find((g) => g.id === 'transport').tools.map((t) => t.id), ['road', 'pipe']);
   assert.deepEqual(groups.find((g) => g.id === 'power').tools.map((t) => t.id), ['place-coal', 'place-wind', 'place-solar', 'place-watertower']);
   assert.deepEqual(groups.find((g) => g.id === 'edit').tools.map((t) => t.id), ['inspect', 'bulldoze']);
   assert.deepEqual(groups.find((g) => g.id === 'services').tools.map((t) => t.id), ['place-fire', 'place-police', 'place-school', 'place-hospital']);
   assert.deepEqual(groups.find((g) => g.id === 'parks').tools.map((t) => t.id), ['place-park', 'place-plaza', 'place-tree']);
+  assert.deepEqual(groups.find((g) => g.id === 'landmarks').tools.map((t) => t.id),
+    ['place-transamerica', 'place-coit', 'place-ferry', 'place-paintedladies', 'place-palace', 'place-salesforce']);
   assert.equal(groupOfTool({ id: 'mystery' }), 'edit');
 
   // Shortcuts come from the catalog, so they stay put when tools are added.

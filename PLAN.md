@@ -27,6 +27,11 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] water pipes tool and starter town on a new map (@slymoss6)
 - [x] HUD data-view switcher for the map overlays, with legend (@coolfox4)
 - [x] glue and polish: audio mood from city state and night, stable tool keys, README (@queen)
+- [x] player settings sheet (music, sound, shadows, day/night, grid), speaker button removed (@queen)
+- [x] a placement that fails says why (toast with the reason) (@queen)
+- [ ] eras: commercial and residential buildings earn value over time and change their look through San Francisco eras 1922 → 1940 → 1980 → 2000 → 2026 (@sim2)
+- [ ] landmarks: Salesforce Tower, Transamerica Pyramid, Ferry Building, Coit Tower, Painted Ladies, Palace of Fine Arts; unlock as the city grows and are then placeable (@sim2)
+- [ ] era and landmark sprites: a facade per era, the six landmarks, era shown in the tile info panel (@gfx2)
 
 ## Architecture
 
@@ -101,6 +106,77 @@ water, jobs, population, land value), `monthlyBudget(city, report)`.
 | alert        | { text, level: 'info' \| 'warn' \| 'bad' } |
 | tool         | { tool }                             |
 
+### Eras (src/sim/city.js, src/sim/core.js)
+
+A grown building keeps earning while it stands: every in-game day it gains
+`value += jobs-or-residents × land value / 100`. Milestones move it to the
+next era, which only changes how it looks (and its name); it never makes a
+building bigger, so the growth rules stay as they are.
+
+    ERAS = [                       // index = era
+      { id: '1890',  label: '1890',      minDensity: 1, minValue: 0    },
+      { id: '1922',  label: '1922',      minDensity: 1, minValue: 400  },
+      { id: '1940',  label: '1940',      minDensity: 1, minValue: 1200 },
+      { id: '1980',  label: '1980',      minDensity: 2, minValue: 3000 },
+      { id: '2000',  label: '2000',      minDensity: 2, minValue: 7000 },
+      { id: '2026',  label: '2026',      minDensity: 3, minValue: 16000 },
+    ]
+
+    b.era    0..5, set when the building is created (0) and by growStep
+    b.value  number, accumulated earnings (also for buildings with no era yet)
+
+    eraFor(b) -> era index a building is entitled to (by value and density)
+    ERA_LABELS[b.era]  // '1922', '1940', ... for the info panel and the HUD
+
+Rules: `b.era` only ever increases. `minDensity` means a 1-tile shop can
+reach 1940 but becomes 1980 only once it has grown to density 2 (an
+office); the look follows the density. Buildings created before this
+change start at era 0 and catch up from their age.
+
+### Landmarks (src/sim/core.js catalog, src/sim/city.js, src/sim/game.js)
+
+Landmarks are catalog entries with `kind: 'landmark'` and an `unlock`
+condition on the city. They are 3x3 (Salesforce Tower 3x3, Transamerica
+Pyramid 2x2, Ferry Building 3x1, Coit Tower 1x1, Painted Ladies 2x1,
+Palace of Fine Arts 3x2). Each has `cost`, `upkeep`, `power`, a large
+`landValue` bonus within its `radius` (as parks do), and `happiness`
+(the "civic pride" score, see below). One of each per city.
+
+    unlock: { population, jobs, landmarks }   // all must be met
+    landmarkUnlocked(city, type) -> boolean
+    lockedReason(city, type) -> null | 'population' | 'jobs' | 'landmarks' | 'built'
+    landmarkProgress(city, type) -> { population: [have, need], jobs: [have, need], landmarks: [have, need] }
+
+    Transamerica Pyramid   population 300,   jobs 150
+    Coit Tower             population 600,   jobs 300
+    Ferry Building         population 1200,  jobs 600,   landmarks 1
+    Painted Ladies         population 2000,  jobs 1000,  landmarks 2
+    Palace of Fine Arts    population 4000,  jobs 2000,  landmarks 3
+    Salesforce Tower       population 8000,  jobs 5000,  landmarks 4
+
+    city.landmarks  number of landmarks built (derived in recompute)
+
+A landmark costs 8x to 30x a service building (Coit Tower $4,000 ...
+Salesforce Tower $60,000). Placing uses the normal `placeBuilding` path,
+so the "says why" toast covers a blocked site or missing funds; a locked
+landmark raises `lockedReason` as text ("Unlocks at 2,000 residents").
+`game.placeBuilding` returns false and emits `toast` when locked.
+
+    | event     | payload                                   |
+    |-----------|-------------------------------------------|
+    | unlocked  | { type }        a landmark became available |
+    | era       | { id, x, y, era }  a building changed era |
+
+### HUD additions (src/ui/hud.js)
+
+- Toolbar group "Landmarks" after "Services": one button per landmark,
+  `locked: true` tools show a lock icon and their progress in the tooltip;
+  the group is hidden until the first landmark is within reach
+  (population >= 150).
+- Tile info panel: Era line for zone buildings ("Era 1940").
+- Notification when a landmark unlocks ("Salesforce Tower is now
+  available in the Landmarks group").
+
 ## Work split
 
 | Part | Owner | Files |
@@ -112,6 +188,8 @@ water, jobs, population, land value), `monthlyBudget(city, report)`.
 | scene: camera, render order, input to commands | scene | `src/render/scene.js`, `test/scene.test.js` |
 | HUD: toolbar, top bar, panels, toasts | ui | `src/ui/hud.js`, `styles/main.css`, `test/ui.test.js` |
 | music + sfx via WebAudio | audio | `src/audio/audio.js`, `test/audio.test.js` |
+| round 2, eras + landmarks simulation | sim2 | `src/sim/city.js`, `src/sim/game.js`, `src/sim/core.js` (catalog + ERAS), `test/sim.test.js`, `test/core.test.js` |
+| round 2, era + landmark sprites | gfx2 | `src/render/draw.js`, `test/draw.test.js` |
 
 ## Milestones
 

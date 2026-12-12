@@ -437,8 +437,8 @@ test('keyboard: arrows/WASD pan, +/- zoom, tool keys select tools and emit "tool
     assert.equal(scene.tool, id, 'key ' + key);
   }
   assert.deepEqual(tools, ['inspect', 'road', 'pipe', 'place-watertower']);
-  // An unbound key selects nothing.
-  win.fire('keydown', new FakeEvent('keydown', { key: '9' }));
+  // An unbound key selects nothing ('x' is not a tool key; 9 is the Palace).
+  win.fire('keydown', new FakeEvent('keydown', { key: 'x' }));
   assert.equal(scene.tool, 'place-watertower');
   const zoom = scene.camera.zoom, cx = scene.camera.x, tool = scene.tool;
 

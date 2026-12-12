@@ -33,6 +33,7 @@ const TOOL_GROUPS = [
   { id: 'transport', label: 'Transport', match: (t) => t.id === 'road' || t.id === 'pipe' },
   { id: 'power', label: 'Power & water', match: (t) => t.building && ['power', 'water'].includes(BUILDINGS[t.building].kind) },
   { id: 'services', label: 'Services', match: (t) => t.building && BUILDINGS[t.building].kind === 'service' },
+  { id: 'landmarks', label: 'Landmarks', match: (t) => t.building && BUILDINGS[t.building].kind === 'landmark' },
   { id: 'parks', label: 'Parks', match: () => true },
 ];
 
