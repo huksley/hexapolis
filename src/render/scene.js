@@ -23,6 +23,32 @@
 //   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
 //   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
 //
+// Smooth camera (art direction: .agents/skills/lowpoly-iso/SKILL.md). The
+// world is drawn straight into the canvas with an anti-aliased transform:
+// camera.zoom is CSS px per world px (continuous, 0.5..2), camera.x/y the
+// world point at the viewport centre.
+//
+//   world   iso screen space from isoToScreen() in core.js, at zoom 1
+//   screen  CSS pixels inside the canvas (clientX - canvas rect left)
+//   tile    integer grid coordinates. The diamond of tile (tx,ty) is centered
+//           on isoToScreen(tx,ty) and covers the unit square around it, so the
+//           tile under a world point is round() of its fractional iso coords.
+//
+// Rendering order (painter's algorithm, back to front)
+//   1. sky/sea background (screen space)
+//   2. ground tiles, row by row (ty, then tx), only those inside the viewport
+//   3. data-view overlay tint (scene.overlay), under the buildings
+//   4. buildings sorted by x + y + h (footprint), sprites drawn by draw.js
+//   5. traffic agents
+//   6. selection outline, hover diamond and tool preview
+//
+// Input
+//   left drag   tool command on pointerup (click -> one tile, rect -> zoneRect
+//               or bulldozeRect, line -> buildRoadLine / zoneLine)
+//   wheel       zoom 0.5..2 around the cursor
+//   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
+//   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
+//
 // Pixel grid (art direction: .agents/skills/pixel-art-iso/SKILL.md). The
 // world is drawn into a low-resolution backbuffer where 1 art pixel is
 // 2 world units (a tile diamond is 32x16 art px) and blitted to the canvas
@@ -32,14 +58,11 @@
 // camera translation is rounded to whole art pixels, so nothing shimmers.
 //
 //   world   iso screen space from isoToScreen() in core.js; 1 art px = 2 units
-//   art     backbuffer pixels: art = world / 2 + (ox, oy)
 //   screen  CSS pixels inside the canvas (clientX - canvas rect left)
 //   tile    integer grid coordinates. The diamond of tile (tx,ty) is centered
 //           on isoToScreen(tx,ty) and covers the unit square around it, so the
 //           tile under a world point is round() of its fractional iso coords.
 //
-// Sprites draw in world units (the scene sets the half-scale transform); a
-// sprite coordinate is crisp when it is an even number of world units.
 //
 // Rendering order (painter's algorithm, back to front)
 //   1. sky/sea background (screen space)
@@ -67,11 +90,11 @@ import {
   isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, toolForKey, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
 } from '../sim/core.js';
 
-// Integer art scales: 1 art px = zoom CSS px.
-export const ZOOM_MIN = 1;
-export const ZOOM_MAX = 3;
-export const ZOOM_DEFAULT = 2;
-// Wheel travel (pixels of deltaY) for one zoom step; a mouse notch is 100.
+// Continuous camera zoom (CSS px per world px): smooth in and out.
+export const ZOOM_MIN = 0.5;
+export const ZOOM_MAX = 2;
+export const ZOOM_DEFAULT = 1;
+// Wheel travel (pixels of deltaY) for one zoom step of 1.15x; a mouse notch is 100.
 export const WHEEL_STEP = 100;
 
 export const OVERLAYS = Object.freeze(['none', 'power', 'water', 'landvalue', 'pollution', 'fire', 'police', 'traffic']);
@@ -180,14 +203,6 @@ export class Scene {
     this.time = 0; // last frame time in ms (from frame())
     this.dragging = false; // a tool drag is in progress
     this.panning = false; // a camera drag is in progress
-    // Pixel backbuffer (see the header): canvas, its context, and the last
-    // art transform used by render(): k device px per art px, (ox, oy) art
-    // px offset of the world origin.
-    this._bb = null;
-    this._bbCtx = null;
-    this._k = ZOOM_DEFAULT;
-    this._ox = 0;
-    this._oy = 0;
     this._wheel = 0; // accumulated wheel travel toward the next zoom step
 
     this._dpr = 1;
@@ -291,55 +306,24 @@ export class Scene {
 
   // ---------- coordinate helpers (also handy for the HUD) ----------
 
-  // Device pixels per art pixel: an integer for every zoom and DPR, so the
-  // backbuffer is always blitted with exact nearest-neighbour scaling.
-  get artScale() {
-    return Math.max(1, Math.round(clamp(this.camera.zoom, ZOOM_MIN, ZOOM_MAX) * this._dpr));
-  }
-
-  // CSS pixels per world unit (what camera.zoom meant before the pixel grid).
+  // CSS pixels per world unit (the camera zoom).
   get worldScale() {
-    return this.artScale / (2 * this._dpr);
-  }
-
-  // The art transform used by render(): backbuffer size in art px and the
-  // whole-pixel offset of the world origin. Picking uses the same numbers,
-  // so screen -> art -> world is exactly the inverse of the drawing path.
-  _artTransform() {
-    const k = this.artScale;
-    const canvas = this.canvas;
-    const w = canvas && canvas.width > 0 ? canvas.width : Math.round(this._vw * this._dpr);
-    const h = canvas && canvas.height > 0 ? canvas.height : Math.round(this._vh * this._dpr);
-    const bw = Math.max(1, Math.ceil(w / k));
-    const bh = Math.max(1, Math.ceil(h / k));
-    return {
-      k, bw, bh,
-      ox: Math.round(bw / 2 - this.camera.x / 2),
-      oy: Math.round(bh / 2 - this.camera.y / 2),
-    };
-  }
-
-  // CSS pixel position -> art pixel (may be fractional).
-  screenToArt(sx, sy) {
-    const t = this._artTransform();
-    return { x: sx * this._dpr / t.k, y: sy * this._dpr / t.k, k: t.k, ox: t.ox, oy: t.oy };
+    return clamp(this.camera.zoom, ZOOM_MIN, ZOOM_MAX);
   }
 
   screenToWorld(sx, sy) {
-    const t = this._artTransform();
-    const k = t.k / this._dpr;
+    const z = this.camera.zoom;
     return {
-      x: (sx / k - t.ox) * 2,
-      y: (sy / k - t.oy) * 2,
+      x: (sx - this._vw / 2) / z + this.camera.x,
+      y: (sy - this._vh / 2) / z + this.camera.y,
     };
   }
 
   worldToScreen(wx, wy) {
-    const t = this._artTransform();
-    const k = t.k / this._dpr;
+    const z = this.camera.zoom;
     return {
-      x: (wx / 2 + t.ox) * k,
-      y: (wy / 2 + t.oy) * k,
+      x: (wx - this.camera.x) * z + this._vw / 2,
+      y: (wy - this.camera.y) * z + this._vh / 2,
     };
   }
 
@@ -364,14 +348,13 @@ export class Scene {
 
   // ---------- camera ----------
 
-  // Step the integer zoom one level up (factor > 1) or down (factor < 1),
-  // clamped to ZOOM_MIN..ZOOM_MAX, keeping the world point under canvas
-  // position (sx, sy) fixed. Larger factors do not jump further: one call
-  // is one step, the wheel and the +/- keys call it once per notch.
+  // Multiply the zoom by `factor` (clamped to ZOOM_MIN..ZOOM_MAX), keeping
+  // the world point under canvas position (sx, sy) fixed. One wheel notch
+  // is one step of 1.15x; the zoom is continuous in between.
   zoomAt(sx, sy, factor) {
     if (!(factor > 0) || factor === 1) return;
     const cam = this.camera;
-    const next = clamp(Math.round(cam.zoom) + (factor > 1 ? 1 : -1), ZOOM_MIN, ZOOM_MAX);
+    const next = clamp(cam.zoom * factor, ZOOM_MIN, ZOOM_MAX);
     if (next === cam.zoom) return;
     const before = this.screenToWorld(sx, sy);
     cam.zoom = next;
@@ -381,10 +364,10 @@ export class Scene {
     this._clampCamera();
   }
 
-  // Set the zoom level directly (clamped to the integer scales).
+  // Set the zoom level directly (clamped, continuous).
   setZoom(z) {
     if (!Number.isFinite(z)) return;
-    const next = clamp(Math.round(z), ZOOM_MIN, ZOOM_MAX);
+    const next = clamp(z, ZOOM_MIN, ZOOM_MAX);
     if (next !== this.camera.zoom) {
       this.camera.zoom = next;
       this._clampCamera();
@@ -421,25 +404,6 @@ export class Scene {
 
   // ---------- rendering ----------
 
-  // The offscreen pixel canvas. Without a DOM (unit tests) the scene draws
-  // straight into the canvas context it was given.
-  _backbuffer(w, h) {
-    let bb = this._bb;
-    if (!bb) {
-      bb = typeof document !== 'undefined' && typeof document.createElement === 'function'
-        ? document.createElement('canvas')
-        : { width: 0, height: 0, getContext: () => this.ctx };
-      this._bb = bb;
-      this._bbCtx = typeof bb.getContext === 'function' ? bb.getContext('2d') : null;
-    }
-    if (bb.width !== w) bb.width = w;
-    if (bb.height !== h) bb.height = h;
-    return bb;
-  }
-
-  // The backbuffer canvas (art pixels); null before the first render.
-  get backbuffer() { return this._bb; }
-
   render(timeMs = this.time) {
     const ctx = this.ctx;
     const city = this.game && this.game.city;
@@ -447,23 +411,18 @@ export class Scene {
     if (Number.isFinite(timeMs)) this.time = timeMs;
 
     this._syncSize();
-    const cam = this.camera;
-    const t = this._artTransform();
-    this._k = t.k; this._ox = t.ox; this._oy = t.oy;
-    const bb = this._backbuffer(t.bw, t.bh);
-    const bctx = this._bbCtx || ctx; // no DOM (tests): the display context stands in
-    this._bctx = bctx;
+    const dpr = this._dpr, vw = this._vw, vh = this._vh;
+    const cam = this.camera, z = cam.zoom;
 
-    // 1. background in art pixels
-    bctx.setTransform(1, 0, 0, 1, 0, 0);
-    bctx.globalAlpha = 1;
-    bctx.imageSmoothingEnabled = false;
-    bctx.fillStyle = SKY;
-    bctx.fillRect(0, 0, t.bw, t.bh);
+    // Background in device pixels.
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = SKY;
+    ctx.fillRect(0, 0, vw, vh);
 
-    // World transform: world units at half scale (1 art px = 2 units),
-    // translated by whole art pixels. Everything below draws in world units.
-    bctx.setTransform(0.5, 0, 0, 0.5, t.ox, t.oy);
+    // World transform: everything below is drawn in iso world coordinates,
+    // smoothly scaled by the camera zoom (anti-aliased).
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (vw / 2 - cam.x * z), dpr * (vh / 2 - cam.y * z));
     if (typeof this._draw.setAnimTime === 'function') this._draw.setAnimTime(this.time / 1000);
     const range = this._visibleRange();
     this._drawTiles(city, range);
@@ -473,14 +432,7 @@ export class Scene {
     this._drawNight(range);
     this._drawWindowGlow(city, range);
     this._drawCursor(range);
-
-    // Blit at the integer art scale with nearest-neighbour sampling.
-    bctx.setTransform(1, 0, 0, 1, 0, 0);
-    bctx.globalAlpha = 1;
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.globalAlpha = 1;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(bb, 0, 0, t.bw, t.bh, 0, 0, t.bw * t.k, t.bh * t.k);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
   // Which tiles can touch the viewport. In tile space relative to the
@@ -511,7 +463,7 @@ export class Scene {
   }
 
   _drawTiles(city, range) {
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const terrain = city.terrain || [], zone = city.zone || [], road = city.road || [];
     const water = city.water || null;
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
@@ -615,7 +567,7 @@ export class Scene {
     const darkness = this.nightAmount();
     this.night = darkness;
     if (!(darkness > 0) || typeof this._draw.drawTileShade !== 'function') return;
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
     for (let ty = ty0; ty <= ty1; ty++) {
@@ -630,7 +582,7 @@ export class Scene {
   _drawBuildings(city, range) {
     const buildings = city.buildings || [];
     if (!buildings.length || typeof this._draw.drawBuilding !== 'function') return;
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const hx = this.hover.x, hy = this.hover.y;
     const list = [];
     for (const b of buildings) {
@@ -662,7 +614,7 @@ export class Scene {
   // a powered building stay bright while its walls darken.
   _drawWindowGlow(city, range) {
     if (!(this.nightAmount() > 0) || typeof this._draw.drawBuildingGlow !== 'function') return;
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const buildings = city.buildings || [];
     for (const b of buildings) {
       if (!b || b.abandoned || !b.powered) continue;
@@ -680,7 +632,7 @@ export class Scene {
     if (!traffic || typeof this._draw.drawVehicle !== 'function') return;
     const agents = traffic.agents || [];
     if (!agents.length) return;
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     for (const a of agents) {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
@@ -716,7 +668,7 @@ export class Scene {
   }
 
   _drawOverlay(city, range) {
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const name = this.overlay;
     const values = this._overlayValues(city, name);
     const color = OVERLAY_COLORS[name] || OVERLAY_COLORS.none;
@@ -747,7 +699,7 @@ export class Scene {
 
   // Selection, hover diamond and the tool preview, in world space.
   _drawCursor(range) {
-    const ctx = this._bctx || this.ctx; // world space: the pixel backbuffer
+    const ctx = this.ctx; // world space
     const lw = 2 / this.worldScale;
     ctx.lineWidth = lw;
     ctx.lineJoin = 'round';
@@ -1067,8 +1019,8 @@ export class Scene {
     // reversing direction starts a fresh notch.
     if (Math.sign(dy) !== Math.sign(this._wheel)) this._wheel = 0;
     this._wheel += dy;
-    while (this._wheel >= WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 0.5); this._wheel -= WHEEL_STEP; }
-    while (this._wheel <= -WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 2); this._wheel += WHEEL_STEP; }
+    while (this._wheel >= WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1 / 1.15); this._wheel -= WHEEL_STEP; }
+    while (this._wheel <= -WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1.15); this._wheel += WHEEL_STEP; }
     this._updateHover();
   }
 
@@ -1091,12 +1043,12 @@ export class Scene {
       return;
     }
     if (k === '+' || k === '=' || k === 'Add') {
-      this.zoomBy(2);
+      this.zoomBy(1.15);
       claimKey(ev);
       return;
     }
     if (k === '-' || k === '_' || k === 'Subtract') {
-      this.zoomBy(0.5);
+      this.zoomBy(1 / 1.15);
       claimKey(ev);
       return;
     }

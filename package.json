@@ -7,7 +7,7 @@
   "script-shell": "bash",
   "scripts": {
     "start": "node tools/serve.js 8080",
-    "smoke": "node tools/smoke.js",
+    "smoke": "node tools/smoke.js http://localhost:${PORT:-8080}/",
     "test": "node --test \"test/**/*.test.js\""
   }
 }

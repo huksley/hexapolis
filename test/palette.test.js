@@ -1,205 +1,134 @@
-// Palette discipline: every pixel a ground tile draws is a palette colour,
-// and every rect is a whole number of art pixels (nothing anti-aliased).
-//
-// Node has no canvas, so the test replays the fillRect calls of drawTile into
-// a small pixel buffer (1 cell = 1 art px = 2 world units) and checks the
-// raster: all colours come from palette.js, the diamond is fully covered,
-// nothing leaks outside the tile (the forest canopy may rise above it), and
-// the 2:1 edges are 2:1 (every row of the diamond is 4 px wider than the one
-// above until the middle).
+// Palette tests: every colour the renderer draws is a palette colour, a
+// shade of one (face shading) or one of the listed translucent colours.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TILE, ZONE, isoToScreen } from '../src/sim/core.js';
-import { C, PALETTE, PALETTE_COLORS, isAllowedColor, ZONE_TINT, normalizeZone } from '../src/render/palette.js';
-import { drawTile, drawTileShade, setGridVisible, setAnimTime, ROW_X, ROW_W } from '../src/render/tiles.js';
+import { C, PALETTE, PALETTE_COLORS, isAllowedColor, ZONE_TINT, normalizeZone, SHADE } from '../src/render/palette.js';
+import { drawTile, drawTileShade, setGridVisible, setAnimTime } from '../src/render/tiles.js';
+import { shade } from '../src/render/lowpoly.js';
 
-const ALL_TILES = [...Object.values(TILE), 'lava']; // unknown -> grass
-const ZONES = [0, 1, 2, 3, ZONE.RESIDENTIAL, ZONE.COMMERCIAL, ZONE.INDUSTRIAL, ZONE.NONE, null, 'bogus'];
-
+// A recording 2D context that notes every fillStyle / strokeStyle used.
 function recordingCtx() {
-  const calls = [];
-  const props = {};
+  const colours = new Set();
+  let calls = 0;
+  const note = (v) => { if (typeof v === 'string') colours.add(v); };
   return {
-    calls,
-    ctx: new Proxy(props, {
-      get(target, key) {
-        if (key in target) return target[key];
-        return (...args) => { calls.push([key, ...args]); };
-      },
-      set(target, key, value) { target[key] = value; calls.push(['=' + String(key), value]); return true; },
-    }),
+    colours, get calls() { return calls; },
+    set fillStyle(v) { note(v); }, get fillStyle() { return ''; },
+    set strokeStyle(v) { note(v); }, get strokeStyle() { return ''; },
+    lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+    beginPath() { calls++; }, moveTo() {}, lineTo() {}, closePath() {}, fill() { calls++; }, stroke() { calls++; },
+    fillRect() { calls++; }, arc() {}, drawImage() {},
   };
 }
 
-// Replay the recorded calls into a pixel buffer keyed "x,y" (art px).
-function rasterize(calls, ox = 0, oy = 0) {
-  const pixels = new Map();
-  let style = null, alpha = 1;
-  for (const c of calls) {
-    if (c[0] === '=fillStyle') { style = c[1]; continue; }
-    if (c[0] === '=globalAlpha') { alpha = c[1]; continue; }
-    if (c[0] !== 'fillRect') continue;
-    for (const v of c.slice(1, 5)) assert.equal(Math.abs(v) % 2, 0, 'fillRect on the art grid: ' + c.slice(1));
-    for (let y = c[2] / 2; y < (c[2] + c[4]) / 2; y++) {
-      for (let x = c[1] / 2; x < (c[1] + c[3]) / 2; x++) {
-        pixels.set(`${x - ox},${y - oy}`, { style, alpha });
-      }
-    }
+// A colour is allowed when it is in the palette, a shade of a palette
+// colour (the kit lightens and darkens faces), or translucent.
+function isShadeOfPalette(colour) {
+  if (colour.startsWith('rgba')) return true;
+  const n = parseInt(colour.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  for (const hex of PALETTE_COLORS) {
+    const m = parseInt(hex.slice(1), 16);
+    const pr = (m >> 16) & 255, pg = (m >> 8) & 255, pb = m & 255;
+    // Same hue family: channel ratios within 12% of each other.
+    const k = (r + g + b) / (pr + pg + pb);
+    if (k > 0 && Math.abs(r - pr * k) <= 14 && Math.abs(g - pg * k) <= 14 && Math.abs(b - pb * k) <= 14) return true;
   }
-  return pixels;
+  return false;
 }
-
-function drawRaster(sx, sy, tile, zone, road, neighbors) {
-  const r = recordingCtx();
-  drawTile(r.ctx, sx, sy, tile, zone, road, neighbors);
-  return rasterize(r.calls, sx / 2, sy / 2);
-}
-
-const inDiamond = (x, y) => {
-  const row = y + 8;
-  if (row < 0 || row > 15) return false;
-  return x >= ROW_X[row] && x < ROW_X[row] + ROW_W[row];
-};
 
 test('the palette is a flat list of #rrggbb colours', () => {
   assert.ok(Object.keys(PALETTE).length >= 30);
   for (const [name, hex] of Object.entries(PALETTE)) {
-    assert.match(hex, /^#[0-9a-f]{6}$/, `${name}: ${hex}`);
+    assert.match(hex, /^#[0-9a-f]{6}$/, name);
     assert.ok(isAllowedColor(hex));
   }
   assert.equal(isAllowedColor('#123456'), false);
-  assert.equal(isAllowedColor(C.grid), true, 'the grid is an allowed translucent colour');
-  assert.equal(isAllowedColor('rgba(255,0,0,0.5)'), false);
+  assert.equal(isAllowedColor(SHADE[10]), true, 'night tint');
+  assert.equal(isAllowedColor('rgba(20,30,60,0.5)'), false, 'unlisted translucent colour');
 });
 
-test('every ground tile variant draws palette colours on whole art pixels, covering exactly the diamond', () => {
-  const variants = [];
-  for (let variant = 0; variant < 6; variant++) {
-    const tx = variant * 2, ty = variant; // different tuft patterns / hashes
-    const p = isoToScreen(tx, ty);
-    for (const tile of ALL_TILES) {
-      for (const zone of ZONES) {
-        for (const grid of [false, true]) {
-          setGridVisible(grid);
-          setAnimTime(variant * 0.7);
-          const px = drawRaster(p.x, p.y, tile, zone, false, 0);
-          variants.push([tile, zone, grid, px]);
-        }
-      }
-    }
+test('shade() returns a hex colour lighter or darker by the factor', () => {
+  assert.equal(shade('#808080', 1), '#808080');
+  assert.equal(shade('#808080', 0.5), '#404040');
+  assert.equal(shade('#ff0000', 0.5), '#800000');
+  assert.equal(shade('#102030', 2), '#204060');
+  assert.equal(shade('#ffffff', 1.5), '#ffffff', 'clamped');
+});
+
+test('every ground tile draws palette colours (or shades) covering the diamond', () => {
+  for (const tile of Object.values(TILE)) {
+    const ctx = recordingCtx();
+    drawTile(ctx, 100, 100, tile, 0, false, 0);
+    assert.ok(ctx.calls >= 1, tile);
+    for (const colour of ctx.colours) assert.ok(isShadeOfPalette(colour), `${tile}: ${colour}`);
   }
-  assert.ok(variants.length > 500, 'many variants exercised');
-  for (const [tile, zone, grid, px] of variants) {
-    const label = `${tile} zone=${zone} grid=${grid}`;
-    // 1. Only palette colours (opaque) plus the translucent grid.
-    for (const { style, alpha } of px.values()) {
-      assert.ok(isAllowedColor(style), `${label}: ${style} is not a palette colour`);
-      assert.equal(alpha, 1, `${label}: tiles are drawn opaque`);
-      if (!PALETTE_COLORS.has(style)) assert.equal(style, C.grid, `${label}: only the grid may be translucent`);
-    }
-    // 2. The diamond is completely covered, and nothing leaks below or
-    //    beside it (a forest canopy may rise above the tile's top vertex).
-    let covered = 0;
-    for (const key of px.keys()) {
-      const [x, y] = key.split(',').map(Number);
-      if (inDiamond(x, y)) covered++;
-      else {
-        assert.ok(y < 0 && x >= -16 && x <= 15, `${label}: pixel ${key} outside the diamond`);
-      }
-    }
-    assert.equal(covered, 256, `${label}: the whole diamond (256 px) is painted`);
-    // 3. Sparse texture: the base colour dominates, so tiles stay readable.
-    const counts = new Map();
-    for (const { style } of px.values()) counts.set(style, (counts.get(style) || 0) + 1);
-    const base = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
-    assert.ok(base[1] >= 150, `${label}: base colour ${base[0]} covers ${base[1]} px`);
-    // 4. Zone strips only on zoned tiles, in the zone colour.
-    const z = normalizeZone(zone);
-    const stripColour = z ? ZONE_TINT[z] : null;
-    const strip = [...px.values()].filter((p) => p.style === stripColour).length;
-    if (z) assert.equal(strip, grid ? 14 : 30, `${label}: zone strip along the upper edges (30 px, 16 repainted by the grid outline)`);
-    else assert.equal(strip, 0, `${label}: no strip without a zone`);
+  // Deterministic: the same tile twice gives the same colours.
+  const a = recordingCtx(), b = recordingCtx();
+  drawTile(a, 64, 32, TILE.FOREST, 0, false, 0);
+  drawTile(b, 64, 32, TILE.FOREST, 0, false, 0);
+  assert.deepEqual([...a.colours].sort(), [...b.colours].sort());
+});
+
+test('every road variant draws asphalt with a curb and lane dashes in palette colours', () => {
+  for (let n = 0; n < 16; n++) {
+    const ctx = recordingCtx();
+    drawTile(ctx, 100, 100, TILE.GRASS, 0, true, n);
+    assert.ok(ctx.colours.has(C.road), `asphalt for neighbours ${n}`);
+    assert.ok(ctx.colours.has(C.curb), `curb for neighbours ${n}`);
+    assert.ok(ctx.colours.has(C.lane), `lane for neighbours ${n}`);
+    for (const colour of ctx.colours) assert.ok(isShadeOfPalette(colour), `${n}: ${colour}`);
   }
 });
 
-test('every road variant draws palette colours with a curb ring and lane dashes on whole art pixels', () => {
+test('zoned tiles draw the zone strip colour along the upper edges', () => {
+  for (const [zone, key] of [[1, ZONE.RESIDENTIAL], [2, ZONE.COMMERCIAL], [3, ZONE.INDUSTRIAL], [ZONE.RESIDENTIAL, ZONE.RESIDENTIAL]]) {
+    const ctx = recordingCtx();
+    drawTile(ctx, 100, 100, TILE.GRASS, zone, false, 0);
+    assert.ok(ctx.colours.has(ZONE_TINT[key]), `strip for ${zone}`);
+    assert.equal(normalizeZone(zone), key);
+  }
+  assert.equal(normalizeZone(0), null);
+  assert.equal(normalizeZone('nope'), null);
+});
+
+test('water animates: different times give different wave positions', () => {
+  const waves = (t) => {
+    setAnimTime(t);
+    const ctx = recordingCtx();
+    ctx.lineTo = (x, y) => ctx.points.push([x, y]);
+    ctx.points = [];
+    drawTile(ctx, 100, 100, TILE.WATER, 0, false, 0);
+    return JSON.stringify(ctx.points);
+  };
+  assert.notEqual(waves(0), waves(1.5));
+  assert.equal(waves(0), waves(0));
+});
+
+test('night shade covers the tile with the translucent tint only', () => {
+  const ctx = recordingCtx();
+  drawTileShade(ctx, 100, 100, 0.5);
+  assert.deepEqual([...ctx.colours], ['rgba(20,30,60,0.310)']);
+  const none = recordingCtx();
+  drawTileShade(none, 100, 100, 0);
+  assert.equal(none.calls, 0);
+});
+
+test('the grid is a player setting (off by default)', () => {
+  setGridVisible(true);
+  const ctx = recordingCtx();
+  drawTile(ctx, 100, 100, TILE.GRASS, 0, false, 0);
+  assert.ok(ctx.colours.has(C.grid));
   setGridVisible(false);
-  for (let mask = 0; mask < 16; mask++) {
-    for (const grid of [false, true]) {
-      setGridVisible(grid);
-      const px = drawRaster(0, 0, TILE.GRASS, 0, true, mask);
-      const label = `road mask ${mask} grid ${grid}`;
-      const counts = new Map();
-      for (const [key, { style, alpha }] of px) {
-        assert.ok(isAllowedColor(style), `${label}: ${style} is not a palette colour`);
-        assert.equal(alpha, 1);
-        const [x, y] = key.split(',').map(Number);
-        assert.ok(inDiamond(x, y), `${label}: pixel ${key} outside the diamond`);
-        counts.set(style, (counts.get(style) || 0) + 1);
-      }
-      assert.equal(px.size, 256, `${label}: the whole diamond (256 px) is painted`);
-      assert.ok((counts.get(C.road) || 0) >= 150, `${label}: mostly asphalt`);
-      const bits = [1, 2, 4, 8].filter((b) => mask & b).length;
-      assert.equal(counts.get(C.lane) || 0, bits === 0 || bits >= 3 ? 0 : bits + 1, `${label}: lane dashes`);
-      // A closed tile keeps a curb pixel on every row; every open edge
-      // removes exactly the 8 edge pixels of that side (less at the corners).
-      const curb = counts.get(C.curb) || 0;
-      // Curb = the outermost pixel of every row on every closed edge; open
-      // edges let the asphalt reach the tile edge (roads join seamlessly):
-      // rows 0-7 border N (right) and W (left), rows 8-15 S (left) and E (right).
-      if (!grid) {
-        let expected = 0;
-        for (let row = 0; row < 16; row++) {
-          const upper = row < 8;
-          const leftClosed = !(mask & (upper ? 8 : 4)), rightClosed = !(mask & (upper ? 1 : 2));
-          if (leftClosed) expected++;
-          if (rightClosed) expected++;
-        }
-        assert.equal(curb, expected, `${label}: curb pixels`);
-        for (const [key, { style }] of px) {
-          const [x, y] = key.split(',').map(Number);
-          const row = y + 8, upper = row < 8;
-          const atLeft = x === ROW_X[row], atRight = x === ROW_X[row] + ROW_W[row] - 1;
-          if (atLeft && !(mask & (upper ? 8 : 4)) && ROW_W[row] > 2) assert.equal(style, C.curb, `${label}: left curb ${key}`);
-          if (atRight && !(mask & (upper ? 1 : 2)) && ROW_W[row] > 2) assert.equal(style, C.curb, `${label}: right curb ${key}`);
-          if (atLeft && (mask & (upper ? 8 : 4))) assert.equal(style, C.road, `${label}: open left edge ${key}`);
-          if (atRight && (mask & (upper ? 1 : 2))) assert.equal(style, C.road, `${label}: open right edge ${key}`);
-        }
-      }
-      if (grid) assert.equal(counts.get(C.grid) || 0, 32, `${label}: a 1 px grid outline`);
-    }
-  }
-});
-
-test('the diamond edges are 2:1 step lines: every row is 4 px wider until the middle', () => {
-  setGridVisible(false);
-  const px = drawRaster(0, 0, TILE.GRASS, 0, false, 0);
-  const rows = new Map();
-  for (const [key] of px) {
-    const [x, y] = key.split(',').map(Number);
-    rows.set(y, (rows.get(y) || 0) + 1);
-  }
-  const widths = [];
-  for (let y = -8; y < 8; y++) widths.push(rows.get(y));
-  assert.deepEqual(widths, [2, 6, 10, 14, 18, 22, 26, 30, 30, 26, 22, 18, 14, 10, 6, 2]);
-});
-
-test('night shade covers the tile rows with the translucent tint only', () => {
-  for (const darkness of [0.2, 0.5, 1]) {
-    const r = recordingCtx();
-    drawTileShade(r.ctx, 0, 0, darkness);
-    const px = rasterize(r.calls);
-    assert.equal(px.size, 256);
-    for (const { style } of px.values()) assert.ok(isAllowedColor(style), style);
-  }
+  const plain = recordingCtx();
+  drawTile(plain, 100, 100, TILE.GRASS, 0, false, 0);
+  assert.ok(!plain.colours.has(C.grid));
 });
 
 test('the palette keeps the names other renderer modules import', () => {
-  for (const name of ['water', 'wave', 'grass', 'grassAlt', 'forest', 'forestDark', 'forestLight', 'sand', 'sandDark',
-    'rock', 'rockLight', 'rockDark', 'flowers', 'outline', 'curb', 'asphalt', 'lane', 'shadow', 'glass', 'glassDim',
-    'windowLit', 'windowDark', 'trunk']) {
-    assert.ok(name in C, `C.${name}`);
+  for (const name of ['grass', 'water', 'road', 'curb', 'lane', 'brick', 'glass', 'windowLit', 'windowDark', 'foliage', 'trunk', 'steel', 'gold', 'copper']) {
+    assert.ok(PALETTE[name], name);
   }
-  assert.equal(C.flowers.length, 4);
-  assert.equal(typeof isAllowedColor, 'function');
+  for (const c of [C.shadow, C.grid]) assert.match(c, /^rgba\(/);
 });

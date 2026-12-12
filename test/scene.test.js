@@ -226,31 +226,30 @@ test('tileToScreen / screenToTile round-trip; hover follows the pointer', (t) =>
   assert.deepEqual(scene.hover, { x: 30, y: 30 });
 });
 
-test('wheel zooms in integer steps around the cursor and stays within ZOOM_MIN..ZOOM_MAX', (t) => {
+test('wheel zooms in smooth steps around the cursor and stays within ZOOM_MIN..ZOOM_MAX', (t) => {
   const { scene, canvas } = makeScene(t);
   const before = scene.tileAtScreen(120, 100);
-  // A mouse notch is 100 units of wheel travel = one zoom step; trackpad
-  // travel accumulates until it makes a whole step.
-  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: -WHEEL_STEP }));
-  assert.equal(scene.camera.zoom, 3);
-  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: -WHEEL_STEP }));
-  assert.equal(scene.camera.zoom, ZOOM_MAX);
-  for (let i = 0; i < 60; i++) canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: -WHEEL_STEP }));
+  // A mouse notch is 100 units of wheel travel = one zoom step of 1.15x;
+  // trackpad travel accumulates until it makes a whole step.
+  const step = (dy) => canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: dy }));
+  step(-WHEEL_STEP);
+  assert.ok(Math.abs(scene.camera.zoom - ZOOM_DEFAULT * 1.15) < 1e-9, 'one notch = 1.15x');
+  for (let i = 0; i < 60; i++) step(-WHEEL_STEP);
   assert.equal(scene.camera.zoom, ZOOM_MAX);
   assert.deepEqual(scene.tileAtScreen(120, 100), before, 'the tile under the cursor stays put');
-  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: 20 }));
+  step(20);
   assert.equal(scene.camera.zoom, ZOOM_MAX, 'a fifth of a notch does nothing yet');
-  for (let i = 0; i < 4; i++) canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: 20 }));
-  assert.equal(scene.camera.zoom, 2, 'five fifths make one step');
-  for (let i = 0; i < 120; i++) canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: WHEEL_STEP }));
+  for (let i = 0; i < 4; i++) step(20);
+  assert.ok(Math.abs(scene.camera.zoom - ZOOM_MAX / 1.15) < 1e-9, 'five fifths make one step');
+  for (let i = 0; i < 120; i++) step(WHEEL_STEP);
   assert.equal(scene.camera.zoom, ZOOM_MIN);
   assert.deepEqual(scene.tileAtScreen(120, 100), before);
   canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: -WHEEL_STEP }));
-  assert.equal(scene.camera.zoom, ZOOM_MIN + 1, 'one notch in from the minimum');
+  assert.ok(Math.abs(scene.camera.zoom - ZOOM_MIN * 1.15) < 1e-9, 'one notch in from the minimum');
   // Reversing the wheel direction starts a fresh notch.
   canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: WHEEL_STEP / 2 }));
   canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: -WHEEL_STEP }));
-  assert.equal(scene.camera.zoom, ZOOM_MIN + 2);
+  assert.ok(Math.abs(scene.camera.zoom - ZOOM_MIN * 1.15 * 1.15) < 1e-9);
 });
 
 test('pointer drag with the road tool calls buildRoadLine with integer tiles inside the map', (t) => {
@@ -449,12 +448,12 @@ test('keyboard: arrows/WASD pan, +/- zoom, tool keys select tools and emit "tool
   scene.frame(48);
   assert.ok(Math.abs(scene.camera.x - x0) < 1e-9, 'A pans back left');
 
-  scene.setZoom(ZOOM_MIN + 1);
+  scene.setZoom(1);
   win.fire('keydown', new FakeEvent('keydown', { key: '+' }));
-  assert.equal(scene.camera.zoom, ZOOM_MIN + 2, '+ zooms one step');
+  assert.ok(Math.abs(scene.camera.zoom - 1.15) < 1e-9, '+ zooms one step');
   win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
   win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
-  assert.equal(scene.camera.zoom, ZOOM_MIN, '- zooms one step per key');
+  assert.ok(Math.abs(scene.camera.zoom - 1 / 1.15) < 1e-9, '- zooms one step per key');
 
   // Tool keys come from the catalog (`key` on each tool), case-insensitively.
   for (const [key, id] of [['1', 'inspect'], ['3', 'road'], ['4', 'pipe'], ['T', 'place-watertower']]) {
@@ -501,14 +500,15 @@ test('render runs 60 times without throwing, frameCount increments, tiles and bu
     assert.equal(scene.frameCount, f0 + i + 1);
   }
   assert.equal(scene.frameCount, 60);
-  assert.ok(count(ctx, 'fillRect') >= 60, 'background every frame');
-  // Tiles are scanline diamonds: at least 15 fillRects per visible tile.
-  assert.ok(count(ctx, 'fillRect') > 15 * 100, 'tiles are drawn');
-  // Camera transform per frame: background, world space, blit.
-  assert.equal(count(ctx, 'setTransform'), 4 * 60);
-  // One blit of the pixel backbuffer per frame.
-  assert.equal(count(ctx, 'drawImage'), 60);
-  // Fewer tiles than the whole map at zoom 2 in a 400x300 viewport.
+  assert.equal(count(ctx, 'fillRect'), 60, 'background every frame');
+  // Ground tiles are filled diamonds: at least one fill per visible tile
+  // and far more than that once buildings, trees and windows are added.
+  assert.ok(count(ctx, 'fill') > 100, 'tiles and buildings are drawn');
+  // Camera transform per frame: background, world space, back to screen.
+  assert.equal(count(ctx, 'setTransform'), 3 * 60);
+  // Smooth camera: no backbuffer blit.
+  assert.equal(count(ctx, 'drawImage'), 0);
+  // Fewer tiles than the whole map at zoom 1 in a 400x300 viewport.
   assert.ok(countingTiles(scene) < MAP_W * MAP_H);
 });
 
@@ -547,8 +547,8 @@ test('overlays use the agreed city grids; a missing field gets a neutral tint', 
   assert.equal(scene.overlay, 'none');
 
   const N = MAP_W * MAP_H;
-  // Overlay tints are scanline diamonds: 15 fillRects per tinted tile.
-  const fills = () => count(ctx, 'fillRect') / 15;
+  // Overlay tints are one filled diamond path per tinted tile.
+  const fills = () => count(ctx, 'fill');
   // Park the pointer off the map so no hover cursor is drawn in any frame.
   canvas.fire('pointerleave', new FakeEvent('pointerleave'));
   scene.render();
@@ -583,10 +583,10 @@ test('overlays use the agreed city grids; a missing field gets a neutral tint', 
   ctx.calls.length = 0;
   scene.render();
   assert.equal(fills(), base + 2, 'both polluted on-screen tiles are tinted');
-  // The overlay diamonds are the last two fillRect groups before the hover
-  // cursor; a more polluted tile is drawn more opaque.
-  const alphas = ctx.calls.filter((c) => c[0] === 'fillRect').map((c) => c.alpha);
-  assert.ok(alphas[alphas.length - 30] < alphas[alphas.length - 1], 'a more polluted tile is drawn more opaque');
+  // The overlay diamonds are the last two fills before the hover cursor; a
+  // more polluted tile is drawn more opaque.
+  const alphas = ctx.calls.filter((c) => c[0] === 'fill').map((c) => c.alpha);
+  assert.ok(alphas[alphas.length - 2] < alphas[alphas.length - 1], 'a more polluted tile is drawn more opaque');
 
   // Traffic view without a per-tile grid: density from the traffic agents,
   // one diamond per tile that has an agent (rounded to the nearest tile).
@@ -693,14 +693,14 @@ test('tool preview: building footprint turns red when it does not fit', (t) => {
   assert.ok(count(ctx, 'stroke') >= 2);
 });
 
-test('world <-> screen round trip is exact at every integer zoom (and DPR)', (t) => {
+test('world <-> screen round trip is exact at every zoom (and DPR)', (t) => {
   for (const dpr of [1, 2]) {
     const { scene, win } = makeScene(t, { width: 640, height: 480 });
     win.devicePixelRatio = dpr;
     scene._syncSize();
-    for (const zoom of [ZOOM_MIN, ZOOM_MIN + 1, ZOOM_MAX]) {
+    for (const zoom of [ZOOM_MIN, 0.75, 1, 1.3, ZOOM_MAX]) {
       scene.setZoom(zoom);
-      assert.equal(scene.artScale, Math.max(1, Math.round(zoom * dpr)), 'integer device px per art px');
+      assert.equal(scene.worldScale, zoom, 'CSS px per world unit');
       for (const [wx, wy] of [[0, 0], [1234.5, -987.25], [isoToScreen(3, 7).x, isoToScreen(3, 7).y], [-4096, 4096]]) {
         const s = scene.worldToScreen(wx, wy);
         const w = scene.screenToWorld(s.x, s.y);
@@ -718,41 +718,31 @@ test('world <-> screen round trip is exact at every integer zoom (and DPR)', (t)
   }
 });
 
-test('render() draws into a backbuffer of view/scale art px and blits it at the integer scale', (t) => {
+test('render() draws the world with a smooth, anti-aliased camera transform (no backbuffer)', (t) => {
   const { scene, canvas, win } = makeScene(t, { width: 640, height: 480 });
   const ctx = canvas.getContext();
   win.devicePixelRatio = 2;
   scene._syncSize();
   assert.deepEqual([canvas.width, canvas.height], [1280, 960]);
-  for (const [zoom, k] of [[1, 2], [2, 4], [3, 6]]) {
+  for (const zoom of [0.5, 0.8, 1, 1.37, 2]) {
     scene.setZoom(zoom);
     ctx.calls.length = 0;
     scene.render();
-    const bb = scene.backbuffer;
-    assert.ok(bb, 'a backbuffer canvas exists');
-    assert.equal(scene.artScale, k);
-    // The backbuffer covers the canvas: one art px per k device px.
-    assert.equal(bb.width, Math.ceil(canvas.width / k), `zoom ${zoom}: backbuffer width`);
-    assert.equal(bb.height, Math.ceil(canvas.height / k), `zoom ${zoom}: backbuffer height`);
-    assert.ok(bb.width * k >= canvas.width && bb.height * k >= canvas.height);
-    // The world is drawn with the half-scale transform, offset by whole
-    // art pixels, then blitted with nearest-neighbour sampling.
     const transforms = ctx.calls.filter((c) => c[0] === 'setTransform').map((c) => c.slice(1, 7));
-    assert.equal(transforms.length, 4, 'background, world, (back to identity on the backbuffer), blit');
-    assert.deepEqual(transforms[1].slice(0, 2), [0.5, 0], 'world at half scale');
-    assert.ok(Number.isInteger(transforms[1][4]) && Number.isInteger(transforms[1][5]), 'camera offset on whole art pixels');
-    const blit = ctx.calls.find((c) => c[0] === 'drawImage');
-    assert.ok(blit, 'the backbuffer is blitted');
-    assert.deepEqual(blit.slice(2), [0, 0, bb.width, bb.height, 0, 0, bb.width * k, bb.height * k]);
-    assert.equal(ctx.props.imageSmoothingEnabled, false, 'nearest-neighbour scaling');
+    assert.equal(transforms.length, 3, 'background, world, back to screen');
+    assert.deepEqual(transforms[0], [2, 0, 0, 2, 0, 0], 'background in device px');
+    assert.deepEqual(transforms[1].slice(0, 2), [2 * zoom, 0], 'world scaled by dpr * zoom');
+    assert.equal(transforms[1][4], 2 * (320 - scene.camera.x * zoom), 'camera x offset');
+    assert.equal(transforms[1][5], 2 * (240 - scene.camera.y * zoom), 'camera y offset');
+    assert.equal(count(ctx, 'drawImage'), 0, 'no pixel backbuffer blit');
+    assert.notEqual(ctx.props.imageSmoothingEnabled, false, 'anti-aliased');
   }
-  // Panning by a whole art pixel moves the world offset by exactly one.
-  scene.setZoom(2);
+  // Panning by one world unit moves the camera by exactly one.
+  scene.setZoom(1);
   scene.render();
-  const ox = scene._ox;
+  const cx = scene.camera.x;
   scene.panBy(2, 0);
-  scene.render();
-  assert.equal(scene._ox, ox - 1, 'two world units = one art pixel');
+  assert.equal(scene.camera.x, cx + 2, 'two world units');
 });
 
 test('tileLine matches the 8-connected line between two tiles', (t) => {

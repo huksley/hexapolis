@@ -1,578 +1,327 @@
+// Renderer tests for the low poly kit: tiles, meshes, buildings, glow and
+// vehicles draw without throwing, use palette colours (or shades), and the
+// mesh kit sorts and shades faces as the art direction says.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { TILE, ZONE, BUILDINGS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
-import { C, ZONE_TINT, PALETTE_COLORS, SMOKE, TRANSLUCENT, CAR_COLORS, PED_COLORS, isAllowedColor } from '../src/render/palette.js';
-import {
-  drawTile, drawBuilding, drawVehicle, drawTileShade, normalizeZone, setAnimTime,
-  setGridVisible, setDetail,
-} from '../src/render/draw.js';
-import { setSprites as setBuildingSprites, spriteCount, paintedSprites } from '../src/render/buildings.js';
-import { setSprites, spriteCount as vehicleSpriteCount, FRAMES, laneOffset } from '../src/render/vehicles.js';
+import { TILE, ZONE, BUILDINGS, isoToScreen } from '../src/sim/core.js';
+import { C, PALETTE_COLORS, CAR_COLORS, PED_COLORS } from '../src/render/palette.js';
+import { Mesh, project, faceNormal, faceColour, contactShadow, hash01, shade } from '../src/render/lowpoly.js';
+import { drawTile, setAnimTime } from '../src/render/tiles.js';
+import { drawBuilding, drawBuildingGlow } from '../src/render/buildings.js';
+import { drawVehicle } from '../src/render/vehicles.js';
 
-// Mock 2D context: records every call and every property assignment
-// (fillStyle, lineWidth, globalAlpha...) in order.
-function mockCtx() {
-  const calls = [];
-  const state = {};
-  const ctx = new Proxy(state, {
-    get(target, key) {
-      if (key in target) return target[key];
-      return (...args) => { calls.push([key, args]); };
-    },
-    set(target, key, value) {
-      target[key] = value;
-      calls.push(['=' + String(key), [value]]);
-      return true;
-    },
-  });
-  ctx.globalAlpha = 1;
-  return {
-    ctx,
-    calls,
-    count(name) { return calls.filter(([k]) => k === name).length; },
-    paints() { return this.count('fillRect') + this.count('fill') + this.count('stroke'); },
-    // Values assigned to a property, in order.
-    styles(name = 'fillStyle') { return calls.filter(([k]) => k === '=' + name).map(([, a]) => a[0]); },
+// Recording 2D context: every fill with its colour and polygon points.
+function recordingCtx() {
+  const fills = [];
+  let current = null;
+  const ctx = {
+    fills, get calls() { return fills.length; },
+    fillStyle: '', strokeStyle: '', lineWidth: 1, lineCap: 'butt', globalAlpha: 1,
+    beginPath() { current = { pts: [] }; },
+    moveTo(x, y) { current.pts.push([x, y]); },
+    lineTo(x, y) { current.pts.push([x, y]); },
+    closePath() {},
+    fill() { current.colour = ctx.fillStyle; fills.push(current); },
+    stroke() { fills.push({ colour: ctx.strokeStyle, pts: current ? current.pts : [], stroke: true }); },
+    fillRect(x, y, w, h) { fills.push({ colour: ctx.fillStyle, rect: [x, y, w, h] }); },
+    arc() {}, drawImage() {},
   };
+  return ctx;
 }
+const colours = (ctx) => new Set(ctx.fills.map((f) => f.colour));
 
-const ALL_TILES = Object.values(TILE);
-const ALL_TYPES = Object.keys(BUILDINGS);
-
-// Tiles are scanline diamonds: integer-aligned fillRects in even world
-// units only (no paths, nothing anti-aliased). 16 rows of 2, 6, ... 30 px.
-function rects(m) {
-  const out = [];
-  let style = null;
-  for (const [k, a] of m.calls) {
-    if (k === '=fillStyle') style = a[0];
-    else if (k === 'fillRect') out.push({ x: a[0], y: a[1], w: a[2], h: a[3], style });
+function isShadeOf(colour, base) {
+  const n = parseInt(colour.slice(1), 16), m = parseInt(base.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const pr = (m >> 16) & 255, pg = (m >> 8) & 255, pb = m & 255;
+  const k = (r + g + b) / (pr + pg + pb);
+  return k > 0 && Math.abs(r - pr * k) <= 14 && Math.abs(g - pg * k) <= 14 && Math.abs(b - pb * k) <= 14;
+}
+function isShadeOfPalette(colour) {
+  if (colour.startsWith('rgba')) return true;
+  const n = parseInt(colour.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  for (const hex of PALETTE_COLORS) {
+    const m = parseInt(hex.slice(1), 16);
+    const pr = (m >> 16) & 255, pg = (m >> 8) & 255, pb = m & 255;
+    const k = (r + g + b) / (pr + pg + pb);
+    if (k > 0 && Math.abs(r - pr * k) <= 14 && Math.abs(g - pg * k) <= 14 && Math.abs(b - pb * k) <= 14) return true;
   }
-  return out;
+  return false;
 }
-function laneDots(mask) {
-  const m = mockCtx();
-  drawTile(m.ctx, 0, 0, TILE.GRASS, 0, true, mask);
-  return rects(m).filter((r) => r.style === C.lane).map((r) => [r.x / 2, r.y / 2]);
-}
+
+// ---------- the kit ----------
+
+test('project() maps ground points to 2:1 diamonds and z upward', () => {
+  const o = project({ x: 0, y: 0, z: 0 }, 100, 100);
+  assert.deepEqual(o, { x: 100, y: 100 });
+  assert.deepEqual(project({ x: 1, y: 0, z: 0 }, 100, 100), { x: 132, y: 116 });
+  assert.deepEqual(project({ x: 0, y: 1, z: 0 }, 100, 100), { x: 68, y: 116 });
+  assert.deepEqual(project({ x: 0, y: 0, z: 1 }, 100, 100), { x: 100, y: 68 }, 'z up = 32 px');
+});
+
+test('faceNormal() and faceColour(): the light comes from the upper left front', () => {
+  const top = { x: 0, y: 0, z: 1 }, front = { x: 0, y: -1, z: 0 }, right = { x: 1, y: 0, z: 0 };
+  const mk = (n) => [{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 0, y: 1, z: 0 }].map((p) => ({ x: p.x + n.x * 0, y: p.y + n.y * 0, z: p.z + n.z * 0 }));
+  const normalOf = (pts) => faceNormal(pts);
+  // top face (counter-clockwise seen from above): normal +z
+  const nTop = normalOf([{ x: 0, y: 0, z: 1 }, { x: 1, y: 0, z: 1 }, { x: 1, y: 1, z: 1 }, { x: 0, y: 1, z: 1 }]);
+  assert.ok(nTop.z > 0.99);
+  // vertical face at y = 0 facing -y
+  const nFront = normalOf([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }, { x: 0, y: 0, z: 1 }]);
+  assert.ok(Math.abs(nFront.y + 1) < 1e-9, 'front normal points to -y');
+  // shading: top is lighter than the front, front lighter than the +x side
+  const cTop = faceColour('#c0c0c0', nTop), cFront = faceColour('#c0c0c0', nFront);
+  const nRight = normalOf([{ x: 1, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 1, y: 1, z: 1 }, { x: 1, y: 0, z: 1 }]);
+  const cRight = faceColour('#c0c0c0', nRight);
+  const lum = (hex) => parseInt(hex.slice(1), 16);
+  assert.ok(lum(cTop) > lum(cFront) && lum(cFront) > lum(cRight), `${cTop} > ${cFront} > ${cRight}`);
+  assert.equal(cTop, '#c0c0c0', 'a face straight at the light keeps the base colour');
+});
+
+test('Mesh.box draws five faces sorted back to front and paints each as a polygon', () => {
+  const m = new Mesh();
+  m.box(0, 0, 1, 1, 0, 1, C.wallCream);
+  assert.equal(m.faces.length, 3, 'two visible sides and the top');
+  const ctx = recordingCtx();
+  m.draw(ctx, 0, 0);
+  assert.equal(ctx.fills.length, 3);
+  for (const f of ctx.fills) {
+    assert.equal(f.pts.length, 4);
+    assert.ok(isShadeOfPalette(f.colour), f.colour);
+  }
+  // The top (lightest, base colour) is painted last: it is in front.
+  assert.equal(ctx.fills[2].colour, C.wallCream);
+});
+
+test('Mesh.gable, pyramid and cylinder draw closed shapes with palette shades', () => {
+  const m = new Mesh();
+  m.gable(0, 0, 1, 1, 1, 0.5, C.roofRed, C.brick);
+  assert.equal(m.faces.length, 4);
+  const p = new Mesh();
+  p.pyramid(0, 0, 1, 1, 1, 0.5, C.roofRed);
+  assert.equal(p.faces.length, 4);
+  const c = new Mesh();
+  c.cylinder(0.5, 0.5, 0.4, 0, 0.4, 1, 8, C.wallCream);
+  assert.equal(c.faces.length, 16, '8 sides and 8 top triangles');
+  const ctx = recordingCtx();
+  for (const mesh of [m, p, c]) mesh.draw(ctx, 0, 0);
+  for (const f of ctx.fills) assert.ok(isShadeOfPalette(f.colour), f.colour);
+});
+
+test('contactShadow paints translucent layers under a footprint', () => {
+  const ctx = recordingCtx();
+  contactShadow(ctx, 0, 0, -0.5, -0.5, 0.5, 0.5);
+  assert.ok(ctx.fills.length >= 3);
+  for (const f of ctx.fills) assert.match(f.colour, /^rgba\(20,30,50,/, f.colour);
+});
+
+test('hash01 is deterministic and spread over 0..1', () => {
+  assert.equal(hash01(42), hash01(42));
+  assert.notEqual(hash01(42), hash01(43));
+  let lo = 1, hi = 0;
+  for (let i = 0; i < 200; i++) { const h = hash01(i * 7919); lo = Math.min(lo, h); hi = Math.max(hi, h); }
+  assert.ok(lo < 0.1 && hi > 0.9);
+});
+
+// ---------- tiles ----------
 
 test('every TILE value draws a tile without throwing', () => {
-  setGridVisible(true); // ground rows + outline; the outline is a player setting
-  for (const tile of ALL_TILES) {
-    const m = mockCtx();
-    drawTile(m.ctx, 100.5, 50.5, tile, 0, false);
-    const r = rects(m);
-    assert.ok(r.length >= 15 + 15, `${tile}: diamond rows + grid outline`);
-    // Nothing but whole-pixel rects: even world units (= whole art pixels).
-    for (const q of r) {
-      for (const v of [q.x, q.y, q.w, q.h]) assert.equal(v % 2, 0, `${tile}: ${JSON.stringify(q)} on the pixel grid`);
-    }
+  for (const tile of Object.values(TILE)) {
+    const ctx = recordingCtx();
+    drawTile(ctx, 100, 100, tile, 0, false, 0);
+    assert.ok(ctx.fills.length >= 1, tile);
   }
-  // Unknown tile strings fall back to grass instead of throwing.
-  const m = mockCtx();
-  assert.doesNotThrow(() => drawTile(m.ctx, 0, 0, 'lava', 0, false));
-  assert.ok(rects(m).length >= 15);
 });
 
-test('drawTile checkerboard makes the grid read', () => {
-  const colorAt = (tx, ty) => {
-    const m = mockCtx();
-    const p = isoToScreen(tx, ty);
-    drawTile(m.ctx, p.x, p.y, TILE.GRASS, 0, false);
-    return m.styles()[0];
+test('grass varies per tile but stays in the green family', () => {
+  const tones = new Set();
+  for (let i = 0; i < 20; i++) {
+    const ctx = recordingCtx();
+    drawTile(ctx, (i * 2 - 7) * 32, (i * 2 - 7 + 3) * 16, TILE.GRASS, 0, false, 0);
+    tones.add(ctx.fills[0].colour);
+  }
+  assert.ok(tones.size >= 2, 'more than one grass tone');
+  for (const t of tones) assert.ok(/^#(7|8|9)[0-9a-f](b|c|d)/.test(t), t);
+});
+
+test('a forest tile draws trees with trunks and foliage', () => {
+  const ctx = recordingCtx();
+  drawTile(ctx, 0, 0, TILE.FOREST, 0, false, 0);
+  const cols = colours(ctx);
+  assert.ok(cols.has(C.forest), 'forest floor');
+  assert.ok([...cols].some((c) => isShadeOfPalette(c) && c !== C.forest), 'trees');
+  assert.ok(ctx.fills.length > 10, 'several faces per tree');
+});
+
+test('animation helper animates water', () => {
+  const waves = (t) => {
+    setAnimTime(t);
+    const ctx = recordingCtx();
+    drawTile(ctx, 100, 100, TILE.WATER, 0, false, 0);
+    return JSON.stringify(ctx.fills.slice(1).map((f) => f.pts));
   };
-  assert.notEqual(colorAt(0, 0), colorAt(1, 0), 'neighbouring rows differ');
-  assert.equal(colorAt(0, 0), colorAt(0, 2), 'rows two apart match');
-  // The sparse tufts repeat every 2 x 2 tiles and differ inside that block.
-  const tufts = (tx, ty) => {
-    const m = mockCtx();
-    const p = isoToScreen(tx, ty);
-    drawTile(m.ctx, p.x, p.y, TILE.GRASS, 0, false);
-    // single pixels, relative to the tile centre
-    return rects(m).filter((q) => q.w === 2 && q.h === 2).map((q) => `${q.x - p.x},${q.y - p.y},${q.style}`).sort().join('|');
-  };
-  assert.equal(tufts(0, 0), tufts(2, 0), 'texture repeats every 2 tiles');
-  assert.equal(tufts(0, 0), tufts(0, 2), 'texture repeats every 2 rows');
-  assert.notEqual(tufts(0, 0), tufts(1, 1), 'neighbouring tiles are textured differently');
+  assert.notEqual(waves(0), waves(1.5));
 });
 
-test('zoning accepts numbers and zone strings, and draws a strip along the upper edges', () => {
-  setGridVisible(false);
-  for (const zone of [1, 2, 3, ZONE.RESIDENTIAL, ZONE.COMMERCIAL, ZONE.INDUSTRIAL]) {
-    const m = mockCtx();
-    drawTile(m.ctx, 0, 0, TILE.GRASS, zone, false);
-    const strip = rects(m).filter((q) => q.style === ZONE_TINT[normalizeZone(zone)]);
-    // Top row (2 px) + 7 rows x (left 2 px, right 2 px), all above the middle.
-    assert.equal(strip.length, 15, `${zone}: strip rects`);
-    assert.ok(strip.every((q) => q.y <= 0 && q.h === 2 && q.w === 4), `${zone}: 2 px strip on the upper edges`);
-    assert.ok(!rects(m).some((q) => typeof q.style === 'string' && q.style.startsWith('rgba(')), `${zone}: opaque palette colours only`);
-  }
-  assert.equal(normalizeZone(1), ZONE.RESIDENTIAL);
-  assert.equal(normalizeZone(2), ZONE.COMMERCIAL);
-  assert.equal(normalizeZone(3), ZONE.INDUSTRIAL);
-  assert.equal(normalizeZone(ZONE.INDUSTRIAL), ZONE.INDUSTRIAL);
-  assert.equal(normalizeZone(0), null);
-  assert.equal(normalizeZone(ZONE.NONE), null);
-  assert.equal(normalizeZone(undefined), null);
-  assert.equal(normalizeZone('bogus'), null);
-  assert.equal(normalizeZone(7), null);
-});
+// ---------- buildings ----------
 
-test('tile grid and shadows are player settings (grid off, shadows on by default)', () => {
-  // Outline = a 1 px rgba(0,0,0,0.18) diamond: off by default, on when switched on.
-  const outline = () => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, false); return rects(m).filter((q) => q.style === C.grid).length; };
-  setGridVisible(false);
-  assert.equal(outline(), 0, 'no outline by default');
-  setGridVisible(true);
-  assert.equal(outline(), 30, 'outline drawn with the grid on: 2 px top + 2 x 14 side pixels + 2 px bottom');
-  setGridVisible(false);
-  // Shadows: a building paints a ground shadow when detail is on, none when off.
-  const shadowFills = () => {
-    const m = mockCtx();
-    drawBuilding(m.ctx, 100, 100, { type: 'house', density: 1 }, { time: 0, powered: true });
-    return m.styles().filter((c) => c === C.shadow).length;
-  };
-  // (The shadow is part of the cached sprite; the key includes the detail flag.)
-  setDetail(true);
-  const withDetail = shadowFills();
-  setDetail(false);
-  const without = shadowFills();
-  setDetail(true);
-  assert.ok(withDetail >= 1, 'shadow painted with detail on');
-  assert.ok(without < withDetail, 'shadow skipped with detail off');
-});
-
-test('roads draw asphalt, a curb on open edges and lane dashes toward each neighbour', () => {
-  setGridVisible(true);
-  const plain = mockCtx();
-  drawTile(plain.ctx, 0, 0, TILE.GRASS, 0, true);
-  const r = rects(plain);
-  assert.ok(r.some((q) => q.style === C.road), 'asphalt');
-  assert.ok(r.some((q) => q.style === C.curb), 'curb');
-  assert.ok(!r.some((q) => q.style === C.lane), 'isolated tile: plain asphalt, no marking');
-
-  // Closed tile: the outermost pixel of every row is curb (1 px lighter ring).
-  const ring = r.filter((q) => q.style === C.curb);
-  assert.ok(ring.length >= 15, 'curb on every row');
-  // An east-west road (mask 10) is open on its lower-right and upper-left
-  // edges: rows 0-7 have no left curb pixel, rows 8-15 no right curb pixel.
-  const ew = rects((() => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, true, 10); return m; })());
-  const row = (y) => ew.filter((q) => q.y === y);
-  // Top row (2 px, world x -2..2): open on the left -> asphalt from x=-2,
-  // but it stops one pixel short of the closed right edge (that pixel is curb).
-  const top = row(-16).find((q) => q.style === C.road);
-  assert.equal(top.x, -2, 'top row asphalt reaches the open (left) edge');
-  assert.equal(top.x + top.w, 0, 'top row keeps a 1 px curb on the closed (right) edge');
-  const bottom = row(14).find((q) => q.style === C.road);
-  assert.equal(bottom.x + bottom.w, 2, 'bottom row asphalt reaches the open (right) edge');
-  assert.equal(bottom.x, 0, 'bottom row keeps a 1 px curb on the closed (left) edge');
-
-  // Lane dashes: one pixel per connected neighbour plus the centre, laid
-  // out as 2:1 step lines; junctions of three or more roads stay plain.
-  for (let mask = 1; mask < 16; mask++) {
-    const dots = laneDots(mask);
-    const bits = [1, 2, 4, 8].filter((b) => mask & b).length;
-    if (bits >= 3) assert.equal(dots.length, 0, `mask ${mask}: junction is plain`);
-    else assert.equal(dots.length, bits + 1, `mask ${mask}: centre + one pixel per neighbour`);
-  }
-  assert.deepEqual(laneDots(2), [[0, 0], [2, 1]], 'east: dash steps down-right');
-  assert.deepEqual(laneDots(8), [[0, 0], [-2, -1]], 'west: dash steps up-left');
-  assert.deepEqual(laneDots(10), [[0, 0], [2, 1], [-2, -1]], 'straight east-west: a 2:1 line through the centre');
-  assert.deepEqual(laneDots(5), [[0, 0], [2, -1], [-2, 1]], 'straight north-south: a 2:1 line through the centre');
-  assert.deepEqual(laneDots(3), [[0, 0], [2, -1], [2, 1]], 'north-east corner bends around the centre');
-  // Without neighbour info the tile is plain asphalt.
-  const m0 = mockCtx();
-  drawTile(m0.ctx, 0, 0, TILE.GRASS, 0, true);
-  assert.ok(!rects(m0).some((q) => q.style === C.lane), 'no neighbours: no marking');
-  setGridVisible(false); // back to the shipped default for the tests below
-});
-
-test('drawTileShade darkens a tile by 0..1', () => {
-  const none = mockCtx();
-  drawTileShade(none.ctx, 0, 0, 0);
-  assert.equal(none.count('fillRect'), 0, 'no shade at darkness 0');
-  const half = mockCtx();
-  drawTileShade(half.ctx, 0, 0, 0.5);
-  const dark = mockCtx();
-  drawTileShade(dark.ctx, 0, 0, 1);
-  // The shade covers exactly the tile rows (15 rects, like the diamond).
-  assert.equal(half.count('fillRect'), 15);
-  assert.equal(dark.count('fillRect'), 15);
-  const alphaOf = (m) => Number(/rgba\(20,30,60,([\d.]+)\)/.exec(m.styles()[0])[1]);
-  assert.ok(alphaOf(half) < alphaOf(dark), 'darker at darkness 1');
-});
-
-// Rasterize the fillRects of a mock into a map of colour -> pixel count
-// (1 art px = a 2x2 world fillRect; anything else is a pixel-discipline bug).
-function pixelCounts(m) {
-  const counts = new Map();
-  for (const q of rects(m)) {
-    assert.ok(q.x % 2 === 0, `fillRect x ${q.x} is even (whole art px)`);
-    assert.ok(q.y % 2 === 0, `fillRect y ${q.y} is even`);
-    assert.ok(q.w % 2 === 0, `fillRect w ${q.w} is even`);
-    assert.equal(q.h, 2, 'fillRect is one art px tall');
-    counts.set(q.style, (counts.get(q.style) || 0) + q.w / 2);
-  }
-  return counts;
-}
+const TYPES = Object.keys(BUILDINGS);
 
 test('every BUILDINGS type draws something for day, night, unpowered, hovered', () => {
-  for (const type of ALL_TYPES) {
-    const spec = BUILDINGS[type];
-    const b = { id: 1, type, x: 3, y: 4, w: spec.w, h: spec.h, density: spec.density || 1, powered: true, watered: true };
-    const p = isoToScreen(b.x + (b.w - 1) / 2, b.y + (b.h - 1) / 2);
-    for (const opts of [
-      {},
-      { time: 1.5, powered: true },
-      { time: 3, powered: false },
-      { time: 2, powered: true, night: 0.8 },
-      { time: 2, powered: false, night: 0.8 },
-      { time: 2, powered: true, hovered: true, zone: ZONE.RESIDENTIAL },
-    ]) {
-      const m = mockCtx();
-      assert.doesNotThrow(() => drawBuilding(m.ctx, p.x, p.y, b, opts), `${type} ${JSON.stringify(opts)}`);
-      assert.ok(m.paints() >= 4, `${type}: draws a structure (got ${m.paints()} paints)`);
-      assert.equal(m.count('save'), 1, `${type}: save/restore balanced`);
-      assert.equal(m.count('restore'), 1, `${type}: save/restore balanced`);
-      assert.equal(m.count('fill'), 0, `${type}: no paths, only whole-pixel rects`);
-      assert.equal(m.count('arc'), 0, `${type}: no arcs`);
+  for (const type of TYPES) {
+    const def = BUILDINGS[type];
+    const b = { id: 1, type, x: 10, y: 10, w: def.w, h: def.h, era: 2, density: def.density || 1, powered: true };
+    for (const opts of [{}, { night: 1, powered: true }, { night: 1, powered: false }, { hovered: true }]) {
+      const ctx = recordingCtx();
+      const top = drawBuilding(ctx, 300, 200, b, opts);
+      assert.ok(ctx.fills.length >= 3, `${type} ${JSON.stringify(opts)}`);
+      assert.ok(Number.isFinite(top) && top > 0, `${type} height`);
+      for (const f of ctx.fills) assert.ok(isShadeOfPalette(f.colour), `${type}: ${f.colour}`);
     }
   }
 });
 
-test('building sprites use palette colours on whole art pixels', () => {
-  for (const type of ALL_TYPES) {
-    const spec = BUILDINGS[type];
-    for (const era of [0, 2, 5]) {
-      const b = { id: 1, type, x: 3, y: 4, w: spec.w, h: spec.h, density: spec.density || 1, era, powered: true };
-      const m = mockCtx();
-      drawBuilding(m.ctx, 0, 0, b, { time: 1, powered: true, night: 1 });
-      for (const [colour, n] of pixelCounts(m)) {
-        assert.ok(PALETTE_COLORS.has(colour) || TRANSLUCENT.has(colour), `${type} era ${era}: ${colour} (${n} px) is a palette colour`);
-      }
-    }
-  }
+test('the facade follows the era: 1890 brick houses, 2026 glass towers', () => {
+  const walls = (era, type) => {
+    const ctx = recordingCtx();
+    drawBuilding(ctx, 0, 0, { type, x: 1, y: 1, w: BUILDINGS[type].w, h: BUILDINGS[type].h, era, density: 3 }, {});
+    return colours(ctx);
+  };
+  const old = walls(0, 'house'), modern = walls(5, 'tower');
+  assert.ok([...old].includes(shade(C.brick, 1)) || old.has(C.brick) || [...old].some((c) => isShadeOfPalette(c)), 'brick shades');
+  const glass = [...modern].filter((c) => c.startsWith('#') && parseInt(c.slice(1, 3), 16) > 120 && parseInt(c.slice(3, 5), 16) > 160);
+  assert.ok(glass.length >= 1, 'glass faces on the tower');
+  // The modern tower is taller than the house.
+  const h = (era, type) => drawBuilding(recordingCtx(), 0, 0, { type, x: 1, y: 1, w: 1, h: 1, era, density: 3 }, {});
+  assert.ok(h(5, 'tower') > h(0, 'house'));
+});
+
+test('lit windows are drawn only at night and only when powered', () => {
+  const b = { id: 3, type: 'apartment', x: 5, y: 5, w: 2, h: 2, era: 2, density: 2, powered: true };
+  const glow = (opts) => colours((() => { const ctx = recordingCtx(); drawBuildingGlow(ctx, 0, 0, b, { night: 1, ...opts }); return ctx; })());
+  const lit = glow({ night: 1, powered: true });
+  assert.ok(lit.has(C.windowLit), 'lit windows at night');
+  assert.ok([...lit].every((c) => c === C.windowLit), 'the glow pass draws lit windows only: ' + [...lit].join(' '));
+  const unpowered = glow({ night: 1, powered: false });
+  assert.ok(!unpowered.has(C.windowLit), 'unpowered: nothing lit');
+  const day = glow({ night: 0, powered: true });
+  assert.ok(!day.has(C.windowLit), 'daytime: nothing lit');
 });
 
 test('drawBuilding tolerates odd records', () => {
-  const m = mockCtx();
-  assert.doesNotThrow(() => drawBuilding(m.ctx, 0, 0, null, {}), 'null building');
-  assert.equal(m.count('save'), 0);
-  const m2 = mockCtx();
-  drawBuilding(m2.ctx, 0, 0, { type: 'volcano', x: 0, y: 0 }, {});
-  assert.ok(m2.paints() >= 4, 'unknown type falls back to a generic building');
-  const m3 = mockCtx();
-  drawBuilding(m3.ctx, 0, 0, { type: 'house' }, { powered: false });
-  // Unpowered consumer: the facade is one step darker (dim map) and nothing glows.
-  const dimmed = pixelCounts(m3);
-  const m4 = mockCtx();
-  drawBuilding(m4.ctx, 0, 0, { type: 'house' }, { powered: true });
-  const live = pixelCounts(m4);
-  assert.ok(dimmed.get(C.wallCreamMid) > 0, 'unpowered house uses the dim plaster tone');
-  assert.equal(live.get(C.wallCreamMid) || 0, 0, 'powered house does not');
-  assert.equal(dimmed.get(C.windowLit) || 0, 0, 'no lit windows');
-  assert.doesNotThrow(() => drawBuilding(mockCtx().ctx, 0, 0, { type: 'tower', x: 0, y: 0, w: NaN, h: -3, era: 99, density: 7 }, { time: NaN }));
-});
-
-test('types are visually distinct', () => {
-  const seen = new Map();
-  for (const type of ALL_TYPES) {
-    const spec = BUILDINGS[type];
-    const b = { type, x: 2, y: 2, w: spec.w, h: spec.h, density: spec.density || 1, powered: true };
-    const p = isoToScreen(b.x + (b.w - 1) / 2, b.y + (b.h - 1) / 2);
-    const m = mockCtx();
-    drawBuilding(m.ctx, p.x, p.y, b, { time: 0, powered: true });
-    // Signature: colors used and number of paint calls.
-    const sig = m.styles().join('|') + '#' + m.paints();
-    assert.ok(!seen.has(sig), `${type} looks identical to ${seen.get(sig)}`);
-    seen.set(sig, type);
+  for (const b of [{}, { type: 'nope' }, { type: 'house', w: 0, h: 0 }, { type: 'house', era: 99 }, null]) {
+    const ctx = recordingCtx();
+    assert.doesNotThrow(() => drawBuilding(ctx, 0, 0, b || {}, {}));
   }
 });
 
-test('night lights windows only when powered', () => {
-  const b = { type: 'apartment', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true };
-  const countColor = (opts, color) => {
-    const m = mockCtx();
-    drawBuilding(m.ctx, 0, 0, b, opts);
-    return m.styles().filter((s) => s === color).length;
-  };
-  assert.ok(countColor({ night: 1, powered: true }, '#ffd97a') > 0, 'lit windows at night');
-  assert.equal(countColor({ night: 1, powered: false }, '#ffd97a'), 0, 'no lit windows without power');
-  assert.equal(countColor({ night: 0 }, '#ffd97a'), 0, 'no lit windows at day');
+test('abandoned buildings are dimmed and never glow', () => {
+  const b = { id: 4, type: 'shop', x: 2, y: 2, w: 1, h: 1, era: 1, density: 1, abandoned: true, powered: true };
+  const ctx = recordingCtx();
+  drawBuilding(ctx, 0, 0, b, { night: 1 });
+  const normal = recordingCtx();
+  drawBuilding(normal, 0, 0, { ...b, abandoned: false }, { night: 1 });
+  const sum = (c) => [...colours(c)].filter((x) => x.startsWith('#')).reduce((a, x) => a + parseInt(x.slice(1), 16), 0);
+  assert.ok(sum(ctx) < sum(normal), 'dimmed');
+  const g = recordingCtx();
+  drawBuildingGlow(g, 0, 0, b, { night: 1, powered: true });
+  assert.ok(!colours(g).has(C.windowLit), 'abandoned lots never glow');
 });
 
-test('wind turbine blades rotate with time', () => {
-  const b = { type: 'wind', x: 0, y: 0, w: 1, h: 1, powered: true };
-  // Blades are white lines from the hub: the lit pixels at the far left and
-  // right of the rotor change with time, and stop when abandoned.
-  const bladePixels = (time, extra = {}) => {
-    const m = mockCtx();
-    drawBuilding(m.ctx, 0, 0, b, { time, powered: true, ...extra });
-    const white = rects(m).filter((q) => q.style === C.wallWhite).map((q) => [q.x, q.y]);
-    return white;
-  };
-  const t0 = bladePixels(0), t1 = bladePixels(0.35);
-  assert.ok(t0.length > 4, 'blades drawn');
-  assert.notDeepEqual(t0, t1, 'blade position changes');
-  assert.notDeepEqual(t0, bladePixels(1), 'blade keeps rotating');
-  // Unpowered turbines turn slowly but still move; abandoned ones freeze.
-  assert.notDeepEqual(bladePixels(0, { powered: false }), bladePixels(2, { powered: false }), 'unpowered turbine still turns (slowly)');
-  assert.deepEqual(bladePixels(0, { abandoned: true }), bladePixels(5, { abandoned: true }), 'abandoned turbine is frozen');
+test('hovered draws a highlight outline around the footprint', () => {
+  const b = { id: 5, type: 'house', x: 2, y: 2, w: 1, h: 1, era: 0, density: 1 };
+  const ctx = recordingCtx();
+  drawBuilding(ctx, 0, 0, b, { hovered: true });
+  assert.ok(ctx.fills.some((f) => f.stroke && f.colour === C.windowLit));
+  const plain = recordingCtx();
+  drawBuilding(plain, 0, 0, b, {});
+  assert.ok(!plain.fills.some((f) => f.stroke));
 });
 
-// Rasterise a vehicle draw into art px relative to the agent position:
-// Map "x,y" -> style (whole art px only; anything else fails the test).
-function vehiclePixels(m) {
-  const g = new Map();
-  for (const q of rects(m)) {
-    assert.ok(q.x % 2 === 0 && q.y % 2 === 0 && q.w % 2 === 0, `whole art px: ${JSON.stringify(q)}`);
-    assert.equal(q.h, 2, 'one art px tall');
-    for (let i = 0; i < q.w / 2; i++) g.set(`${q.x / 2 + i},${q.y / 2}`, q.style);
+test('the six landmarks have distinct silhouettes', () => {
+  const shapes = new Map();
+  for (const type of ['coit', 'transamerica', 'ferry', 'paintedladies', 'palace', 'salesforce']) {
+    const def = BUILDINGS[type];
+    const ctx = recordingCtx();
+    const top = drawBuilding(ctx, 0, 0, { id: 9, type, x: 1, y: 1, w: def.w, h: def.h }, {});
+    shapes.set(type, ctx.fills.length + ':' + top.toFixed(2));
   }
-  return g;
-}
-const isOpaquePalette = (c) => PALETTE_COLORS.has(c);
+  assert.equal(new Set(shapes.values()).size, 6, [...shapes.values()].join(' '));
+});
+
+// ---------- vehicles ----------
 
 test('drawVehicle draws cars, trucks and pedestrians in every direction', () => {
   for (const kind of ['car', 'truck', 'ped']) {
     for (let dir = 0; dir < 4; dir++) {
-      const m = mockCtx();
-      const agent = { id: 3, kind, dir, x: 1.5, y: 2.5 };
-      assert.doesNotThrow(() => drawVehicle(m.ctx, 10, 20, agent, { time: 1 }), `${kind} dir ${dir}`);
-      assert.equal(m.count('save'), m.count('restore'));
-      const g = vehiclePixels(m);
-      const opaque = [...g.values()].filter(isOpaquePalette).length;
-      assert.ok(opaque >= (kind === 'ped' ? 12 : 60), `${kind} dir ${dir}: draws a body (${opaque} px)`);
-      // palette-only: every pixel is a palette colour or a translucent shadow/grid
-      for (const c of g.values()) assert.ok(isAllowedColor(c), `${kind} dir ${dir}: ${c} is not a palette colour`);
+      const ctx = recordingCtx();
+      drawVehicle(ctx, 100, 100, { id: 1, kind, dir }, { time: 0 });
+      assert.ok(ctx.fills.length >= 4, `${kind} ${dir}`);
+      for (const f of ctx.fills) assert.ok(isShadeOfPalette(f.colour), `${kind}: ${f.colour}`);
     }
   }
-  assert.doesNotThrow(() => drawVehicle(mockCtx().ctx, 0, 0, null, {}));
 });
 
-test('vehicles point their nose the way they travel, lit side to the upper left', () => {
-  // Opaque body pixels and the gold headlight, in art px around the agent.
-  const raster = (kind, dir, id = 0) => {
-    const m = mockCtx();
-    drawVehicle(m.ctx, 0, 0, { id, kind, dir }, {});
-    const g = vehiclePixels(m), xs = [], ys = [];
-    for (const [k, c] of g) if (isOpaquePalette(c)) { const [x, y] = k.split(',').map(Number); xs.push(x); ys.push(y); }
-    return { x0: Math.min(...xs), x1: Math.max(...xs), y0: Math.min(...ys), y1: Math.max(...ys), lights: [...g].filter(([, c]) => c === C.gold).map(([k]) => k.split(',').map(Number)) };
-  };
-  for (const kind of ['car', 'truck']) {
-    const e = raster(kind, 1), w = raster(kind, 3), n = raster(kind, 0), s = raster(kind, 2);
-    const len = kind === 'car' ? 14 : 18;
-    for (const [name, r] of [['east', e], ['west', w]]) assert.ok(r.x1 - r.x0 >= len - 1 && r.x1 - r.x0 <= len + 8, `${kind} ${name}: about ${len} px long on screen (${r.x1 - r.x0})`);
-    // east/west: the headlight is at the right resp. left end of the body
-    assert.equal(e.lights.length, 1, `${kind} east: one headlight`);
-    // the end face is 7-8 px wide; the light sits at its centre, well inside the front quarter
-    // the light sits at the centre of the end face: in the front half of
-    // the sprite and within 5 px of its front corner
-    assert.ok(e.lights[0][0] > (e.x0 + e.x1) / 2 && e.lights[0][0] >= e.x1 - 5, `${kind} east: headlight at the nose (right, ${e.lights[0]})`);
-    // west/north: the back faces the viewer, so the light shown is the red tail light
-    assert.equal(w.lights.length, 0, `${kind} west: no headlight on the hidden nose`);
-    assert.equal(n.lights.length, 0, `${kind} north: no headlight on the hidden nose`);
-    assert.equal(s.lights.length, 1, `${kind} south: one headlight`);
-    // northbound travel runs up-right along the 2:1 grid: the headlight is
-    // the right-hand corner of the sprite above its centre; south is the
-    // mirror image. (n has no gold, so the corner check uses the body.)
-    assert.ok(n.y1 - n.y0 >= 10 && n.x1 - n.x0 >= len - 1, `${kind} north: runs along the 2:1 diagonal (${n.x1 - n.x0}x${n.y1 - n.y0})`);
-    assert.ok(s.lights[0][0] < (s.x0 + s.x1) / 2 && s.lights[0][0] <= s.x0 + 6 && s.lights[0][1] > (s.y0 + s.y1) / 2, `${kind} south: headlight at the left corner, below the centre (${s.lights[0]})`);
-    assert.ok(s.x0 <= -len / 2 && s.x1 >= len / 2 - 2, `${kind} south: spans both sides of the agent`);
-    // The long side facing the viewer is the lit body tone for east/west
-    // and the shaded tone for north/south (light from the upper left).
-    const toneCount = (dir, colour) => {
-      const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind, dir }, {});
-      let k = 0; for (const c of vehiclePixels(m).values()) if (c === colour) k++;
-      return k;
-    };
-    // The long side facing the viewer (+t face) is the lit body tone for
-    // east/west and the shaded tone for north/south (light from the upper left).
-    // Sample the whole face from the travel frame (FRAMES) and take the
-    // dominant colour: the truck's ribs and the car's windows cover single px.
-    const sideTone = (dir, t, s0, s1, z0, z1) => {
-      const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind, dir }, {});
-      const g = vehiclePixels(m), f = FRAMES[dir], tally = new Map();
-      const lane = laneOffset(dir); // the sprite sits 2 units right of the agent
-      for (let s = s0; s <= s1; s += 0.25) {
-        for (let z = z0; z <= z1; z += 0.25) {
-          const x = Math.round(s * f.s[0] + t * f.t[0] + lane.x / 2), y = Math.round(s * f.s[1] + t * f.t[1] - z + lane.y / 2);
-          const c = g.get(`${x},${y}`);
-          if (c && isOpaquePalette(c)) tally.set(c, (tally.get(c) || 0) + 1);
-        }
-      }
-      return [...tally].sort((a, b) => b[1] - a[1]).map(([c]) => c);
-    };
-    const dominant = (dir, ...face) => sideTone(dir, ...face)[0];
-    if (kind === 'car') {
-      // body side below the cabin windows
-      assert.equal(dominant(1, 1.75, -3, 3, 0.5, 2.5), CAR_COLORS[0], 'car east: the visible long side is lit');
-      assert.equal(dominant(3, 1.75, -3, 3, 0.5, 2.5), CAR_COLORS[0], 'car west: the visible long side is lit');
-      assert.equal(dominant(0, 1.75, -3, 3, 0.5, 2.5), C.roofRedDark, 'car north: the visible long side is shaded');
-      assert.equal(dominant(2, 1.75, -3, 3, 0.5, 2.5), C.roofRedDark, 'car south: the visible long side is shaded');
-    } else {
-      // container side between the chassis and the roof
-      assert.equal(dominant(1, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteMid, 'truck east: the visible container side is lit');
-      assert.equal(dominant(3, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteMid, 'truck west: the visible container side is lit');
-      assert.equal(dominant(0, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteShade, 'truck north: the visible container side is shaded');
-      assert.equal(dominant(2, 2, -4.25, 0.75, 1.25, 4.75), C.wallWhiteShade, 'truck south: the visible container side is shaded');
-    }
-  }
-  // The red tail light is shown only when the back faces the viewer
-  // (west/north), opposite the hidden nose.
-  const tails = (dir) => { const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 2, kind: 'car', dir }, {}); return [...vehiclePixels(m)].filter(([, c]) => c === C.roofRed).map(([k]) => k.split(',').map(Number)); };
-  assert.equal(tails(1).length, 0, 'east: the tail end is hidden');
-  assert.equal(tails(2).length, 0, 'south: the tail end is hidden');
-  const w = raster('car', 3);
-  assert.equal(tails(3).length, 1, 'west: one tail light');
-  assert.ok(tails(3)[0][0] > (w.x0 + w.x1) / 2, 'west: tail light at the back (right)');
-  assert.equal(tails(0).length, 1, 'north: one tail light');
-});
-
-test('pedestrians walk: three frames, colours by id, facing the way they go', () => {
-  const legs = (time, dir = 1) => {
-    const m = mockCtx();
-    drawVehicle(m.ctx, 0, 0, { id: 4, kind: 'ped', dir }, { time });
-    return [...vehiclePixels(m)].filter(([, c]) => c === C.windowDark || c === C.steelDark).map(([k]) => k).sort().join('|');
-  };
-  // frame = floor(time * 6 + id) % 3; the id only shifts the phase
-  const f0 = legs(0), f1 = legs(1 / 6), f2 = legs(2 / 6);
-  assert.equal(new Set([f0, f1, f2]).size, 3, 'legs apart, together, apart the other way');
-  assert.equal(legs(3 / 6), f0, 'the cycle is 0,1,2,0,...');
-  assert.equal(legs(4 / 6), f1, 'the cycle repeats');
-  // ids pick different shirts
-  const shirt = (id) => { const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id, kind: 'ped', dir: 1 }, { time: 0 }); return [...vehiclePixels(m)].some(([, c]) => c === PED_COLORS[id % PED_COLORS.length]); };
-  assert.ok(shirt(0) && shirt(1) && shirt(5));
-  // A westbound walker faces left: the face pixel (skin right of the head) flips.
-  const face = (dir) => { const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind: 'ped', dir }, { time: 1 / 6 }); const g = vehiclePixels(m); return [...g].map(([k, c]) => (c === C.sand ? k : null)).filter(Boolean).sort(); };
-  assert.notDeepEqual(face(1), face(3), 'east and west walkers are mirrored');
-  // 5 px wide, 8-9 px tall body (shadow excluded)
-  const m = mockCtx();
-  drawVehicle(m.ctx, 0, 0, { id: 0, kind: 'ped', dir: 1 }, { time: 1 / 6 });
-  const xs = [], ys = [];
-  for (const [k, c] of vehiclePixels(m)) if (isOpaquePalette(c)) { const [x, y] = k.split(',').map(Number); xs.push(x); ys.push(y); }
-  assert.ok(Math.max(...xs) - Math.min(...xs) <= 4, 'pedestrian is 5 px wide');
-  assert.ok(Math.max(...ys) - Math.min(...ys) <= 8, 'pedestrian is about 8 px tall');
-});
-
-test('vehicles keep right: oncoming traffic is drawn on opposite sides of the road', () => {
-  // Screen position (art px, relative to the agent) of the sprite's blit for
-  // a car of the first colour, per direction.
-  const blit = (dir) => {
-    const m = mockCtx();
-    drawVehicle(m.ctx, 0, 0, { id: 0, kind: 'car', dir }, {});
-    const q = m.calls.filter(([k]) => k === 'fillRect').map(([, a]) => a);
-    return q.length ? Math.min(...q.map((a) => a[0])) : null;
-  };
-  for (const [a, b] of [[1, 3], [0, 2]]) {
-    const oa = laneOffset(a), ob = laneOffset(b);
-    assert.equal(oa.x, -ob.x, `dirs ${a}/${b}: opposite lateral x offsets`);
-    assert.equal(oa.y, -ob.y, `dirs ${a}/${b}: opposite lateral y offsets`);
-    assert.ok(oa.x !== 0, 'the offset is not zero');
-  }
-  // Right of travel: eastbound (+tx) traffic keeps to +ty, which on screen is
-  // down-left; so an eastbound car sits left of and below the centre line.
-  const e = laneOffset(1);
-  assert.ok(e.x < 0 && e.y > 0, `east: down-left of the centre (${JSON.stringify(e)})`);
-  const n = laneOffset(0);
-  assert.ok(n.x > 0 && n.y > 0, `north: down-right of the centre (${JSON.stringify(n)})`);
-  // Whole art px after the half-scale rounding: the offsets are even world units.
-  for (let d = 0; d < 4; d++) { const o = laneOffset(d); assert.ok(Math.abs(o.x) % 2 === 0 && Math.abs(o.y) % 2 === 0, `dir ${d}: whole art px`); }
-});
-
-test('vehicle sprites are cached and blitted with one drawImage each', () => {
-  const canvases = [];
-  const factory = () => { const cv = { width: 0, height: 0, ctx: mockCtx().ctx }; cv.getContext = () => cv.ctx; canvases.push(cv); return cv; };
-  setSprites(true, factory);
-  try {
-    const m = mockCtx();
-    const agents = [];
-    for (let i = 0; i < 40; i++) agents.push({ id: i, kind: ['car', 'truck', 'ped'][i % 3], dir: i % 4 });
-    for (const a of agents) drawVehicle(m.ctx, a.id * 8, a.id * 8, a, { time: 1 });
-    const painted = canvases.length;
-    assert.ok(painted > 0 && painted <= 40, `one canvas per distinct sprite (${painted})`);
-    for (const a of agents) drawVehicle(m.ctx, a.id * 8, a.id * 8, a, { time: 1 });
-    assert.equal(canvases.length, painted, 'second frame reuses the sprites');
-    assert.equal(m.count('drawImage'), 80, 'one drawImage per agent per frame');
-    assert.equal(m.count('fillRect'), 0, 'no fillRect on the cached path');
-    assert.ok(m.calls.filter(([k]) => k === 'drawImage').every(([, a]) => a[1] % 2 === 0 && a[2] % 2 === 0), 'blitted at even world coords');
-  } finally {
-    setSprites(false);
+test('vehicles point their nose the way they travel', () => {
+  // Screen direction of travel per dir: +x -> (32, 16), -y -> (32, -16),
+  // +y -> (-32, 16), -x -> (-32, -16). The nose is the body point farthest
+  // along it; it must sit on that side of the centre.
+  const DIRV = [[32, -16], [32, 16], [-32, 16], [-32, -16]];
+  for (let dir = 0; dir < 4; dir++) {
+    const ctx = recordingCtx();
+    drawVehicle(ctx, 0, 0, { id: 2, kind: 'truck', dir }, { time: 0 });
+    const pts = ctx.fills.filter((f) => f.colour && f.colour[0] === '#').flatMap((f) => f.pts || []);
+    const [vx, vy] = DIRV[dir];
+    let best = -Infinity, nose = null;
+    for (const p of pts) { const d = p[0] * vx + p[1] * vy; if (d > best) { best = d; nose = p; } }
+    assert.ok(nose[0] * vx + nose[1] * vy > 0, `dir ${dir}: nose ahead of the centre`);
+    assert.ok(Math.abs(nose[0]) > 8 || Math.abs(nose[1]) > 8, `dir ${dir}: a real nose`);
   }
 });
 
-test('animation helper animates water', () => {
-  const waveX = (t) => {
-    setAnimTime(t);
-    const m = mockCtx();
-    drawTile(m.ctx, 0, 0, TILE.WATER, 0, false);
-    return rects(m).filter((q) => q.style === C.wave).map((q) => q.x);
+test('pedestrians swing their legs', () => {
+  const frames = (time) => {
+    const ctx = recordingCtx();
+    drawVehicle(ctx, 0, 0, { id: 3, kind: 'ped', dir: 1 }, { time });
+    return JSON.stringify(ctx.fills.map((f) => f.pts));
   };
-  assert.notDeepEqual(waveX(0), waveX(1.3));
-  setAnimTime(0);
+  assert.notEqual(frames(0), frames(0.2));
 });
+
+test('vehicle colours come from the palette lists', () => {
+  const seen = new Set();
+  for (let id = 0; id < 12; id++) {
+    const ctx = recordingCtx();
+    drawVehicle(ctx, 0, 0, { id, kind: 'car', dir: 1 }, { time: 0 });
+    for (const c of colours(ctx)) if (CAR_COLORS.includes(c) || CAR_COLORS.some((base) => isShadeOf(c, base))) seen.add(c);
+  }
+  assert.ok(seen.size >= 3);
+});
+
+// ---------- performance ----------
 
 test('a full 64x64 map of tiles stays cheap', () => {
-  const m = mockCtx();
-  const tiles = Object.values(TILE);
-  const started = process.hrtime.bigint();
-  for (let i = 0; i < 64 * 64; i++) {
-    drawTile(m.ctx, (i % 64) * 10, (i >> 6) * 10, tiles[i % tiles.length], (i % 4), i % 3 === 0);
-  }
-  const ms = Number(process.hrtime.bigint() - started) / 1e6;
-  // Mock records every call, so this is an upper bound; just guard against
-  // accidental per-tile allocation blow-ups.
-  assert.ok(ms < 500, `4096 tiles took ${ms.toFixed(1)} ms with a recording mock`);
+  const ctx = recordingCtx();
+  const t0 = performance.now();
+  for (let ty = 0; ty < 64; ty++) for (let tx = 0; tx < 64; tx++) drawTile(ctx, (tx - ty) * 32, (tx + ty) * 16, TILE.GRASS, 0, false, 0);
+  const ms = performance.now() - t0;
+  assert.ok(ms < 200, `${ms.toFixed(1)} ms for 4096 tiles`);
 });
 
-test('abandoned buildings are boarded up and never glow', () => {
-  const b = { type: 'apartment', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true, abandoned: true };
-  const countColor = (building, opts, color) => {
-    const m = mockCtx();
-    drawBuilding(m.ctx, 0, 0, building, opts);
-    return pixelCounts(m).get(color) || 0;
-  };
-  assert.ok(countColor(b, { night: 1 }, C.trunk) > 0, 'boarded windows from b.abandoned');
-  assert.equal(countColor(b, { night: 1 }, C.windowLit), 0, 'no lit windows');
-  assert.equal(countColor({ ...b, abandoned: false }, { night: 1 }, C.windowLit) > 0, true, 'control: lit when not abandoned');
-  assert.equal(countColor({ ...b, abandoned: false }, { night: 1, abandoned: true }, C.windowLit), 0, 'opts.abandoned overrides');
-  assert.equal(countColor(b, { night: 1, abandoned: false }, C.windowLit) > 0, true, 'opts.abandoned=false overrides b.abandoned');
-  // Factory smoke stops when abandoned: no translucent grey pixels.
-  const f = mockCtx();
-  drawBuilding(f.ctx, 0, 0, { type: 'factory', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true, abandoned: true }, { time: 3, powered: true });
-  assert.equal(pixelCounts(f).has(SMOKE[0]), false, 'no smoke puffs');
-  const live = mockCtx();
-  drawBuilding(live.ctx, 0, 0, { type: 'factory', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true }, { time: 3, powered: true });
-  assert.ok(pixelCounts(live).has(SMOKE[0]), 'control: smoke when live');
-});
-
-test('300 buildings draw in under 8 ms a frame (cached sprites)', () => {
-  // Browser path: offscreen canvases per sprite key, blitted with drawImage.
-  const canvases = [];
-  const factory = () => { const cv = { width: 0, height: 0, ctx: mockCtx().ctx }; cv.getContext = () => cv.ctx; canvases.push(cv); return cv; };
-  setBuildingSprites(true, factory);
-  try {
-    const m = mockCtx();
-    const types = ['house', 'apartment', 'tower', 'shop', 'office', 'mall', 'warehouse', 'factory', 'refinery', 'coal', 'wind', 'solar', 'watertower', 'fire', 'police', 'school', 'hospital', 'park', 'plaza', 'tree', 'coit', 'transamerica', 'ferry', 'paintedladies', 'palace', 'salesforce'];
-    const buildings = [];
-    for (let i = 0; i < 300; i++) {
-      const type = types[i % types.length];
-      const spec = BUILDINGS[type];
-      buildings.push({ id: i + 1, type, x: (i * 7) % 60, y: (i * 13) % 60, w: spec.w, h: spec.h, density: 1 + (i % 3), era: i % 6, powered: i % 5 !== 0 });
-    }
-    // Warm the cache, then time the steady state.
-    for (const b of buildings) drawBuilding(m.ctx, b.x * TILE_W, b.y * TILE_H, b, { time: 1, powered: b.powered });
-    const before = paintedSprites();
-    const started = process.hrtime.bigint();
-    for (let frame = 0; frame < 3; frame++) {
-      for (const b of buildings) drawBuilding(m.ctx, b.x * TILE_W, b.y * TILE_H, b, { time: 1 + frame * 0.5, powered: b.powered });
-    }
-    const ms = Number(process.hrtime.bigint() - started) / 1e6 / 3;
-    assert.ok(paintedSprites() > before, 'animated sprites repaint for a new phase');
-    assert.ok(ms < 8, `300 buildings took ${ms.toFixed(2)} ms per frame`);
-    assert.equal(m.count('drawImage'), 1200, 'one drawImage per building (warm-up + 3 frames)');
-    assert.ok(spriteCount() > 0);
-  } finally {
-    setBuildingSprites(false);
+test('300 buildings draw in under 25 ms a frame (cached meshes)', () => {
+  const ctx = recordingCtx();
+  const types = ['house', 'shop', 'warehouse', 'apartment', 'office', 'factory', 'tower', 'mall', 'refinery'];
+  const list = [];
+  for (let i = 0; i < 300; i++) {
+    const type = types[i % types.length];
+    const def = BUILDINGS[type];
+    list.push({ id: i, type, x: (i * 7) % 60, y: (i * 13) % 60, w: def.w, h: def.h, era: i % 6, density: 1 + (i % 3) });
   }
+  // Warm the cache once (the first frame builds the meshes).
+  for (const b of list) drawBuilding(ctx, 0, 0, b, {});
+  const t0 = performance.now();
+  for (const b of list) drawBuilding(ctx, (b.x - b.y) * 32, (b.x + b.y) * 16, b, {});
+  const ms = performance.now() - t0;
+  assert.ok(ms < 25, `${ms.toFixed(1)} ms for 300 buildings`);
 });

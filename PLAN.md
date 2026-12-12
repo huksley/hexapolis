@@ -12,7 +12,8 @@ npm start          # serves the game at http://localhost:8080/ (optional port: n
 npm test           # unit tests (node --test)
 npm run smoke      # headless Chrome check: boots the game, drags roads/zones, runs 100 days; exit 1 on JS errors
 node tools/check-menu.js http://localhost:8080/   # menu, new game, save and restore check (server must be running)
-node tools/shot.js http://localhost:8080/ shot.png   # screenshot for a visual check
+node tools/shot.js http://localhost:$PORT/ shot.png "$(cat tools/demo-town.js)"   # screenshot of a grown town
+node tools/smoke.js http://localhost:$PORT/   # smoke check against another port
 ```
 
 ## Status
@@ -64,9 +65,9 @@ drawTileShade(ctx, sx, sy, darkness), drawBuilding(ctx, sx, sy, b, opts),
 drawBuildingGlow(ctx, sx, sy, b, opts), drawVehicle(ctx, sx, sy, agent, opts),
 setAnimTime, setGridVisible, setDetail, normalizeZone.
 
-- [ ] low poly kit: meshes, projection, face sorting, shading, shadows, palette; unit tests (@queen)
-- [ ] scene: smooth camera and continuous zoom replace the pixel backbuffer; night tint and window glow kept (@queen)
-- [ ] first slice for review: ground, water, roads, trees and a few buildings in the new look, screenshot for @human (@queen)
+- [x] low poly kit: meshes, projection, face ordering, shading, shadows, palette; unit tests (@queen)
+- [x] scene: smooth camera and continuous zoom replace the pixel backbuffer; night tint and window glow kept (@queen)
+- [x] first slice for review: ground, water, roads, trees and a few buildings in the new look, screenshot for @human (@queen)
 - [ ] terrain: grass variation, forests as tree clusters, sand, rock, animated water, roads with curbs and lanes, pipes, zone strips (@terrapin2)
 - [ ] buildings: era facades (b.era 0..5) as volumes with windows and roofs by density, the six landmarks, night glow, sprite cache (@otterholt3)
 - [ ] vehicles and pedestrians as low poly models on the road grid (@otterholt3)

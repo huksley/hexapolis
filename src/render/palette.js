@@ -1,32 +1,33 @@
 // Palette — the one shared colour list of the renderer, shared by tiles,
-// buildings and vehicles. Art direction: .agents/skills/pixel-art-iso/SKILL.md
-// ("Palette"): limited, warm, light from the upper left, 3 tones per material.
+// buildings and vehicles. Art direction: .agents/skills/lowpoly-iso/SKILL.md
+// ("Palette"): muted, slightly desaturated, three tones per material, light
+// from the upper left.
 //
-// Every opaque pixel the game draws is one of PALETTE_COLORS (the ground tiles
-// are checked by test/palette.test.js). Only shadows, the night tint, smoke,
-// steam and the tile grid are translucent (TRANSLUCENT).
+// Every opaque colour the game draws is one of PALETTE_COLORS or a shade of
+// one (lowpoly.js face shading); shadows, the night tint, smoke, steam and
+// the tile grid are translucent (TRANSLUCENT).
 import { ZONE, ZONE_COLOR } from '../sim/core.js';
 
 export const PALETTE = Object.freeze({
   // ground
-  grass: '#6ab04c', grassLight: '#7bc35a', grassAlt: '#5e9d42', grassDark: '#4e8a37',
-  forest: '#3d7a3a', forestDark: '#356b33', forestLight: '#5a9a4f',
-  sand: '#e8d5a3', sandDark: '#d9c28b',
-  rock: '#9a9a9a', rockDark: '#7d7d7d', rockLight: '#b5b5b5',
-  water: '#4a90d9', waterDark: '#3d7fc2', waterDeep: '#2f6aa8', wave: '#9cc8ee',
+  grass: '#8fcf6f', grassLight: '#9bd97b', grassAlt: '#86c666', grassDark: '#79b85c',
+  forest: '#5fa857', forestDark: '#4f9448', forestLight: '#74b868',
+  sand: '#e9dca8', sandDark: '#d9c98e',
+  rock: '#b4b7bd', rockDark: '#96999f', rockLight: '#c8cbd0',
+  water: '#4f9fe0', waterDark: '#3f8ccc', waterDeep: '#3579b5', wave: '#8cccf2',
   // built
-  road: '#5b5b60', curb: '#77777c', lane: '#e9d56b',
-  pavement: '#b9b4a8', pavementDark: '#a8a397',
-  roofRed: '#b5453a', roofRedDark: '#8f342c', roofBlue: '#4f6f8f', roofBlueDark: '#3d5a75',
-  wallCream: '#efe3c8', wallCreamMid: '#d6c8a8', wallCreamShade: '#b9ab8c',
-  wallWhite: '#f7f3ea', wallWhiteMid: '#ddd8cd', wallWhiteShade: '#bfbab0',
-  brick: '#a8453a', brickDark: '#8a372e', brickShade: '#6b2a23',
-  glass: '#a9cfe6', glassDim: '#8ea3b1', glassDark: '#5d84a6',
-  windowLit: '#ffd97a', windowDark: '#2a3140',
-  steel: '#8d949c', steelDark: '#6b727a',
-  gold: '#d8b24a', goldDark: '#b08c2e',
-  copper: '#5f9a8c', copperDark: '#3f7468',
-  foliage: '#3f8f3a', foliageDark: '#2f6f2c', trunk: '#6b4a2b',
+  road: '#4a4e57', curb: '#d8d6cf', lane: '#f2d16b',
+  pavement: '#c9c4b8', pavementDark: '#b3ae a2'.replace(' ', ''),
+  roofRed: '#d9855f', roofRedDark: '#b86a47', roofBlue: '#5b6570', roofBlueDark: '#464e57',
+  wallCream: '#f1e6d2', wallCreamMid: '#e2d5bd', wallCreamShade: '#c8baa0',
+  wallWhite: '#f7f3ea', wallWhiteMid: '#e4dfd5', wallWhiteShade: '#c9c4b9',
+  brick: '#c96f5a', brickDark: '#a85743', brickShade: '#8a4635',
+  glass: '#9fd0ea', glassDim: '#84b2cc', glassDark: '#5f88a8',
+  windowLit: '#ffd98a', windowDark: '#3a4b63',
+  steel: '#aeb6bf', steelDark: '#8a929b',
+  gold: '#e3b94f', goldDark: '#bf9637',
+  copper: '#5fa58c', copperDark: '#4a8672',
+  foliage: '#4f9f4a', foliageDark: '#3d8a3d', foliageLight: '#6fbf5e', trunk: '#7a5539',
   outline: '#1f1f26',
   // Zone strips and the HUD legend share these signal colours.
   zoneResidential: ZONE_COLOR[ZONE.RESIDENTIAL],
@@ -44,7 +45,7 @@ export const C = Object.freeze({
   // Names kept from the first renderer so buildings.js and vehicles.js keep
   // working until their rework.
   asphalt: PALETTE.road,
-  shadow: 'rgba(20,30,20,0.28)',
+  shadow: 'rgba(20,30,50,0.18)',
   grid: 'rgba(0,0,0,0.18)',
   // Flower dots on the FLOWERS tile, all palette colours.
   flowers: [PALETTE.roofRed, PALETTE.gold, PALETTE.wallWhite, PALETTE.copper],
