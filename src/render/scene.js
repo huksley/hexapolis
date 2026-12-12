@@ -376,6 +376,7 @@ export class Scene {
   _drawTiles(city, range) {
     const ctx = this.ctx;
     const terrain = city.terrain || [], zone = city.zone || [], road = city.road || [];
+    const water = city.water || null;
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
     for (let ty = ty0; ty <= ty1; ty++) {
@@ -384,10 +385,46 @@ export class Scene {
       const row = ty * MAP_W;
       for (let tx = span[0]; tx <= span[1]; tx++) {
         const i = row + tx;
-        this._draw.drawTile(ctx, (tx - ty) * HW, (tx + ty) * HH, terrain[i], zone[i] || 0, road[i] || 0,
+        const sx = (tx - ty) * HW, sy = (tx + ty) * HH;
+        this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
           Scene._roadNeighbors(road, tx, ty));
+        if (water && water[i]) Scene._drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), road[i]);
       }
     }
+  }
+
+  // Bitmask of neighbouring water pipes (same bit layout as _roadNeighbors).
+  static _pipeNeighbors(water, tx, ty) {
+    let n = 0;
+    if (ty > 0 && water[(ty - 1) * MAP_W + tx]) n |= 1;
+    if (tx < MAP_W - 1 && water[ty * MAP_W + tx + 1]) n |= 2;
+    if (ty < MAP_H - 1 && water[(ty + 1) * MAP_W + tx]) n |= 4;
+    if (tx > 0 && water[ty * MAP_W + tx - 1]) n |= 8;
+    return n;
+  }
+
+  // A water pipe: a blue line from the tile centre to each connected
+  // neighbour, with a round junction in the middle. Drawn a little above
+  // the ground so it stays visible on roads.
+  static _drawPipe(ctx, sx, sy, neighbors, onRoad) {
+    const r = onRoad ? 5 : 4;
+    ctx.lineCap = 'round';
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#1f6fa8';
+    ctx.beginPath();
+    if (neighbors & 1) { ctx.moveTo(sx, sy - HH); ctx.lineTo(sx, sy); }
+    if (neighbors & 2) { ctx.moveTo(sx, sy); ctx.lineTo(sx + HW, sy + HH); }
+    if (neighbors & 4) { ctx.moveTo(sx, sy); ctx.lineTo(sx, sy + HH); }
+    if (neighbors & 8) { ctx.moveTo(sx - HW, sy + HH); ctx.lineTo(sx, sy); }
+    if (!neighbors) { ctx.moveTo(sx - 6, sy); ctx.lineTo(sx + 6, sy); }
+    ctx.stroke();
+    ctx.fillStyle = '#7fd4ff';
+    ctx.beginPath();
+    ctx.arc(sx, sy, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#0d3d5c';
+    ctx.lineWidth = 1;
+    ctx.stroke();
   }
 
   // Bitmask of neighbouring road tiles for orienting lane markings:
@@ -574,7 +611,7 @@ export class Scene {
       return;
     }
     if (drag && drag.tool === tool && drag.kind === 'line') {
-      const color = tool.zone ? ZONE_COLOR[tool.zone] : '#e6e6e6';
+      const color = tool.zone ? ZONE_COLOR[tool.zone] : tool.id === 'pipe' ? '#7fd4ff' : '#e6e6e6';
       ctx.fillStyle = color;
       ctx.globalAlpha = 0.45;
       ctx.strokeStyle = color;
@@ -841,6 +878,8 @@ export class Scene {
     if (tool.kind === 'line') {
       if (tool.zone) {
         if (typeof game.zoneLine === 'function') game.zoneLine(d.x0, d.y0, d.x1, d.y1, tool.zone);
+      } else if (tool.id === 'pipe') {
+        if (typeof game.layPipeLine === 'function') game.layPipeLine(d.x0, d.y0, d.x1, d.y1);
       } else if (typeof game.buildRoadLine === 'function') {
         game.buildRoadLine(d.x0, d.y0, d.x1, d.y1);
       }
