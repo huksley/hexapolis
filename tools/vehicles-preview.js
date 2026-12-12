@@ -27,13 +27,12 @@ async function sheet(outPrefix, evalJs) {
   const dataUrl = await evalJs(`(async () => {
     const { drawTile } = await import('/src/render/draw.js');
     const { drawVehicle } = await import('/src/render/vehicles.js');
-    const k = 4; // device px per art px (world units are half an art px)
+    const k = 3; // device px per world px
     const cv = document.createElement('canvas');
     cv.width = 1280; cv.height = 3200;
     const ctx = cv.getContext('2d');
-    ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#153350'; ctx.fillRect(0, 0, cv.width, cv.height);
-    ctx.setTransform(k / 2, 0, 0, k / 2, 640, 0);
+    ctx.setTransform(k, 0, 0, k, 640, 0);
     const iso = (tx, ty) => ({ x: (tx - ty) * 32, y: (tx + ty) * 16 });
     // Four road strips of 21 tiles running down-right across the canvas (art
     // y 0..160, 170..330, ... of each 320 px band): dirs 1 (E) and 3 (W) on a tx road, 0 (N)
@@ -44,7 +43,7 @@ async function sheet(outPrefix, evalJs) {
       const ew = d === 1 || d === 3;
       for (let j = -10; j <= 10; j++) {
         const p = iso(ew ? j : 0, ew ? 0 : j);
-        drawTile(ctx, p.x, p.y + stripY[d], 1, 0, true, ew ? 1 | 8 : 2 | 4);
+        drawTile(ctx, p.x, p.y + stripY[d], 'grass', 0, true, ew ? 1 | 8 : 2 | 4);
       }
       const at = (j) => { const p = iso(ew ? j : 0, ew ? 0 : j); return [p.x, p.y + stripY[d]]; };
       for (let c = 0; c < 7; c++) { const [x, y] = at(-9 + c * 3); drawVehicle(ctx, x, y, { id: c, kind: 'car', dir: d }, { time: 0 }); }
