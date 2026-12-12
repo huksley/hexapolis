@@ -11,7 +11,8 @@
 // test/ui.test.js (Node has no DOM, so nothing here touches `document`
 // until the constructor runs).
 
-import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H } from '../sim/core.js';
+import { TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS } from '../sim/core.js';
+import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 
 export const MONTHS = Object.freeze([
@@ -215,6 +216,8 @@ export function describeTile(info, sel) {
     powered: b ? !!b.powered : null,
     watered: b ? !!b.watered : null,
     density: b ? b.density || cat?.density || 1 : null,
+    era: b && Number.isInteger(b.era) ? b.era : 0,
+    eraLabel: ERAS[b && Number.isInteger(b.era) ? b.era : 0]?.label || ERAS[0].label,
   };
 }
 
@@ -344,6 +347,10 @@ export class Hud {
 
     this.bus.on('alert', (a) => this.notify(a?.text ?? String(a), a?.level || 'info'));
     this.bus.on('toast', (t) => this.toast(String(t?.text ?? t ?? ''), t?.level || 'info'));
+    this.bus.on('unlocked', (u) => {
+      const name = BUILDINGS[u?.type]?.name || u?.type || 'Landmark';
+      this.notify(`${name} is now available in the Landmarks group.`, 'info');
+    });
     this.bus.on('month', (p) => this._onMonth(p));
     this.bus.on('tool', ({ tool }) => this.setActiveTool(tool));
 
@@ -438,6 +445,10 @@ export class Hud {
         b.title = `${t.label} — ${formatMoney(t.cost)}${t.kind === 'rect' || t.kind === 'line' ? ' per tile' : ''}${t.key ? ` [${t.key}]` : ''}`;
         b.setAttribute('aria-label', t.label);
         b.setAttribute('aria-pressed', 'false');
+        if (BUILDINGS[t.building]?.kind === 'landmark') {
+          b.classList.add('hud-tool-landmark');
+          b.insertAdjacentHTML('beforeend', '<span class="hud-tool-lock" aria-hidden="true" hidden>🔒</span>');
+        }
         // Keep mouse focus off the button so the scene's number-key shortcuts
         // keep working right after a click (keyboard focus via Tab is unaffected).
         b.addEventListener('mousedown', (e) => e.preventDefault());
@@ -448,6 +459,45 @@ export class Hud {
       frag.appendChild(group);
     }
     this.ui.toolbar.appendChild(frag);
+    this._syncLandmarks(true);
+  }
+
+  // Lock state of the landmark tools. A locked landmark shows a padlock and
+  // its progress in the tooltip; the group only appears once the first
+  // landmark is within reach (population >= 150), so the toolbar stays small
+  // for a new village.
+  _syncLandmarks(force = false) {
+    const city = this.game?.city;
+    if (!city) return;
+    const groups = this.ui.toolbar.querySelectorAll('.hud-tgroup[data-group="landmarks"]');
+    const inReach = (city.population || 0) >= 150;
+    const key = [inReach, city.population, city.jobs, city.landmarks].join('/');
+    if (!force && this.cache.get('landmarks') === key) return;
+    this.cache.set('landmarks', key);
+    for (const g of groups) g.hidden = !inReach;
+    for (const b of this.ui.toolbar.querySelectorAll('.hud-tool-landmark')) {
+      const type = TOOLS.find((t) => t.id === b.dataset.tool)?.building;
+      if (!type) continue;
+      const reason = typeof cityMod.lockedReason === 'function' ? cityMod.lockedReason(city, type) : 'population';
+      const lock = b.querySelector('.hud-tool-lock');
+      if (lock) lock.hidden = reason === null;
+      b.classList.toggle('is-locked', reason !== null);
+      const t = TOOLS.find((x) => x.id === b.dataset.tool);
+      b.title = reason === null
+        ? `${t.label} — ${formatMoney(t.cost)} [${t.key}]`
+        : `${t.label} — ${this._lockText(city, type, reason)} [${t.key}]`;
+    }
+  }
+
+  _lockText(city, type, reason) {
+    const u = UNLOCKS[type] || {};
+    const have = typeof cityMod.landmarkProgress === 'function' ? cityMod.landmarkProgress(city, type) : null;
+    const parts = [];
+    if (u.population) parts.push(`unlocks at ${fmtInt(u.population)} residents${have ? ` (you have ${fmtInt(have.population[0])})` : ''}`);
+    if (u.jobs) parts.push(`${fmtInt(u.jobs)} jobs${have ? ` (you have ${fmtInt(have.jobs[0])})` : ''}`);
+    if (u.landmarks) parts.push(`${u.landmarks} landmark${u.landmarks > 1 ? 's' : ''} built`);
+    if (reason === 'built') return 'already built';
+    return parts.join(', ') || 'locked';
   }
 
   _buildSpeed() {
@@ -628,6 +678,7 @@ export class Hud {
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
     this._syncView();
+    this._syncLandmarks();
     this._renderCoach();
     this._renderInfo();
   }
@@ -812,8 +863,10 @@ export class Hud {
     rows.push(`<div class="hud-info-row"><span>Road</span><b>${d.road ? 'Yes' : 'No'}</b></div>`);
     if (d.building) {
       rows.push(`<div class="hud-info-head">${d.name}${d.density > 1 ? ` <small>level ${d.density}</small>` : ''}</div>`);
+      const cat = BUILDINGS[d.building?.type];
       if (d.population) rows.push(`<div class="hud-info-row"><span>Residents</span><b>${fmtInt(d.population)}</b></div>`);
       if (d.jobs) rows.push(`<div class="hud-info-row"><span>Jobs</span><b>${fmtInt(d.jobs)}</b></div>`);
+      if (cat && cat.kind === 'zone' && d.eraLabel) rows.push(`<div class="hud-info-row"><span>Era</span><b>${d.eraLabel}</b></div>`);
       if (d.power) rows.push(`<div class="hud-info-row"><span>Power</span><b>${d.power > 0 ? '+' : ''}${fmtInt(d.power)} MW</b></div>`);
       rows.push(`<div class="hud-info-row"><span>Power line</span><b class="${d.powered ? 'is-good' : 'is-bad'}">${d.powered ? 'Connected' : 'No power'}</b></div>`);
       if (d.water || d.building) rows.push(`<div class="hud-info-row"><span>Water</span><b class="${d.watered ? 'is-good' : 'is-bad'}">${d.watered ? 'Supplied' : 'No water'}</b></div>`);

@@ -545,6 +545,19 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   .hud-coach { width: min(440px, calc(100vw - 2 * 240px)); }
 }
 
+/* ---------- Landmark tools ---------- */
+.hud-tool-landmark { position: relative; }
+.hud-tool-lock {
+  position: absolute;
+  top: 2px;
+  right: 3px;
+  font-size: 10px;
+  filter: grayscale(0.2);
+}
+.hud-tool-landmark.is-locked .hud-tool-icon { opacity: 0.45; filter: grayscale(1); }
+.hud-tool-landmark.is-locked .hud-tool-label { opacity: 0.6; }
+.hud-tgroup[hidden] { display: none; }
+
 /* ---------- Settings sheet ---------- */
 .hud-settings {
   position: absolute;

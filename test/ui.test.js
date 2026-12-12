@@ -247,3 +247,21 @@ test('budgetLines: totals with detail rows, signed amounts and good/bad kinds', 
   assert.equal(budgetRowClass({}), '');
   assert.equal(budgetRowClass(null), '');
 });
+
+test('describeTile reports the building era and its label (old records count as 1890)', () => {
+  const c = {
+    terrain: new Array(16).fill(TILE.GRASS), zone: new Array(16).fill(0), road: new Array(16).fill(0),
+    water: new Array(16).fill(0),
+    buildings: [
+      { id: 1, type: 'shop', x: 1, y: 1, w: 1, h: 1, density: 1, era: 3 },
+      { id: 2, type: 'house', x: 3, y: 3, w: 1, h: 1, density: 1 },
+    ],
+  };
+  const shop = describeTile(c, { x: 1, y: 1 });
+  assert.equal(shop.era, 3);
+  assert.equal(shop.eraLabel, '1980');
+  const old = describeTile(c, { x: 3, y: 3 });
+  assert.equal(old.era, 0);
+  assert.equal(old.eraLabel, '1890');
+  assert.equal(describeTile(c, { x: 5, y: 5 }).eraLabel, '1890', 'empty tile: default label');
+});
