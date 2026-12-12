@@ -313,6 +313,13 @@ export class Hud {
 
   // ---------- mounting ----------
 
+  // Switch to another game (new game / load): forget the selection.
+  setGame(game) {
+    this.game = game;
+    this.selected = null;
+    this.update();
+  }
+
   mount() {
     if (this.el) return this.el;
     const hud = document.createElement('div');

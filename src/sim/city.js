@@ -172,7 +172,7 @@ function generateTerrain(rng) {
   return t;
 }
 
-export function createCity(seed = 1) {
+export function createCity(seed = 1, { starter = true } = {}) {
   const terrain = generateTerrain(makeRng(seed));
   const city = {
     seed,
@@ -204,7 +204,8 @@ export function createCity(seed = 1) {
     // Separate stream for growth so terrain never depends on play.
     rng: makeRng((seed ^ 0x9e3779b9) >>> 0),
   };
-  plantStarterTown(city);
+  if (starter) plantStarterTown(city);
+  else city.starter = { x: MAP_W / 2 - 6, y: MAP_H / 2 - 3, w: 12, h: 6 };
   recompute(city);
   return city;
 }

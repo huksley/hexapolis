@@ -1,0 +1,64 @@
+// New-game scenarios: a prepared piece of a city on a fresh map.
+//
+//   buildDowntown(city)   San Francisco 2026: a piece of downtown with a
+//                         few towers, landmarks, streets, pipes and services,
+//                         as the modern-day start. Funds are set to a
+//                         starting budget. Only free land is used, never water.
+import { BUILDINGS, MAP_W, MAP_H, START_FUNDS } from './core.js';
+import { canBuildAt, placeBuilding, recompute } from './city.js';
+
+export const DOWNTOWN_FUNDS = 40000;
+
+export function buildDowntown(city) {
+  const cx = MAP_W / 2 | 0, cy = MAP_H / 2 | 0;
+  const put = (type, x, y) => {
+    const spec = BUILDINGS[type];
+    if (!spec || !canBuildAt(city, x, y, spec.w, spec.h)) return false;
+    return !!placeBuilding(city, type, x, y);
+  };
+  // Streets: rows every 5 tiles, columns every 6, through the centre.
+  for (let y = cy - 5; y <= cy + 5; y++) for (let x = cx - 9; x <= cx + 9; x++) {
+    if (city.terrain[y * MAP_W + x] === 'water') continue;
+    if ((y - cy) % 5 === 0 || (x - cx) % 6 === 0) city.road[y * MAP_W + x] = 1;
+  }
+  // Pipes under the main street and the central avenue.
+  for (let x = cx - 9; x <= cx + 9; x++) if (city.terrain[cy * MAP_W + x] !== 'water') city.water[cy * MAP_W + x] = 1;
+  for (let y = cy - 5; y <= cy + 5; y++) if (city.terrain[y * MAP_W + cx] !== 'water') city.water[y * MAP_W + cx] = 1;
+
+  // Landmarks first, so the skyline is complete whatever the terrain: each
+  // on its own lot outside the street grid or on a reserved block.
+  put('coit', cx - 7, cy - 8);
+  put('paintedladies', cx - 2, cy - 8);
+  put('palace', cx - 9, cy - 4);
+  put('ferry', cx - 9, cy + 1);
+  put('transamerica', cx + 1, cy - 4);   // the north-east block's west corner
+  put('mall', cx - 5, cy + 1);           // the south-west block's west corner
+
+  // Services outside the grid.
+  put('coal', cx - 9, cy + 6);
+  put('watertower', cx + 8, cy - 8);
+  put('fire', cx + 1, cy + 6);
+  put('police', cx - 5, cy + 6);
+  put('school', cx + 4, cy - 8);
+  put('hospital', cx + 7, cy + 1);
+
+  // Downtown blocks are 5 wide (x: cx-5..cx-1 and cx+1..cx+5) and 4 tall
+  // (y: cy-4..cy-1 and cy+1..cy+4) between the streets. Corners not taken
+  // by a landmark get a 2x2 tower or office; the back row gets 1x1 shops
+  // and homes.
+  const blocks = [
+    [cx - 5, cy - 4, 'tower', 'office', ['shop', 'shop', 'house']],
+    [cx + 1, cy - 4, null, 'office', ['shop', 'house', 'shop']],
+    [cx - 5, cy + 1, null, 'office', ['shop', 'shop', 'apartment']],
+    [cx + 1, cy + 1, 'apartment', 'tower', ['shop', 'shop', 'apartment']],
+  ];
+  for (const [bx, by, a, b, singles] of blocks) {
+    if (a) put(a, bx, by);      // 2x2 on the west corner
+    put(b, bx + 3, by);         // 2x2 on the east corner
+    singles.forEach((t, i) => put(t, bx + 1 + i, by + 3));
+  }
+  city.funds = DOWNTOWN_FUNDS;
+  city.starter = { x: cx - 9, y: cy - 7, w: 19, h: 14 };
+  recompute(city);
+  return city;
+}

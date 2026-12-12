@@ -62,9 +62,9 @@ export function placementMessage(problem, spec) {
 }
 
 export class Game {
-  constructor({ seed = 1, bus } = {}) {
+  constructor({ seed = 1, bus, starter = true } = {}) {
     this.bus = bus || null;
-    this.city = createCity(seed);
+    this.city = createCity(seed, { starter });
     this.speed = 1;              // 0 paused, 1 normal, 2 fast, 3 fastest
     this.tick = 0;               // ticks (hours) since the start
     this.totalDays = 0;          // days since the start

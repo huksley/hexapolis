@@ -613,3 +613,37 @@ body.low-detail .hud-settings { box-shadow: none; backdrop-filter: none; -webkit
 @media (prefers-reduced-motion: reduce) {
   .hud * { transition: none !important; animation: none !important; }
 }
+
+/* Start / pause menu (Esc) */
+.menu[hidden] { display: none; }
+.menu {
+  position: absolute; inset: 0; z-index: 20;
+  display: grid; place-items: center;
+  pointer-events: auto;
+}
+.menu-backdrop { position: absolute; inset: 0; background: rgba(8, 12, 20, 0.55); }
+.menu-panel {
+  position: relative; width: min(360px, calc(100vw - 32px));
+  padding: 20px 22px 18px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-accent);
+  border-radius: 14px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  color: var(--hud-fg, #eef2f6);
+  animation: hud-coach-in 0.22s ease-out;
+}
+.menu-panel h2 { margin: 0; font-size: 22px; letter-spacing: 0.04em; }
+.menu-sub { margin: 4px 0 14px; font-size: 12px; opacity: 0.8; }
+.menu-list, .menu-new { display: grid; gap: 6px; }
+.menu-new[hidden] { display: none; }
+.menu-new h3 { margin: 6px 0 4px; font-size: 13px; opacity: 0.85; }
+.menu-item {
+  display: block; width: 100%; text-align: left;
+  padding: 10px 12px; font: inherit; font-size: 14px;
+  color: inherit; background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 10px;
+  cursor: pointer;
+}
+.menu-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.14); border-color: var(--hud-accent); }
+.menu-item:disabled { opacity: 0.45; cursor: default; }
+.menu-back { margin-top: 8px; opacity: 0.8; }

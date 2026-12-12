@@ -11,6 +11,8 @@ the headless smoke check.
 npm start          # serves the game at http://localhost:8080/ (optional port: npm start 9000)
 npm test           # unit tests (node --test)
 npm run smoke      # headless Chrome check: boots the game, drags roads/zones, runs 100 days; exit 1 on JS errors
+node tools/check-menu.js http://localhost:8080/   # menu, new game, save and restore check (server must be running)
+node tools/shot.js http://localhost:8080/ shot.png   # screenshot for a visual check
 ```
 
 ## Status
@@ -32,6 +34,9 @@ One line per deliverable; ticked only when merged and checked on main.
 - [ ] eras: commercial and residential buildings earn value over time and change their look through San Francisco eras 1922 → 1940 → 1980 → 2000 → 2026 (@sim2)
 - [ ] landmarks: Salesforce Tower, Transamerica Pyramid, Ferry Building, Coit Tower, Painted Ladies, Palace of Fine Arts; unlock as the city grows and are then placeable (@sim2)
 - [ ] era and landmark sprites: a facade per era, the six landmarks, era shown in the tile info panel (@sim2)
+- [x] start/pause menu (Esc): Resume, New game (old village / San Francisco 2026 downtown), Save now, Load, Settings (@queen)
+- [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
+- [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
 
 ## Art rework: isometric pixel art
 

@@ -157,6 +157,12 @@ export class Scene {
     this.resize();
     this.centerOn((MAP_W - 1) / 2, (MAP_H - 1) / 2);
   }
+  // Switch to another game (new game / load): keeps camera and settings.
+  setGame(game) {
+    this.game = game;
+    this.hover.x = -1; this.hover.y = -1;
+  }
+
 
   // ---------- public API ----------
 
