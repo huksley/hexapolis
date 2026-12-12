@@ -1,0 +1,179 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  MONTHS, HUD_TOOLS, toolGroups, groupOfTool, keyForTool, keyForIndex,
+  formatMoney, formatSigned, formatPercent, formatDate, terrainLabel, zoneLabel,
+  formatSupply, describeTile, readStats, readReport,
+} from '../src/ui/hud.js';
+import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H } from '../src/sim/core.js';
+
+test('formatMoney uses $, thousands separators and a red-worthy minus sign', () => {
+  assert.equal(formatMoney(0), '$0');
+  assert.equal(formatMoney(20000), '$20,000');
+  assert.equal(formatMoney(1234567), '$1,234,567');
+  assert.equal(formatMoney(-4500), '-$4,500');
+  assert.equal(formatMoney(1234.6), '$1,235');
+  assert.equal(formatMoney(500, { sign: true }), '+$500');
+  assert.equal(formatMoney(-500, { sign: true }), '-$500');
+  assert.equal(formatMoney(undefined), '$0');
+});
+
+test('formatSigned and formatPercent', () => {
+  assert.equal(formatSigned(12), '+12');
+  assert.equal(formatSigned(-12), '-12');
+  assert.equal(formatSigned(0), '0');
+  assert.equal(formatSigned(12345), '+12,345');
+  assert.equal(formatPercent(62), '62%');
+  assert.equal(formatPercent(61.25), '61.3%');
+  assert.equal(formatPercent(0), '0%');
+});
+
+test('formatDate prints "Month Year" and wraps the month index', () => {
+  assert.equal(formatDate(0, 1), 'January 1');
+  assert.equal(formatDate(11, 3), 'December 3');
+  assert.equal(formatDate(12, 2), 'January 2');
+  assert.equal(formatDate(-1, 2), 'December 2');
+  assert.equal(formatDate(5.9, 4), 'June 4');
+  assert.equal(MONTHS.length, 12);
+  assert.ok(MONTHS.every((m, i) => formatDate(i, 1).startsWith(m)));
+});
+
+test('terrainLabel and zoneLabel', () => {
+  assert.equal(terrainLabel('grass'), 'Grass');
+  assert.equal(terrainLabel(TILE.WATER), 'Water');
+  assert.equal(terrainLabel(''), 'Unknown');
+  assert.equal(zoneLabel(0), 'Unzoned');
+  assert.equal(zoneLabel(1), 'Residential');
+  assert.equal(zoneLabel(2), 'Commercial');
+  assert.equal(zoneLabel(3), 'Industrial');
+  assert.equal(zoneLabel(ZONE.INDUSTRIAL), 'Industrial');
+  assert.equal(zoneLabel(9), 'Unzoned');
+});
+
+test('formatSupply is "demand / supply"', () => {
+  assert.equal(formatSupply(52, 120), '52 / 120');
+  assert.equal(formatSupply(1200, 24000), '1,200 / 24,000');
+  assert.equal(formatSupply(0, 0), '0 / 0');
+});
+
+test('readStats defaults missing fields and keeps happiness 0 meaningful', () => {
+  assert.deepEqual(readStats(null), {
+    funds: 0, population: 0, jobs: 0, happiness: 0,
+    powerSupply: 0, powerDemand: 0, waterSupply: 0, waterDemand: 0,
+    month: 0, year: 1,
+  });
+  const s = readStats({
+    funds: -10, population: 25, jobs: 7, happiness: 0,
+    power: { supply: 120, demand: 52 }, waterSupply: { supply: 30, demand: 44 },
+    month: 5, year: 2,
+  });
+  assert.equal(s.happiness, 0);
+  assert.equal(s.powerDemand, 52);
+  assert.equal(s.powerSupply, 120);
+  assert.equal(s.waterDemand, 44);
+  assert.equal(s.funds, -10);
+  assert.equal(s.year, 2);
+});
+
+test('readReport normalizes income/expenses/net', () => {
+  assert.deepEqual(readReport({ income: 1000, expenses: 400, net: 600 }), { income: 1000, expenses: 400, net: 600, lines: null });
+  assert.equal(readReport({ income: 1000, expenses: 1250 }).net, -250);
+  assert.deepEqual(readReport(undefined), { income: 0, expenses: 0, net: 0, lines: null });
+  const lines = [{ name: 'taxes', amount: 5 }];
+  assert.deepEqual(readReport({ income: 5, expenses: 0, lines }).lines, lines);
+  // Tolerates alternative field names the sim might use.
+  assert.equal(readReport({ revenue: 900, costs: 300 }).net, 600);
+  assert.equal(readReport({ income: 900, expenses: -300 }).expenses, 300);
+  assert.equal(readReport({ income: 900, expenses: 300, balance: 123 }).net, 123);
+});
+
+function fakeCity() {
+  const N = MAP_W * MAP_H;
+  return {
+    terrain: new Array(N).fill(TILE.GRASS),
+    zone: new Uint8Array(N),
+    road: new Uint8Array(N),
+    water: new Uint8Array(N),
+    buildings: [
+      { id: 1, type: 'coal', x: 4, y: 4, w: 2, h: 2, density: 1, powered: true, watered: false },
+      { id: 2, type: 'apartment', x: 10, y: 10, w: 2, h: 2, density: 2, powered: false, watered: true },
+    ],
+  };
+}
+
+test('describeTile reports terrain, zone, road and building stats', () => {
+  const c = fakeCity();
+  const i = (x, y) => y * MAP_W + x;
+  c.terrain[i(3, 3)] = TILE.FOREST;
+  c.zone[i(3, 3)] = 2;
+  c.road[i(3, 3)] = 1;
+  c.water[i(3, 3)] = 1;
+
+  const bare = describeTile(c, { x: 3, y: 3 });
+  assert.equal(bare.terrain, TILE.FOREST);
+  assert.equal(bare.zone, 2);
+  assert.equal(bare.road, true);
+  assert.equal(bare.water, true);
+  assert.equal(bare.building, null);
+  assert.equal(bare.name, null);
+
+  const plant = describeTile(c, { x: 5, y: 5 }); // inside the 2x2 coal plant
+  assert.equal(plant.building.type, 'coal');
+  assert.equal(plant.name, 'Coal Plant');
+  assert.equal(plant.power, BUILDINGS.coal.power);
+  assert.equal(plant.jobs, BUILDINGS.coal.jobs);
+  assert.equal(plant.population, 0);
+  assert.equal(plant.upkeep, BUILDINGS.coal.upkeep);
+  assert.equal(plant.powered, true);
+  assert.equal(plant.watered, false);
+
+  const home = describeTile(c, { x: 10, y: 11 });
+  assert.equal(home.name, 'Apartment');
+  assert.equal(home.population, BUILDINGS.apartment.population);
+  assert.equal(home.power, BUILDINGS.apartment.power);
+  assert.equal(home.powered, false);
+  assert.equal(home.density, 2);
+
+  assert.equal(describeTile(c, { x: 0, y: 0 }).terrain, TILE.GRASS);
+  assert.equal(describeTile(c, { x: 0, y: 0 }).road, false);
+});
+
+test('describeTile rejects coordinates outside the map', () => {
+  const c = fakeCity();
+  assert.equal(describeTile(c, { x: -1, y: 0 }), null);
+  assert.equal(describeTile(c, { x: 0, y: MAP_H }), null);
+  assert.equal(describeTile(c, { x: MAP_W, y: 0 }), null);
+  assert.equal(describeTile(c, { x: 1.5, y: 0 }), null);
+  assert.equal(describeTile(c, { x: NaN, y: 0 }), null);
+  assert.equal(describeTile(c, undefined), null);
+});
+
+test('toolbar helpers: groups, shortcuts and labels', () => {
+  assert.equal(HUD_TOOLS.length, TOOLS.length);
+  assert.deepEqual(HUD_TOOLS.map((t) => t.id), TOOLS.map((t) => t.id));
+  const groups = toolGroups();
+  const ids = groups.flatMap((g) => g.tools.map((t) => t.id));
+  assert.deepEqual([...ids].sort(), TOOLS.map((t) => t.id).sort(), 'every tool appears exactly once');
+  assert.equal(new Set(ids).size, ids.length);
+  assert.deepEqual(groups.map((g) => g.id), ['edit', 'zone', 'transport', 'power', 'services', 'parks']);
+  assert.deepEqual(groups.find((g) => g.id === 'zone').tools.map((t) => t.id), ['zone-residential', 'zone-commercial', 'zone-industrial']);
+  assert.deepEqual(groups.find((g) => g.id === 'transport').tools.map((t) => t.id), ['road']);
+  assert.deepEqual(groups.find((g) => g.id === 'power').tools.map((t) => t.id), ['place-coal', 'place-wind', 'place-solar', 'place-watertower']);
+  assert.deepEqual(groups.find((g) => g.id === 'edit').tools.map((t) => t.id), ['inspect', 'bulldoze']);
+  assert.deepEqual(groups.find((g) => g.id === 'services').tools.map((t) => t.id), ['place-fire', 'place-police', 'place-school', 'place-hospital']);
+  assert.deepEqual(groups.find((g) => g.id === 'parks').tools.map((t) => t.id), ['place-park', 'place-plaza', 'place-tree']);
+  assert.equal(groupOfTool({ id: 'mystery' }), 'edit');
+
+  // Shortcut digits: 1..9 then 0, following TOOLS order.
+  assert.equal(keyForTool('inspect'), '1');
+  assert.equal(keyForTool('place-watertower'), '0');
+  assert.equal(keyForTool('place-watertower'), '0');
+  assert.equal(keyForTool('place-fire'), null);
+  assert.equal(keyForTool('nope'), null);
+  assert.equal(keyForIndex(9), '0');
+  assert.equal(keyForIndex(10), null);
+  assert.equal(keyForIndex(-1), null);
+  assert.deepEqual(new Set(HUD_TOOLS.map((t) => t.key)), new Set(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', null]));
+  assert.equal(HUD_TOOLS.filter((t) => t.key).length, 10, 'exactly ten tools carry a shortcut');
+  assert.equal(HUD_TOOLS[10].key, null);
+});
