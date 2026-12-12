@@ -1,52 +1,83 @@
-// Palette — part of the renderer split out of draw.js (see draw.js for
-// the public contracts). Colours shared by tiles, buildings and vehicles.
+// Palette — the one shared colour list of the renderer, shared by tiles,
+// buildings and vehicles. Art direction: .agents/skills/pixel-art-iso/SKILL.md
+// ("Palette"): limited, warm, light from the upper left, 3 tones per material.
+//
+// Every opaque pixel the game draws is one of PALETTE_COLORS (the ground tiles
+// are checked by test/palette.test.js). Only shadows, the night tint, smoke,
+// steam and the tile grid are translucent (TRANSLUCENT).
 import { ZONE, ZONE_COLOR } from '../sim/core.js';
-// Palette
-// ---------------------------------------------------------------------------
 
-export const C = {
-  water: '#3f7fc4',
-  wave: '#9ccdee',
-  grass: '#6db04e',
-  grassAlt: '#63a447',
-  forest: '#4b8c3d',
-  forestDark: '#2f6e2c',
-  forestLight: '#5aa34a',
-  sand: '#e3d39a',
-  sandDark: '#cdbb80',
-  rock: '#9aa0a8',
-  rockLight: '#bcc1c7',
-  rockDark: '#6f767e',
-  flowers: ['#f26d7d', '#ffd84a', '#ffffff', '#f79a3e', '#c77dff'],
-  outline: 'rgba(0,0,0,0.18)',
-  curb: '#8f949b',
-  asphalt: '#4a4d55',
-  lane: '#f2d14b',
+export const PALETTE = Object.freeze({
+  // ground
+  grass: '#6ab04c', grassLight: '#7bc35a', grassAlt: '#5e9d42', grassDark: '#4e8a37',
+  forest: '#3d7a3a', forestDark: '#356b33', forestLight: '#5a9a4f',
+  sand: '#e8d5a3', sandDark: '#d9c28b',
+  rock: '#9a9a9a', rockDark: '#7d7d7d', rockLight: '#b5b5b5',
+  water: '#4a90d9', waterDark: '#3d7fc2', waterDeep: '#2f6aa8', wave: '#9cc8ee',
+  // built
+  road: '#5b5b60', curb: '#77777c', lane: '#e9d56b',
+  pavement: '#b9b4a8', pavementDark: '#a8a397',
+  roofRed: '#b5453a', roofRedDark: '#8f342c', roofBlue: '#4f6f8f', roofBlueDark: '#3d5a75',
+  wallCream: '#efe3c8', wallCreamMid: '#d6c8a8', wallCreamShade: '#b9ab8c',
+  wallWhite: '#f7f3ea', wallWhiteMid: '#ddd8cd', wallWhiteShade: '#bfbab0',
+  brick: '#a8453a', brickDark: '#8a372e', brickShade: '#6b2a23',
+  glass: '#a9cfe6', glassDim: '#8ea3b1', glassDark: '#5d84a6',
+  windowLit: '#ffd97a', windowDark: '#2a3140',
+  steel: '#8d949c', steelDark: '#6b727a',
+  gold: '#d8b24a', goldDark: '#b08c2e',
+  copper: '#5f9a8c', copperDark: '#3f7468',
+  foliage: '#3f8f3a', foliageDark: '#2f6f2c', trunk: '#6b4a2b',
+  outline: '#1f1f26',
+  // Zone strips and the HUD legend share these signal colours.
+  zoneResidential: ZONE_COLOR[ZONE.RESIDENTIAL],
+  zoneCommercial: ZONE_COLOR[ZONE.COMMERCIAL],
+  zoneIndustrial: ZONE_COLOR[ZONE.INDUSTRIAL],
+});
+
+// Every opaque colour of the palette, as a Set for the tests.
+export const PALETTE_COLORS = new Set(Object.values(PALETTE));
+
+// The only translucent colours: ground shadows, the tile grid, the night
+// tint (SHADE), smoke and steam.
+export const C = Object.freeze({
+  ...PALETTE,
+  // Names kept from the first renderer so buildings.js and vehicles.js keep
+  // working until their rework.
+  asphalt: PALETTE.road,
   shadow: 'rgba(20,30,20,0.28)',
-  glass: '#a9cfe6',
-  glassDim: '#8ea3b1',
-  windowLit: '#ffd97a',
-  windowDark: '#2a3140',
-  trunk: '#6b4a2b',
-};
-export const SIGN_COLORS = ['#d8433b', '#2f8f5b', '#e0a52d', '#3a7bd5'];
-export const CAR_COLORS = ['#d93a2b', '#2f6fd0', '#f2c230', '#f2f2f2', '#8c949c', '#3fae5a', '#1f2a36'];
-export const PED_COLORS = ['#e04a3a', '#3a7bd5', '#f0b429', '#8e44ad', '#2e8b57', '#f2f2f2'];
+  grid: 'rgba(0,0,0,0.18)',
+  // Flower dots on the FLOWERS tile, all palette colours.
+  flowers: [PALETTE.roofRed, PALETTE.gold, PALETTE.wallWhite, PALETTE.copper],
+});
+export const TRANSLUCENT = new Set([C.shadow, C.grid]);
+
+export const SIGN_COLORS = [PALETTE.roofRed, PALETTE.foliage, PALETTE.gold, PALETTE.roofBlue];
+export const CAR_COLORS = [PALETTE.roofRed, PALETTE.roofBlue, PALETTE.gold, PALETTE.wallWhite, PALETTE.steel, PALETTE.foliage, PALETTE.windowDark];
+export const PED_COLORS = [PALETTE.roofRed, PALETTE.roofBlue, PALETTE.gold, PALETTE.brickDark, PALETTE.foliage, PALETTE.wallWhite];
 export const SMOKE = ['rgba(120,125,130,0.55)', 'rgba(140,145,150,0.42)', 'rgba(160,165,170,0.3)', 'rgba(180,185,190,0.18)'];
 export const STEAM = ['rgba(245,248,250,0.75)', 'rgba(245,248,250,0.6)', 'rgba(245,248,250,0.42)', 'rgba(245,248,250,0.22)'];
+for (const c of [...SMOKE, ...STEAM]) TRANSLUCENT.add(c);
 
 // Zone id (1 residential, 2 commercial, 3 industrial) -> zone string.
 export const ZONE_BY_ID = { 1: ZONE.RESIDENTIAL, 2: ZONE.COMMERCIAL, 3: ZONE.INDUSTRIAL };
 
-// Translucent zone tints, derived from ZONE_COLOR at load time.
-export const ZONE_TINT = {};
-for (const z of Object.values(ZONE)) {
-  if (ZONE_COLOR[z]) ZONE_TINT[z] = hexToRgba(ZONE_COLOR[z], 0.3);
-}
+// Zone strip colours (opaque, drawn as a 2 px strip along the upper edges).
+export const ZONE_TINT = {
+  [ZONE.RESIDENTIAL]: PALETTE.zoneResidential,
+  [ZONE.COMMERCIAL]: PALETTE.zoneCommercial,
+  [ZONE.INDUSTRIAL]: PALETTE.zoneIndustrial,
+};
 
-// Night tile shades, quantized so no color string is built per tile.
+// Night tile tints, quantized so no color string is built per tile. A flat
+// rgba(20,30,60,a) overlay per tile (skill: "Rendering").
 export const SHADE = [];
-for (let i = 0; i <= 20; i++) SHADE.push('rgba(8,12,36,' + (i / 20 * 0.62).toFixed(3) + ')');
+for (let i = 0; i <= 20; i++) SHADE.push('rgba(20,30,60,' + ((i / 20) * 0.62).toFixed(3) + ')');
+for (const s of SHADE) TRANSLUCENT.add(s);
+
+// True when `color` (a fillStyle string) may be drawn by the renderer.
+export function isAllowedColor(color) {
+  return PALETTE_COLORS.has(color) || TRANSLUCENT.has(color);
+}
 
 export function hexToRgba(hex, a) {
   const n = parseInt(hex.slice(1), 16);

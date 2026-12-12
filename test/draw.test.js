@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TILE, ZONE, BUILDINGS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
+import { C, ZONE_TINT } from '../src/render/palette.js';
 import {
   drawTile, drawBuilding, drawVehicle, drawTileShade, normalizeZone, setAnimTime,
   setGridVisible, setDetail,
@@ -36,18 +37,39 @@ function mockCtx() {
 const ALL_TILES = Object.values(TILE);
 const ALL_TYPES = Object.keys(BUILDINGS);
 
+// Tiles are scanline diamonds: integer-aligned fillRects in even world
+// units only (no paths, nothing anti-aliased). 16 rows of 2, 6, ... 30 px.
+function rects(m) {
+  const out = [];
+  let style = null;
+  for (const [k, a] of m.calls) {
+    if (k === '=fillStyle') style = a[0];
+    else if (k === 'fillRect') out.push({ x: a[0], y: a[1], w: a[2], h: a[3], style });
+  }
+  return out;
+}
+function laneDots(mask) {
+  const m = mockCtx();
+  drawTile(m.ctx, 0, 0, TILE.GRASS, 0, true, mask);
+  return rects(m).filter((r) => r.style === C.lane).map((r) => [r.x / 2, r.y / 2]);
+}
+
 test('every TILE value draws a tile without throwing', () => {
-  setGridVisible(true); // ground fill + outline; the outline is a player setting
+  setGridVisible(true); // ground rows + outline; the outline is a player setting
   for (const tile of ALL_TILES) {
     const m = mockCtx();
     drawTile(m.ctx, 100.5, 50.5, tile, 0, false);
-    assert.ok(m.paints() >= 2, `${tile}: ground fill + outline`);
-    assert.equal(m.ctx.lineWidth, 1, `${tile}: outline stroke`);
+    const r = rects(m);
+    assert.ok(r.length >= 15 + 15, `${tile}: diamond rows + grid outline`);
+    // Nothing but whole-pixel rects: even world units (= whole art pixels).
+    for (const q of r) {
+      for (const v of [q.x, q.y, q.w, q.h]) assert.equal(v % 2, 0, `${tile}: ${JSON.stringify(q)} on the pixel grid`);
+    }
   }
   // Unknown tile strings fall back to grass instead of throwing.
   const m = mockCtx();
   assert.doesNotThrow(() => drawTile(m.ctx, 0, 0, 'lava', 0, false));
-  assert.ok(m.paints() >= 2);
+  assert.ok(rects(m).length >= 15);
 });
 
 test('drawTile checkerboard makes the grid read', () => {
@@ -59,17 +81,29 @@ test('drawTile checkerboard makes the grid read', () => {
   };
   assert.notEqual(colorAt(0, 0), colorAt(1, 0), 'neighbouring rows differ');
   assert.equal(colorAt(0, 0), colorAt(0, 2), 'rows two apart match');
+  // The sparse tufts repeat every 2 x 2 tiles and differ inside that block.
+  const tufts = (tx, ty) => {
+    const m = mockCtx();
+    const p = isoToScreen(tx, ty);
+    drawTile(m.ctx, p.x, p.y, TILE.GRASS, 0, false);
+    // single pixels, relative to the tile centre
+    return rects(m).filter((q) => q.w === 2 && q.h === 2).map((q) => `${q.x - p.x},${q.y - p.y},${q.style}`).sort().join('|');
+  };
+  assert.equal(tufts(0, 0), tufts(2, 0), 'texture repeats every 2 tiles');
+  assert.equal(tufts(0, 0), tufts(0, 2), 'texture repeats every 2 rows');
+  assert.notEqual(tufts(0, 0), tufts(1, 1), 'neighbouring tiles are textured differently');
 });
 
-test('zoning accepts numbers and zone strings, and tints the tile', () => {
+test('zoning accepts numbers and zone strings, and draws a strip along the upper edges', () => {
+  setGridVisible(false);
   for (const zone of [1, 2, 3, ZONE.RESIDENTIAL, ZONE.COMMERCIAL, ZONE.INDUSTRIAL]) {
     const m = mockCtx();
     drawTile(m.ctx, 0, 0, TILE.GRASS, zone, false);
-    const styles = m.styles();
-    assert.ok(styles.some((s) => typeof s === 'string' && s.startsWith('rgba(')), `${zone}: translucent tint`);
-    // Corner markers: small 3x3 squares in the zone color.
-    const small = m.calls.filter(([k, a]) => k === 'fillRect' && a[2] === 3 && a[3] === 3);
-    assert.ok(small.length >= 4, `${zone}: corner markers`);
+    const strip = rects(m).filter((q) => q.style === ZONE_TINT[normalizeZone(zone)]);
+    // Top row (2 px) + 7 rows x (left 2 px, right 2 px), all above the middle.
+    assert.equal(strip.length, 15, `${zone}: strip rects`);
+    assert.ok(strip.every((q) => q.y <= 0 && q.h === 2 && q.w === 4), `${zone}: 2 px strip on the upper edges`);
+    assert.ok(!rects(m).some((q) => typeof q.style === 'string' && q.style.startsWith('rgba(')), `${zone}: opaque palette colours only`);
   }
   assert.equal(normalizeZone(1), ZONE.RESIDENTIAL);
   assert.equal(normalizeZone(2), ZONE.COMMERCIAL);
@@ -83,18 +117,18 @@ test('zoning accepts numbers and zone strings, and tints the tile', () => {
 });
 
 test('tile grid and shadows are player settings (grid off, shadows on by default)', () => {
-  // Outline = stroke after the tile fill: off by default, on when switched on.
-  const strokes = () => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, false); return m.count('stroke'); };
+  // Outline = a 1 px rgba(0,0,0,0.18) diamond: off by default, on when switched on.
+  const outline = () => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, false); return rects(m).filter((q) => q.style === C.grid).length; };
   setGridVisible(false);
-  assert.equal(strokes(), 0, 'no outline by default');
+  assert.equal(outline(), 0, 'no outline by default');
   setGridVisible(true);
-  assert.ok(strokes() >= 1, 'outline drawn with the grid on');
+  assert.equal(outline(), 30, 'outline drawn with the grid on: 2 px top + 2 x 14 side pixels + 2 px bottom');
   setGridVisible(false);
   // Shadows: a building paints a ground shadow when detail is on, none when off.
   const shadowFills = () => {
     const m = mockCtx();
     drawBuilding(m.ctx, 100, 100, { type: 'house', density: 1 }, { time: 0, powered: true });
-    return m.styles().filter((c) => c === 'rgba(20,30,20,0.28)').length;
+    return m.styles().filter((c) => c === C.shadow).length;
   };
   setDetail(true);
   const withDetail = shadowFills();
@@ -105,54 +139,63 @@ test('tile grid and shadows are player settings (grid off, shadows on by default
   assert.ok(without < withDetail, 'shadow skipped with detail off');
 });
 
-test('roads draw asphalt and a lane marking; neighbors orient the dashes', () => {
-  setGridVisible(true); // the helper below strips the outline from the path
+test('roads draw asphalt, a curb on open edges and lane dashes toward each neighbour', () => {
+  setGridVisible(true);
   const plain = mockCtx();
   drawTile(plain.ctx, 0, 0, TILE.GRASS, 0, true);
-  assert.ok(plain.count('fill') >= 3, 'curb, asphalt, lane');
-  const styles = plain.styles();
-  assert.ok(styles.includes('#4a4d55'), 'asphalt color');
-  assert.ok(styles.includes('#f2d14b'), 'yellow lane');
+  const r = rects(plain);
+  assert.ok(r.some((q) => q.style === C.road), 'asphalt');
+  assert.ok(r.some((q) => q.style === C.curb), 'curb');
+  assert.ok(!r.some((q) => q.style === C.lane), 'isolated tile: plain asphalt, no marking');
 
-  // Neighbor masks 0..15 all draw. A dash for an east-west road runs along
-  // the +tx axis (down-right: x and y move together), one for a north-south
-  // road along +ty (down-left: x and y move oppositely).
-  const dash = (mask) => {
-    const m = mockCtx();
-    drawTile(m.ctx, 0, 0, TILE.GRASS, 0, true, mask);
-    const at = m.calls.findIndex(([k, a]) => k === '=fillStyle' && a[0] === '#f2d14b');
-    const pts = m.calls.slice(at).filter(([k]) => k === 'moveTo' || k === 'lineTo').map(([, a]) => a);
-    return pts.slice(0, pts.length - 4); // drop the tile outline
-  };
+  // Closed tile: the outermost pixel of every row is curb (1 px lighter ring).
+  const ring = r.filter((q) => q.style === C.curb);
+  assert.ok(ring.length >= 15, 'curb on every row');
+  // An east-west road (mask 10) is open on its lower-right and upper-left
+  // edges: rows 0-7 have no left curb pixel, rows 8-15 no right curb pixel.
+  const ew = rects((() => { const m = mockCtx(); drawTile(m.ctx, 0, 0, TILE.GRASS, 0, true, 10); return m; })());
+  const row = (y) => ew.filter((q) => q.y === y);
+  // Top row (2 px, world x -2..2): open on the left -> asphalt from x=-2,
+  // but it stops one pixel short of the closed right edge (that pixel is curb).
+  const top = row(-16).find((q) => q.style === C.road);
+  assert.equal(top.x, -2, 'top row asphalt reaches the open (left) edge');
+  assert.equal(top.x + top.w, 0, 'top row keeps a 1 px curb on the closed (right) edge');
+  const bottom = row(14).find((q) => q.style === C.road);
+  assert.equal(bottom.x + bottom.w, 2, 'bottom row asphalt reaches the open (right) edge');
+  assert.equal(bottom.x, 0, 'bottom row keeps a 1 px curb on the closed (left) edge');
+
+  // Lane dashes: one pixel per connected neighbour plus the centre, laid
+  // out as 2:1 step lines; junctions of three or more roads stay plain.
   for (let mask = 1; mask < 16; mask++) {
-    const axes = ((mask & 10) ? 1 : 0) + ((mask & 5) ? 1 : 0);
-    assert.equal(dash(mask).length, axes * 4, `mask ${mask}`);
+    const dots = laneDots(mask);
+    const bits = [1, 2, 4, 8].filter((b) => mask & b).length;
+    if (bits >= 3) assert.equal(dots.length, 0, `mask ${mask}: junction is plain`);
+    else assert.equal(dots.length, bits + 1, `mask ${mask}: centre + one pixel per neighbour`);
   }
-  const ew = dash(2), ns = dash(5);
-  assert.equal(ew.length, 4, 'east-west road: one dash');
-  assert.equal(ns.length, 4, 'north-south road: one dash');
-  assert.equal(dash(10).length, 4, 'straight east-west: still one dash');
-  assert.equal(dash(15).length, 8, 'junction: two dashes');
-  // Without neighbor info the lane is a center dot that tiles as a dash.
+  assert.deepEqual(laneDots(2), [[0, 0], [2, 1]], 'east: dash steps down-right');
+  assert.deepEqual(laneDots(8), [[0, 0], [-2, -1]], 'west: dash steps up-left');
+  assert.deepEqual(laneDots(10), [[0, 0], [2, 1], [-2, -1]], 'straight east-west: a 2:1 line through the centre');
+  assert.deepEqual(laneDots(5), [[0, 0], [2, -1], [-2, 1]], 'straight north-south: a 2:1 line through the centre');
+  assert.deepEqual(laneDots(3), [[0, 0], [2, -1], [2, 1]], 'north-east corner bends around the centre');
+  // Without neighbour info the tile is plain asphalt.
   const m0 = mockCtx();
-  drawTile(m0.ctx, 0, 0, TILE.GRASS, 0, true, 0);
-  assert.ok(m0.calls.some(([k, a]) => k === 'fillRect' && a[2] === 4 && a[3] === 2), 'center dot');
-  assert.ok(Math.sign(ew[1][0] - ew[0][0]) === Math.sign(ew[1][1] - ew[0][1]), 'ew dash runs down-right');
-  assert.ok(Math.sign(ns[1][0] - ns[0][0]) !== Math.sign(ns[1][1] - ns[0][1]), 'ns dash runs down-left');
+  drawTile(m0.ctx, 0, 0, TILE.GRASS, 0, true);
+  assert.ok(!rects(m0).some((q) => q.style === C.lane), 'no neighbours: no marking');
   setGridVisible(false); // back to the shipped default for the tests below
 });
 
 test('drawTileShade darkens a tile by 0..1', () => {
   const none = mockCtx();
   drawTileShade(none.ctx, 0, 0, 0);
-  assert.equal(none.count('fill'), 0, 'no shade at darkness 0');
+  assert.equal(none.count('fillRect'), 0, 'no shade at darkness 0');
   const half = mockCtx();
   drawTileShade(half.ctx, 0, 0, 0.5);
   const dark = mockCtx();
   drawTileShade(dark.ctx, 0, 0, 1);
-  assert.equal(half.count('fill'), 1);
-  assert.equal(dark.count('fill'), 1);
-  const alphaOf = (m) => Number(/rgba\(8,12,36,([\d.]+)\)/.exec(m.styles()[0])[1]);
+  // The shade covers exactly the tile rows (15 rects, like the diamond).
+  assert.equal(half.count('fillRect'), 15);
+  assert.equal(dark.count('fillRect'), 15);
+  const alphaOf = (m) => Number(/rgba\(20,30,60,([\d.]+)\)/.exec(m.styles()[0])[1]);
   assert.ok(alphaOf(half) < alphaOf(dark), 'darker at darkness 1');
 });
 
@@ -261,7 +304,7 @@ test('animation helper animates water', () => {
     setAnimTime(t);
     const m = mockCtx();
     drawTile(m.ctx, 0, 0, TILE.WATER, 0, false);
-    return m.calls.filter(([k]) => k === 'fillRect').map(([, a]) => a[0]);
+    return rects(m).filter((q) => q.style === C.wave).map((q) => q.x);
   };
   assert.notDeepEqual(waveX(0), waveX(1.3));
   setAnimTime(0);
