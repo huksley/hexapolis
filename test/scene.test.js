@@ -1,0 +1,697 @@
+// Scene tests: camera, input -> commands, rendering robustness.
+// Node has no DOM, so the canvas is a fake with a recording 2D context.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
+import { EventBus, MAP_W, MAP_H, TOOLS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
+
+// ---------- fake DOM ----------
+
+// Records every context call; property writes are kept (fillStyle & co) and
+// each recorded call snapshots globalAlpha so tests can read it back.
+function recordingCtx() {
+  const calls = [];
+  const props = {};
+  return new Proxy({ calls, props }, {
+    get(target, key) {
+      if (key in target) return target[key];
+      if (key in props) return props[key];
+      return (...args) => {
+        calls.push(Object.assign([key, ...args], { alpha: props.globalAlpha }));
+      };
+    },
+    set(target, key, value) {
+      if (key in target) target[key] = value; else props[key] = value;
+      return true;
+    },
+  });
+}
+
+class FakeEvent {
+  constructor(type, init = {}) {
+    this.type = type;
+    Object.assign(this, {
+      clientX: 0, clientY: 0, button: 0, pointerId: 1, pointerType: 'mouse',
+      key: '', ctrlKey: false, metaKey: false, altKey: false, deltaMode: 0, deltaY: 0,
+      defaultPrevented: false, target: null,
+    }, init);
+  }
+  preventDefault() { this.defaultPrevented = true; }
+}
+
+function fakeTarget() {
+  const listeners = new Map();
+  return {
+    listeners,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
+    // Dispatch like the browser: handler exceptions are reported, not swallowed.
+    fire(type, init) {
+      const ev = init instanceof FakeEvent ? init : new FakeEvent(type, init);
+      for (const fn of [...(listeners.get(type) || [])]) fn.call(this, ev);
+      return ev;
+    },
+  };
+}
+
+function fakeCanvas(width = 400, height = 300) {
+  const t = fakeTarget();
+  return Object.assign(t, {
+    width: 0, height: 0, clientWidth: width, clientHeight: height,
+    getContext: () => t.ctx || (t.ctx = recordingCtx()),
+    getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
+    setPointerCapture() { t.captured = true; },
+  });
+}
+
+function stubGame() {
+  const city = {
+    terrain: new Array(MAP_W * MAP_H).fill('grass'),
+    zone: new Uint8Array(MAP_W * MAP_H),
+    road: new Uint8Array(MAP_W * MAP_H),
+    water: new Uint8Array(MAP_W * MAP_H),
+    buildings: [],
+    funds: 20000,
+  };
+  const calls = [];
+  const rec = (name) => (...args) => { calls.push([name, ...args]); return true; };
+  return {
+    city, calls,
+    speed: 1,
+    zoneRect: rec('zoneRect'), zoneLine: rec('zoneLine'),
+    buildRoadLine: rec('buildRoadLine'), placeBuilding: rec('placeBuilding'),
+    bulldozeRect: rec('bulldozeRect'),
+  };
+}
+
+// A stand-in for src/render/draw.js that records which tiles, buildings and
+// vehicles the scene hands to the sprite renderer, without drawing anything.
+function countingDraw() {
+  const d = { tiles: [], buildings: [], vehicles: [], shades: 0, animTime: null };
+  d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
+  d.drawBuilding = (ctx, sx, sy, b, opts) => d.buildings.push({ sx, sy, b, opts });
+  d.drawVehicle = (ctx, sx, sy, a, opts) => d.vehicles.push({ sx, sy, a, opts });
+  d.drawTileShade = () => { d.shades++; };
+  d.setAnimTime = (time) => { d.animTime = time; };
+  return d;
+}
+
+function fakeWindow() {
+  const t = fakeTarget();
+  t.devicePixelRatio = 1;
+  t.innerWidth = 400;
+  t.innerHeight = 300;
+  return t;
+}
+
+// Build a Scene over a fake canvas + fake window. The bus is wired the way
+// src/main.js wires it (tool events -> scene.setTool), so tests switch tools
+// with bus.emit('tool', ...) exactly like the HUD does.
+function makeScene(t, { game = stubGame(), bus = new EventBus(), width = 400, height = 300 } = {}) {
+  const canvas = fakeCanvas(width, height);
+  const win = fakeWindow();
+  // The scene reads window.devicePixelRatio on resize and binds its window
+  // listeners at construction; install the fake for the whole test.
+  const prev = globalThis.window;
+  globalThis.window = win;
+  t.after(() => {
+    if (globalThis.window === win) {
+      if (prev === undefined) delete globalThis.window; else globalThis.window = prev;
+    }
+  });
+  const scene = new Scene(canvas, game, bus);
+  bus.on('tool', ({ tool }) => scene.setTool(tool));
+  return { scene, canvas, win, game, bus };
+}
+
+// Fire a pointer event on the canvas and then on the window, the way the
+// browser delivers a bubbling event to both (the scene marks events it has
+// handled, so nothing is processed twice).
+function pointer(canvas, win, type, x, y, extra = {}) {
+  const ev = new FakeEvent(type, { clientX: x, clientY: y, ...extra });
+  canvas.fire(type, ev);
+  win.fire(type, ev);
+  return ev;
+}
+
+function drag(canvas, win, x0, y0, x1, y1) {
+  pointer(canvas, win, 'pointerdown', x0, y0, { buttons: 1 });
+  pointer(canvas, win, 'pointermove', (x0 + x1) / 2, (y0 + y1) / 2, { buttons: 1 });
+  pointer(canvas, win, 'pointermove', x1, y1, { buttons: 1 });
+  pointer(canvas, win, 'pointerup', x1, y1, { buttons: 0 });
+}
+
+// Screen position (canvas CSS px) of a tile's diamond centre.
+function tileScreen(scene, tx, ty) {
+  const p = scene.tileToScreen(tx, ty);
+  return [Math.round(p.x), Math.round(p.y)];
+}
+
+const count = (ctx, name) => ctx.calls.filter((c) => c[0] === name).length;
+// globalAlpha in effect for the n-th fill() call.
+function fillAlpha(ctx, n) {
+  return ctx.calls.filter((c) => c[0] === 'fill')[n].alpha;
+}
+
+const MAP_CENTRE = isoToScreen((MAP_W - 1) / 2, (MAP_H - 1) / 2);
+
+// ---------- tests ----------
+
+test('scene sizes the canvas to the viewport (with devicePixelRatio) and centers the map', (t) => {
+  const { scene, canvas, win } = makeScene(t, { width: 400, height: 300 });
+  assert.deepEqual([canvas.width, canvas.height], [400, 300]);
+  // The middle of the 64x64 map lies between four tiles; tile 32,32 is the
+  // one under the viewport centre.
+  assert.deepEqual(scene.tileAtScreen(200, 150), { x: 32, y: 32 });
+  assert.equal(scene.camera.zoom, 1);
+  assert.ok(Math.abs(scene.camera.x - MAP_CENTRE.x) < 1e-9);
+  assert.ok(Math.abs(scene.camera.y - MAP_CENTRE.y) < 1e-9);
+
+  win.devicePixelRatio = 2;
+  canvas.clientWidth = 640;
+  canvas.clientHeight = 480;
+  win.fire('resize');
+  assert.deepEqual([canvas.width, canvas.height], [1280, 960], 'backing store = css size * dpr');
+  assert.deepEqual(scene.tileAtScreen(320, 240), { x: 32, y: 32 }, 'still centered after resize');
+
+  scene.centerOn(30, 34);
+  assert.deepEqual(scene.tileAtScreen(320, 240), { x: 30, y: 34 });
+  // Every tile of the map can be centred (the camera clamp keeps the
+  // viewport centre on the map diamond, which contains every tile).
+  for (const [tx, ty] of [[0, 0], [63, 63], [3, 5], [63, 0]]) {
+    scene.centerOn(tx, ty);
+    assert.deepEqual(scene.tileAtScreen(320, 240), { x: tx, y: ty });
+  }
+});
+
+test('canvas laid out after construction: the first frame adopts its size', (t) => {
+  const { scene, canvas } = makeScene(t, { width: 0, height: 0 });
+  assert.deepEqual([canvas.width, canvas.height], [1, 1]);
+  canvas.clientWidth = 800;
+  canvas.clientHeight = 500;
+  scene.frame(16);
+  assert.deepEqual([canvas.width, canvas.height], [800, 500]);
+  assert.deepEqual(scene.tileAtScreen(400, 250), { x: 32, y: 32 });
+});
+
+test('tileToScreen / screenToTile round-trip; hover follows the pointer', (t) => {
+  const { scene, canvas } = makeScene(t);
+  for (const [tx, ty] of [[0, 0], [10, 40], [63, 63], [31.5, 31.5]]) {
+    const s = scene.tileToScreen(tx, ty);
+    const t = scene.screenToTile(s.x, s.y);
+    assert.ok(Math.abs(t.x - tx) < 1e-9 && Math.abs(t.y - ty) < 1e-9, `${tx},${ty}`);
+  }
+  // One tile east is 32 px right and 16 px down on screen.
+  const a = scene.tileToScreen(10, 10), b = scene.tileToScreen(11, 10);
+  assert.ok(Math.abs(b.x - a.x - TILE_W / 2) < 1e-9 && Math.abs(b.y - a.y - TILE_H / 2) < 1e-9);
+  // The map (4096 px wide) is larger than the viewport at zoom 1.
+  assert.ok(scene.tileToScreen(0, 0).y < 0, 'map corner is above the viewport');
+
+  const [x, y] = tileScreen(scene, 30, 30);
+  canvas.fire('pointermove', new FakeEvent('pointermove', { clientX: x + 5, clientY: y - 4 }));
+  assert.deepEqual(scene.hover, { x: 30, y: 30 });
+});
+
+test('wheel zooms around the cursor and stays within 0.5..2', (t) => {
+  const { scene, canvas } = makeScene(t);
+  const before = scene.tileAtScreen(120, 100);
+  for (let i = 0; i < 60; i++) canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: -100 }));
+  assert.equal(scene.camera.zoom, ZOOM_MAX);
+  assert.deepEqual(scene.tileAtScreen(120, 100), before, 'the tile under the cursor stays put');
+  for (let i = 0; i < 120; i++) canvas.fire('wheel', new FakeEvent('wheel', { clientX: 120, clientY: 100, deltaY: 100 }));
+  assert.equal(scene.camera.zoom, ZOOM_MIN);
+  assert.deepEqual(scene.tileAtScreen(120, 100), before);
+  canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: -40 }));
+  const z = scene.camera.zoom;
+  assert.ok(z > ZOOM_MIN && z < 1, 'one notch in from the minimum');
+});
+
+test('pointer drag with the road tool calls buildRoadLine with integer tiles inside the map', (t) => {
+  const { scene, canvas, win, game, bus } = makeScene(t);
+  const [x0, y0] = tileScreen(scene, 30, 30);
+  const [x1, y1] = tileScreen(scene, 36, 30);
+  bus.emit('tool', { tool: 'road' });
+  assert.equal(scene.tool, 'road');
+  assert.equal(scene.dragging, false);
+  canvas.fire('pointerdown', new FakeEvent('pointerdown', { clientX: x0, clientY: y0, buttons: 1 }));
+  assert.equal(scene.dragging, true);
+  assert.equal(canvas.captured, true, 'the canvas captures the pointer');
+  // A pointermove during the drag is handled once even though canvas and
+  // window listeners both see it.
+  pointer(canvas, win, 'pointermove', x1, y1, { buttons: 1 });
+  assert.deepEqual(scene.hover, { x: 36, y: 30 });
+  pointer(canvas, win, 'pointerup', x1, y1);
+  assert.equal(scene.dragging, false);
+  assert.deepEqual(game.calls, [['buildRoadLine', 30, 30, 36, 30]]);
+  assert.ok(game.calls[0].slice(1).every(Number.isInteger));
+  scene.render(); // a render with no drag in progress
+
+  drag(canvas, win, x1, y1, x0, y0);
+  assert.deepEqual(game.calls[1], ['buildRoadLine', 36, 30, 30, 30], 'reverse drag keeps press -> release order');
+});
+
+test('road drag that leaves the map is clamped to the map edge', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('road');
+  scene.centerOn(50, 50);
+  const [x, y] = tileScreen(scene, 50, 50);
+  // Drag far past the map's south corner (below the bottom of the screen).
+  drag(canvas, win, x, y, x, y + 3000);
+  const call = game.calls.find((c) => c[0] === 'buildRoadLine');
+  assert.ok(call, 'buildRoadLine was called');
+  for (const v of call.slice(1)) assert.ok(Number.isInteger(v) && v >= 0 && v < MAP_W, `${v} in map`);
+  assert.deepEqual(call.slice(1), [50, 50, 63, 63]);
+});
+
+test('rect tool drag calls zoneRect(x, y, w, h, zone); bulldoze calls bulldozeRect', (t) => {
+  const { scene, canvas, win, game, bus } = makeScene(t);
+  bus.emit('tool', { tool: 'zone-residential' });
+  const [ax, ay] = tileScreen(scene, 36, 28);
+  const [bx, by] = tileScreen(scene, 32, 32);
+  drag(canvas, win, ax, ay, bx, by);
+  assert.deepEqual(game.calls, [['zoneRect', 32, 28, 5, 5, 'residential']]);
+  game.calls.length = 0;
+
+  // Drag in the opposite screen direction: still a normalised rectangle.
+  scene.setTool('zone-commercial');
+  drag(canvas, win, bx, by, ax, ay);
+  assert.deepEqual(game.calls, [['zoneRect', 32, 28, 5, 5, 'commercial']]);
+  game.calls.length = 0;
+
+  scene.setTool('bulldoze');
+  drag(canvas, win, ax, ay, bx, by);
+  assert.deepEqual(game.calls, [['bulldozeRect', 32, 28, 5, 5]]);
+  game.calls.length = 0;
+
+
+});
+
+test('click tool with a building calls placeBuilding(type, x, y); inspect sets scene.selected', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('place-park');
+  const [x, y] = tileScreen(scene, 30, 30);
+  drag(canvas, win, x, y, x, y);
+  assert.deepEqual(game.calls, [['placeBuilding', 'park', 30, 30]]);
+
+  scene.setTool('inspect');
+  const [ix, iy] = tileScreen(scene, 30, 32);
+  drag(canvas, win, ix, iy, ix, iy);
+  assert.equal(game.calls.length, 1, 'inspect issues no command');
+  assert.deepEqual(scene.selected, { x: 30, y: 32 });
+  scene.setTool('road');
+  assert.equal(scene.selected, null, 'leaving inspect clears the selection');
+});
+
+test('clicking outside the map issues no command and reports hover (-1,-1)', (t) => {
+  // A viewport wider than the map (2048 px at zoom 0.5) has sky around it.
+  const { scene, canvas, win, game } = makeScene(t, { width: 2400, height: 1200 });
+  scene.setTool('road');
+  scene.camera.zoom = ZOOM_MIN;
+  scene.render();
+  const north = scene.tileToScreen(0, 0);
+  const skyX = Math.round(north.x), skyY = Math.round(Math.max(0, north.y - 60));
+  assert.ok(north.y > 20, 'the north corner is on screen');
+  canvas.fire('pointermove', new FakeEvent('pointermove', { clientX: skyX, clientY: skyY }));
+  assert.deepEqual(scene.hover, { x: -1, y: -1 });
+  drag(canvas, win, skyX, skyY, skyX + 1, skyY + 1);
+  assert.equal(game.calls.length, 0, 'no command off-map');
+
+  // Dragging from the map into the sky still builds up to the map edge.
+  const [x, y] = tileScreen(scene, 2, 2);
+  drag(canvas, win, x, y, skyX, skyY - 400);
+  assert.deepEqual(game.calls, [['buildRoadLine', 2, 2, 0, 0]]);
+
+  // Hover sky in the viewport's bottom-left corner (beyond the west edge).
+  canvas.fire('pointermove', new FakeEvent('pointermove', { clientX: 10, clientY: 1100 }));
+  assert.deepEqual(scene.hover, { x: -1, y: -1 });
+
+  // Picking sky with inspect deselects.
+  game.calls.length = 0;
+  scene.setTool('inspect');
+  scene.selected = { x: 3, y: 3 };
+  drag(canvas, win, skyX, skyY, skyX, skyY);
+  assert.equal(scene.selected, null, 'off-map inspect click deselects');
+  assert.equal(game.calls.length, 0);
+});
+
+test('middle/right drag pans the camera without issuing commands', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('road');
+  const centreTile = () => scene.tileAtScreen(200, 150);
+
+  // Drag the map up-left (the map follows the pointer): the camera moves
+  // down-right by the same world px (zoom 1), so another tile comes under
+  // the viewport centre.
+  const before = { ...scene.camera }, tileBefore = centreTile();
+  pointer(canvas, win, 'pointerdown', 200, 150, { button: 2, buttons: 2 });
+  assert.equal(scene.panning, true);
+  assert.equal(scene.dragging, false);
+  pointer(canvas, win, 'pointermove', 160, 130, { button: 2, buttons: 2 });
+  pointer(canvas, win, 'pointerup', 160, 130, { button: 2 });
+  assert.equal(scene.panning, false);
+  assert.equal(scene.camera.x, before.x + 40, 'pan x');
+  assert.ok(scene.camera.y >= before.y + 20 - 1e-9, 'pan y (at least the requested amount)');
+  assert.notDeepEqual(centreTile(), tileBefore);
+  assert.equal(game.calls.length, 0);
+
+  // The map must not scroll away: the camera is clamped to the map.
+  pointer(canvas, win, 'pointerdown', 200, 150, { button: 2, buttons: 2 });
+  pointer(canvas, win, 'pointermove', -5000, -5000, { button: 2, buttons: 2 });
+  pointer(canvas, win, 'pointerup', -5000, -5000, { button: 2 });
+  assert.ok(scene.camera.y > before.y, 'still on the map (clamped)');
+  assert.ok(scene.tileToScreen(63, 63).y > 0, 'map bottom edge still in the viewport');
+
+  // The same with the middle button, dragging down-right so the map
+  // follows the pointer and the camera moves up-left, back toward the
+  // centre (it sits on the map's south-east edge after the clamped drag).
+  const b2 = { ...scene.camera };
+  pointer(canvas, win, 'pointerdown', 200, 150, { button: 1, buttons: 4 });
+  pointer(canvas, win, 'pointermove', 300, 200, { button: 1, buttons: 4 });
+  assert.ok(Math.abs(scene.camera.x - (b2.x - 100)) < 1e-9, 'pan x, middle button');
+  assert.ok(Math.abs(scene.camera.y - (b2.y - 50)) < 1e-9, 'pan y, middle button');
+  pointer(canvas, win, 'pointerup', 300, 200, { button: 1 });
+  assert.equal(scene.camera.x, b2.x - 100, 'pointerup does not pan again');
+  assert.equal(game.calls.length, 0);
+  assert.equal(scene.panning, false);
+
+  // Left drag with the same tool still builds after a pan: one tile step
+  // along the map's x axis is (TILE_W/2, TILE_H/2) on screen.
+  scene.centerOn(20, 20);
+  const [x, y] = tileScreen(scene, 20, 20);
+  drag(canvas, win, x, y, x + TILE_W, y + TILE_H);
+  assert.deepEqual(game.calls, [['buildRoadLine', 20, 20, 22, 20]]);
+});
+
+test('Space + left drag pans and does not steal Space from the HUD pause', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('zone-industrial');
+  const before = { ...scene.camera };
+  const key = new FakeEvent('keydown', { key: ' ' });
+  win.fire('keydown', key);
+  assert.equal(key.defaultPrevented, false, 'Space stays available for the HUD pause toggle');
+  pointer(canvas, win, 'pointerdown', 200, 150, { buttons: 1 });
+  assert.equal(scene.panning, true);
+  pointer(canvas, win, 'pointermove', 220, 150, { buttons: 1 });
+  pointer(canvas, win, 'pointerup', 220, 150);
+  assert.ok(Math.abs(scene.camera.x - (before.x - 20)) < 1e-9);
+  assert.equal(game.calls.length, 0);
+  win.fire('keyup', new FakeEvent('keyup', { key: ' ' }));
+
+  // Space released: a left drag is a tool drag again.
+  const [x, y] = tileScreen(scene, 30, 30);
+  drag(canvas, win, x, y, x, y);
+  assert.deepEqual(game.calls, [['zoneRect', 30, 30, 1, 1, 'industrial']]);
+});
+
+test('keyboard: arrows/WASD pan, +/- zoom, digits select tools and emit "tool", typing is ignored', (t) => {
+  const { scene, win, bus } = makeScene(t);
+  const tools = [];
+  bus.on('tool', ({ tool }) => tools.push(tool));
+  scene.frame(0); // establish the frame clock
+
+  const x0 = scene.camera.x, y0 = scene.camera.y;
+  const right = new FakeEvent('keydown', { key: 'ArrowRight' });
+  win.fire('keydown', right);
+  assert.equal(right.defaultPrevented, true);
+  scene.frame(16); // 16 ms at 560 px/s
+  win.fire('keyup', right);
+  assert.ok(scene.camera.x > x0 && Math.abs(scene.camera.y - y0) < 1e-9, 'ArrowRight pans right');
+  win.fire('keydown', new FakeEvent('keydown', { key: 'a' }));
+  scene.frame(32);
+  win.fire('keyup', new FakeEvent('keyup', { key: 'A' })); // keyup may arrive upper-case
+  scene.frame(48);
+  assert.ok(Math.abs(scene.camera.x - x0) < 1e-9, 'A pans back left');
+
+  win.fire('keydown', new FakeEvent('keydown', { key: '+' }));
+  assert.ok(scene.camera.zoom > 1);
+  win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
+  win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
+  assert.ok(scene.camera.zoom < 1);
+
+  for (const [key, index] of [['1', 0], ['3', 2], ['9', 8], ['0', 9]]) {
+    win.fire('keydown', new FakeEvent('keydown', { key }));
+    assert.equal(scene.tool, TOOLS[index].id, 'key ' + key);
+  }
+  assert.deepEqual(tools, ['inspect', 'road', TOOLS[8].id, TOOLS[9].id]);
+  const zoom = scene.camera.zoom, cx = scene.camera.x, tool = scene.tool;
+
+  // Typing in a form control must not be hijacked.
+  const typing = new FakeEvent('keydown', { key: '2', target: { tagName: 'INPUT' } });
+  win.fire('keydown', typing);
+  win.fire('keydown', new FakeEvent('keydown', { key: 'ArrowLeft', target: { tagName: 'TEXTAREA' } }));
+  win.fire('keydown', new FakeEvent('keydown', { key: '4', ctrlKey: true }));
+  scene.frame(64);
+  assert.equal(typing.defaultPrevented, false);
+  assert.equal(scene.tool, tool);
+  assert.equal(scene.camera.zoom, zoom);
+  assert.equal(scene.camera.x, cx);
+  assert.deepEqual(tools, ['inspect', 'road', TOOLS[8].id, TOOLS[9].id]);
+
+  // Escape cancels a drag and clears the selection.
+  scene.selected = { x: 1, y: 1 };
+  scene._drag = { kind: 'line' };
+  win.fire('keydown', new FakeEvent('keydown', { key: 'Escape' }));
+  assert.equal(scene.selected, null);
+  assert.equal(scene.dragging, false);
+});
+
+test('render runs 60 times without throwing, frameCount increments, tiles and buildings are drawn', (t) => {
+  const { scene, canvas, game } = makeScene(t);
+  game.city.buildings.push(
+    { id: 1, type: 'house', x: 30, y: 31, w: 1, h: 1, powered: true },
+    { id: 2, type: 'coal', x: 34, y: 28, w: 2, h: 2, powered: false },
+    { id: 3, type: 'house', x: 33, y: 30, w: 1, h: 1, powered: false },
+  );
+  const ctx = canvas.getContext();
+  const f0 = scene.frameCount;
+  for (let i = 0; i < 60; i++) {
+    scene.frame(i * 16);
+    assert.equal(scene.frameCount, f0 + i + 1);
+  }
+  assert.equal(scene.frameCount, 60);
+  assert.ok(count(ctx, 'fillRect') >= 60, 'background every frame');
+  assert.ok(count(ctx, 'fill') > 60, 'tiles are filled');
+  // Camera transform per frame: screen space, world space, screen space.
+  assert.equal(count(ctx, 'setTransform'), 3 * 60);
+  // Fewer tiles than the whole map at zoom 1 in a 400x300 viewport.
+  assert.ok(count(ctx, 'beginPath') < MAP_W * MAP_H * 60);
+});
+
+test('culling: zoomed in, far-away tiles and buildings are not drawn', (t) => {
+  const { scene, canvas, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  scene.centerOn(2, 2);
+  scene.camera.zoom = 2;
+  scene.render();
+  const near = d.tiles.length;
+  assert.ok(near > 0 && near < MAP_W * MAP_H, 'only part of the map is drawn');
+  d.tiles.length = 0;
+  d.buildings.length = 0;
+  game.city.buildings.push(
+    { id: 9, type: 'house', x: 60, y: 60, w: 1, h: 1 },
+    { id: 10, type: 'house', x: 2, y: 2, w: 1, h: 1 },
+  );
+  scene.render();
+  assert.equal(d.tiles.length, near, 'the far building adds no tiles');
+  assert.equal(d.buildings.length, 1, 'only the near building is handed to the sprite renderer');
+  assert.equal(d.buildings[0].b.id, 10);
+  // Zooming out shows more of the map.
+  d.tiles.length = 0;
+  scene.camera.zoom = ZOOM_MIN;
+  scene.render();
+  assert.ok(d.tiles.length > near);
+});
+
+test('overlays use the agreed city grids; a missing field gets a neutral tint', (t) => {
+  const { scene, canvas, game } = makeScene(t);
+  const ctx = canvas.getContext();
+  scene._draw = countingDraw(); // only overlay/cursor diamonds reach the ctx
+  for (const name of OVERLAYS) assert.match(OVERLAY_COLORS[name], /^#[0-9a-f]{6}$/i, name);
+  scene.setOverlay('nonsense');
+  assert.equal(scene.overlay, 'none');
+
+  const N = MAP_W * MAP_H;
+  const fills = () => count(ctx, 'fill');
+  // Park the pointer off the map so no hover cursor is drawn in any frame.
+  canvas.fire('pointerleave', new FakeEvent('pointerleave'));
+  scene.render();
+  const base = fills();
+  ctx.calls.length = 0;
+
+  // No field for a view: every visible tile gets the neutral tint.
+  scene.setOverlay('power');
+  scene.render();
+  const neutral = fills();
+  assert.ok(neutral > base, 'neutral tint adds fills');
+  assert.ok(neutral - base < MAP_W * MAP_H, 'only visible tiles are tinted');
+
+  // Boolean grids: one diamond per covered on-screen tile, none where 0.
+  game.city.powerCover = new Uint8Array(N);
+  game.city.serviceCover = { fire: new Uint8Array(N), police: new Uint8Array(N) };
+  for (const [name, grid] of [['power', game.city.powerCover], ['fire', game.city.serviceCover.fire]]) {
+    grid.fill(0);
+    grid[31 * MAP_W + 31] = 1;
+    grid[40 * MAP_W + 5] = 1; // off-screen at zoom 1 in a 400x300 viewport
+    scene.setOverlay(name);
+    ctx.calls.length = 0;
+    scene.render();
+    assert.equal(fills(), base + 1, name + ': only the covered on-screen tile is tinted');
+  }
+
+  // Continuous grid: alpha grows with the value (same frame, two tiles).
+  game.city.pollution = new Float32Array(N);
+  game.city.pollution[31 * MAP_W + 31] = 1;
+  game.city.pollution[33 * MAP_W + 33] = 4;
+  scene.setOverlay('pollution');
+  ctx.calls.length = 0;
+  scene.render();
+  assert.equal(fills(), base + 2, 'both polluted on-screen tiles are tinted');
+  // The overlay diamonds are the last two fills before the hover cursor.
+  assert.ok(fillAlpha(ctx, fills() - 2) < fillAlpha(ctx, fills() - 1), 'a more polluted tile is drawn more opaque');
+
+  // Traffic view without a per-tile grid: density from the traffic agents,
+  // one diamond per tile that has an agent (rounded to the nearest tile).
+  scene.game.traffic = { agents: [{ x: 30.2, y: 31.9 }, { x: 30.9, y: 31.1 }, { x: 30.4, y: 31.8 }] };
+  scene.setOverlay('traffic');
+  ctx.calls.length = 0;
+  scene.render();
+  assert.equal(fills(), base + 2, 'three agents on two tiles');
+  scene.game.traffic = { agents: [] };
+  ctx.calls.length = 0;
+  scene.render();
+  assert.equal(fills(), base, 'no agents: nothing to show (no neutral tint)');
+});
+
+test('traffic agents are drawn at their tile position through drawVehicle', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  scene.game.traffic = { agents: [{ x: 30.2, y: 31.9, kind: 'car', dir: 1 }] };
+  scene.frame(2500);
+  assert.equal(d.vehicles.length, 1);
+  const v = d.vehicles[0];
+  const p = isoToScreen(30.2, 31.9);
+  assert.equal(v.sx, p.x);
+  assert.equal(v.sy, p.y);
+  assert.equal(v.a.kind, 'car');
+  assert.equal(v.opts.time, 2.5, 'seconds');
+  assert.equal(d.animTime, 2.5, 'setAnimTime gets the scene time');
+  // A traffic system that is missing must not throw either.
+  scene.game.traffic = null;
+  assert.doesNotThrow(() => scene.render());
+});
+
+test('graphics wiring: road neighbours, day/night shade and window lighting', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  // Road from (30,30) east to (32,30): ends connect west/east only, the
+  // middle tile both. Neighbours: 1=N(-ty) 2=E(+tx) 4=S(+ty) 8=W(-tx).
+  game.city.road[30 * MAP_W + 30] = 1;
+  game.city.road[30 * MAP_W + 31] = 1;
+  game.city.road[30 * MAP_W + 32] = 1;
+  game.city.road[29 * MAP_W + 31] = 1; // and one to the north of the middle
+  game.city.buildings.push({ id: 1, type: 'house', x: 36, y: 36, w: 1, h: 1, powered: true });
+  game.tick = 22; // hour of day 22:00 -> full night
+  scene.render();
+  const tileAt = (tx, ty) => d.tiles.find((q) => q.sx === (tx - ty) * TILE_W / 2 && q.sy === (tx + ty) * TILE_H / 2);
+  assert.equal(tileAt(30, 30).neighbors, 2, 'west end: east only');
+  assert.equal(tileAt(31, 30).neighbors, 1 | 2 | 8, 'middle: north, east, west');
+  assert.equal(tileAt(32, 30).neighbors, 8, 'east end: west only');
+  assert.equal(tileAt(34, 34).neighbors, 0, 'grass: none');
+  // Night: every visible tile is shaded once and the building is lit.
+  assert.equal(d.shades, d.tiles.length);
+  assert.equal(scene.night, 1);
+  assert.equal(d.buildings.length, 1);
+  assert.equal(d.buildings[0].opts.night, 1);
+  assert.equal(d.buildings[0].opts.powered, true);
+  assert.equal(d.buildings[0].opts.abandoned, undefined);
+  // Noon: no shade, windows dark. Twilight is a fraction.
+  game.tick = 12; // noon
+  d.shades = 0;
+  d.buildings.length = 0;
+  scene.render();
+  assert.equal(d.shades, 0);
+  assert.equal(d.buildings.length, 1);
+  assert.equal(d.buildings[0].opts.night, 0);
+  // Ticks are whole hours: 20:00 is still day, 21:00 is night, 5:00 is
+  // night and 6:00 is day (the transitions run in between).
+  for (const [hour, night] of [[20, 0], [21, 1], [23, 1], [0, 1], [4, 1], [5, 1], [6, 0]]) {
+    game.tick = 3 * 24 + hour;
+    assert.equal(scene.nightAmount(), night, `${hour}:00`);
+  }
+  // An override wins (previews/tests), and clearing it returns to the clock.
+  scene.setNightOverride(0.5);
+  assert.equal(scene.nightAmount(), 0.5);
+  d.shades = 0;
+  d.buildings.length = 0;
+  scene.render();
+  assert.ok(d.shades > 0, 'half dark still shades the tiles');
+  assert.equal(d.buildings[0].opts.night, 0.5);
+  scene.setNightOverride(null);
+  assert.equal(scene.nightAmount(), 0, 'back to the clock (06:00)');
+  assert.equal(d.buildings[0].sx, isoToScreen(36, 36).x, 'sprite anchored at the footprint centre');
+});
+
+test('a missing city never breaks the frame loop', (t) => {
+  const { scene } = makeScene(t);
+  scene.game = null;
+  assert.doesNotThrow(() => { scene.render(); scene.frame(1); });
+  assert.equal(scene.frameCount, 1);
+});
+
+test('tool preview: building footprint turns red when it does not fit', (t) => {
+  const { scene, canvas, game } = makeScene(t);
+  game.city.road[30 * MAP_W + 30] = 1;
+  scene.setTool('place-coal'); // 2x2
+  const [x, y] = tileScreen(scene, 30, 30);
+  canvas.fire('pointermove', new FakeEvent('pointermove', { clientX: x, clientY: y }));
+  scene.render(); // blocked preview
+  const ctx = canvas.getContext();
+  ctx.props.fillStyle = undefined;
+  canvas.fire('pointermove', new FakeEvent('pointermove', { clientX: x + TILE_W * 3, clientY: y }));
+  scene.render(); // free spot
+  assert.ok(count(ctx, 'stroke') >= 2);
+});
+
+test('tileLine matches the 8-connected line between two tiles', (t) => {
+  assert.deepEqual(tileLine(0, 0, 3, 0), [[0, 0], [1, 0], [2, 0], [3, 0]]);
+  assert.deepEqual(tileLine(2, 2, 2, 5), [[2, 2], [2, 3], [2, 4], [2, 5]]);
+  assert.deepEqual(tileLine(0, 0, 3, 3), [[0, 0], [1, 1], [2, 2], [3, 3]]);
+  assert.deepEqual(tileLine(1, 1, 1, 1), [[1, 1]]);
+  const l = tileLine(0, 0, 6, 2);
+  assert.equal(l.length, 7);
+  for (let i = 1; i < l.length; i++) {
+    assert.ok(Math.abs(l[i][0] - l[i - 1][0]) <= 1 && Math.abs(l[i][1] - l[i - 1][1]) <= 1);
+  }
+});
+
+test('zoom and pan limits keep the viewport on the map', (t) => {
+  const { scene } = makeScene(t);
+  scene.zoomBy(100);
+  assert.equal(scene.camera.zoom, ZOOM_MAX);
+  scene.zoomBy(1e-6);
+  assert.equal(scene.camera.zoom, ZOOM_MIN);
+  // However far the camera is pushed, the viewport centre stays on the
+  // map: its tile coordinates stay within the map square (the camera may
+  // reach the outer edge of a border tile, i.e. -0.5 or 63.5).
+  const centre = () => scene.screenToTile(200, 150);
+  const onMap = (msg) => {
+    const p = centre();
+    assert.ok(p.x >= -0.5 - 1e-6 && p.x <= 63.5 + 1e-6 && p.y >= -0.5 - 1e-6 && p.y <= 63.5 + 1e-6, msg);
+  };
+  scene.panBy(1e6, 1e6);
+  assert.ok(Number.isFinite(scene.camera.x) && Number.isFinite(scene.camera.y));
+  onMap('south-east limit');
+  scene.panBy(-2e6, -2e6);
+  onMap('north-west limit');
+  scene.panBy(2e6, -2e6);
+  onMap('north-east limit');
+  scene.panBy(-2e6, 2e6);
+  onMap('south-west limit');
+  scene.render();
+});
