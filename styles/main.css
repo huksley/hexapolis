@@ -146,15 +146,17 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
 }
 
 /* ---------- Left toolbar ---------- */
+/* The left column holds the toolbar (top) and the data-view switcher
+   (bottom, see .hud-views); the toolbar stops above the switcher. */
 .hud-toolbar {
   position: absolute;
   left: 10px;
   top: 64px;
-  bottom: 10px;
-  width: 204px;
+  bottom: 132px;
+  width: 256px;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   padding: 6px;
   background: var(--hud-bg);
   border: 1px solid var(--hud-border);
@@ -167,7 +169,7 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
   pointer-events: auto;
 }
-.hud-tgroup { display: flex; flex-direction: column; gap: 3px; padding-bottom: 5px; border-bottom: 1px solid var(--hud-border); }
+.hud-tgroup { display: flex; flex-direction: column; gap: 2px; padding-bottom: 4px; border-bottom: 1px solid var(--hud-border); }
 .hud-tgroup:last-child { border-bottom: none; padding-bottom: 0; }
 .hud-tgroup-label {
   font-size: 10px;
@@ -175,18 +177,19 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   letter-spacing: 0.1em;
   color: var(--hud-dim);
   padding-left: 2px;
+  line-height: 1.3;
 }
-.hud-trow { display: grid; grid-template-columns: 1fr 1fr;  gap: 4px; }
+.hud-trow { display: grid; grid-template-columns: 1fr 1fr;  gap: 3px; }
 .hud-tool {
   pointer-events: auto;
   position: relative;
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 5px 0 7px;
+  gap: 4px;
+  height: 28px;
+  padding: 0 4px 0 6px;
   border: 1px solid transparent;
-  border-radius: 8px;
+  border-radius: 7px;
   background: rgba(255, 255, 255, 0.05);
   cursor: pointer;
   text-align: left;
@@ -199,48 +202,159 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   border-color: var(--hud-accent);
   box-shadow: 0 0 0 1px rgba(79, 163, 227, 0.35);
 }
-.hud-tool-icon { font-size: 16px; line-height: 1; flex: 0 0 auto; }
+.hud-tool-icon { font-size: 13px; line-height: 1; flex: 0 0 auto; }
 .hud-tool-label {
   flex: 1 1 auto;
   min-width: 0;
-  font-size: 12px;
+  font-size: 11px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  padding-right: 13px; /* keeps clear of the shortcut badge in the corner */
 }
+/* Shortcut digit as a small badge in the top-right corner of the button, so
+   the label gets the rest of the width. */
 .hud-tool-key {
-  flex: 0 0 auto;
-  font-size: 10px;
-  width: 16px;
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  font-size: 9px;
+  width: 11px;
   text-align: center;
   font-weight: 700;
   color: var(--hud-dim);
-  background: rgba(0, 0, 0, 0.35);
+  background: rgba(0, 0, 0, 0.45);
   border: 1px solid var(--hud-border);
-  border-radius: 4px;
-  line-height: 16px;
+  border-radius: 3px;
+  line-height: 11px;
 }
 .hud-tool.is-active .hud-tool-key { color: #fff; border-color: var(--hud-accent); }
 
+/* ---------- Data views (bottom-left switcher + legend) ---------- */
+.hud-views {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  width: 256px;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3px;
+  padding: 5px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 12px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+}
+.hud-view {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 6px 0 5px;
+  border: 1px solid var(--hud-border);
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  font-size: 11px;
+  white-space: nowrap;
+  transition: background 0.15s, border-color 0.15s, transform 0.08s;
+}
+.hud-view:hover { background: rgba(255, 255, 255, 0.14); }
+.hud-view:active { transform: scale(0.96); }
+.hud-view.is-active {
+  background: var(--hud-accent-soft);
+  border-color: var(--hud-accent);
+  color: #fff;
+  box-shadow: inset 0 0 0 1px rgba(79, 163, 227, 0.5);
+}
+.hud-view:focus-visible { outline: 2px solid var(--hud-accent); outline-offset: 1px; }
+.hud-view-swatch {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--hud-dim);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+.hud-view-label { overflow: hidden; text-overflow: ellipsis; }
+/* The legend is a strip along the bottom edge, between the switcher and the
+   info panel (toasts sit above it). */
+.hud-legend {
+  position: absolute;
+  left: 276px;
+  right: 250px;
+  bottom: 10px;
+  min-height: 40px;
+  padding: 7px 12px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: 12px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35);
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.hud-legend h3 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--hud-text);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+}
+.hud-legend h3 .hud-view-swatch { width: 12px; height: 12px; }
+.hud-legend p { margin: 0; font-size: 12px; line-height: 1.35; color: var(--hud-dim); }
+.hud-legend[hidden] { display: none; }
+
 /* ---------- Right column: budget + notifications ---------- */
+/* The column stops above the info panel's reserved height (260px + gaps),
+   so notifications can never cover the tile info. */
 .hud-right {
   position: absolute;
   right: 10px;
   top: 64px;
   width: 232px;
-  max-height: calc(100% - 64px - 10px - 110px); /* leave room for the info panel */
+  max-height: calc(100% - 64px - 10px - 272px);
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+.hud-budget { flex: 0 0 auto; }
 .hud-notes {
   min-height: 0;
+  flex: 1 1 auto;
   overflow: hidden;
+  display: flex;
+  flex-direction: column;
 }
 .hud-notes ul {
+  flex: 1 1 auto;
+  min-height: 0;
   max-height: 150px;
   overflow-y: auto;
   scrollbar-width: thin;
+}
+.hud-budget-row b.is-zero { color: var(--hud-dim); font-weight: 500; }
+.hud-budget-row.is-detail { font-size: 12px; }
+.hud-budget-row.is-detail span { padding-left: 10px; }
+.hud-budget-row.is-detail span::before { content: '↳ '; color: var(--hud-dim); }
+.hud-budget-row.is-total {
+  margin-top: 3px;
+  padding-top: 4px;
+  border-top: 1px solid var(--hud-border);
+  font-weight: 700;
 }
 .hud-panel {
   background: var(--hud-bg);
@@ -346,11 +460,54 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
 .hud-info-head small { font-weight: 400; color: var(--hud-dim); font-size: 11px; }
 .hud-info-body:empty { display: none; }
 
+/* ---------- First-run coach (top centre, below the top bar) ---------- */
+.hud-coach {
+  position: absolute;
+  top: 64px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 2 * 264px)); /* clear of the toolbar and the right column */
+  padding: 10px 12px;
+  background: var(--hud-bg);
+  border: 1px solid var(--hud-accent);
+  border-radius: 12px;
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  animation: hud-coach-in 0.35s ease-out;
+}
+.hud-coach[hidden] { display: none; }
+.hud-coach h3 {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--hud-text);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.hud-coach ol {
+  margin: 0 0 8px;
+  padding: 0 0 0 20px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--hud-dim);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hud-coach ol li::marker { color: var(--hud-accent); font-weight: 700; }
+.hud-coach-ok { float: right; height: 24px; font-size: 12px; }
+@keyframes hud-coach-in {
+  from { opacity: 0; transform: translate(-50%, -6px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
 /* ---------- Toasts ---------- */
 .hud-toasts {
   position: absolute;
   left: 50%;
-  bottom: 28px;
+  bottom: 64px; /* above the legend strip */
   transform: translateX(-50%);
   display: flex;
   flex-direction: column;
@@ -368,7 +525,7 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   transform: translateY(8px);
   transition: opacity 0.3s ease, transform 0.3s ease;
   white-space: nowrap;
-  max-width: 60vw;
+  max-width: min(60vw, 480px, calc(100vw - 560px)); /* stays clear of the toolbar (left) and the info panel (right) */
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -381,9 +538,11 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   .hud-top { height: auto; flex-wrap: wrap; padding: 6px 10px; gap: 8px; }
   .hud-stats { order: 3; width: 100%; justify-content: space-between; }
   .hud-stat { min-width: 0; flex: 1 1 auto; }
-  .hud-toolbar { width: 184px; }
-  .hud-tool-label { font-size: 11px; }
+  .hud-toolbar, .hud-views { width: 220px; }
+  .hud-legend { left: 240px; right: 218px; }
+  .hud-tool-label { font-size: 10.5px; }
   .hud-right, .hud-info { width: 200px; }
+  .hud-coach { width: min(440px, calc(100vw - 2 * 240px)); }
 }
 
 /* ---------- Reduced motion ---------- */
