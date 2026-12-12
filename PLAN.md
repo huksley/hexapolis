@@ -23,7 +23,7 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] traffic: cars, trucks and pedestrians on the road network, congestion stat (@purelime3)
 - [x] sim: terrain, zoning, growth, power/water, services, budget, commands (@gladfig7)
 - [x] graphics: procedural terrain tiles and building/vehicle sprites (@boldcog9)
-- [ ] scene: isometric camera, render order, mouse/keyboard input to commands (@swiftroot8)
+- [x] scene: isometric camera, render order, mouse/keyboard input to commands (@swiftroot8)
 - [ ] glue and polish: wire audio mood to city state, minimap or overlays, README (@queen)
 
 ## Architecture
