@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terrain sheet</title>
+<style>html,body{margin:0;background:#20242c}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="sheet" width="1280" height="760"></canvas>
+<script type="module">
+import { drawTile, setAnimTime, setGridVisible, setDetail, setMap } from '../src/render/tiles.js';
+import { TILE, ZONE } from '../src/sim/core.js';
+
+const HW = 32, HH = 16;
+const params = new URLSearchParams(location.search);
+const canvas = document.getElementById('sheet');
+const ctx = canvas.getContext('2d');
+const zoom = Number(params.get('zoom') || 1);
+const opts = { grid: params.get('grid') === '1', detail: params.get('detail') !== '0', time: Number(params.get('t') || 1.25) };
+
+// A fake city grid so the neighbour details show: a lake in the lower left,
+// a forest block, a lone tree, a rock patch, flowers and zoned lots.
+const W = 40, H = 24;
+const terrain = new Array(W * H).fill(TILE.GRASS);
+const zone = new Array(W * H).fill(0);
+const footprint = new Array(W * H).fill(0);
+const set = (x, y, t) => { if (x >= 0 && y >= 0 && x < W && y < H) terrain[y * W + x] = t; };
+for (let y = 16; y < H; y++) for (let x = 0; x < 9 + (y - 16); x++) set(x, y, TILE.WATER);
+for (let x = 0; x < 10; x++) set(x, 15, TILE.SAND);
+for (let y = 16; y < H; y++) set(9 + (y - 16), y, TILE.SAND);
+for (let y = 2; y < 7; y++) for (let x = 2; x < 9; x++) set(x, y, TILE.FOREST);
+set(11, 3, TILE.FOREST);
+for (let y = 9; y < 12; y++) for (let x = 2; x < 5; x++) set(x, y, TILE.ROCK);
+for (let y = 13; y < 15; y++) for (let x = 13; x < 16; x++) set(x, y, TILE.FLOWERS);
+setMap({ terrain, zone, footprint });
+
+setGridVisible(opts.grid);
+setDetail(opts.detail);
+setAnimTime(opts.time);
+ctx.fillStyle = '#20242c';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.setTransform(zoom, 0, 0, zoom, canvas.width / 2 - (W / 2 - H / 2) * HW * zoom, 24 * zoom);
+const at = (tx, ty) => [(tx - ty) * HW, (tx + ty) * HH];
+for (let ty = 0; ty < H; ty++) {
+  for (let tx = 0; tx < W; tx++) {
+    const [sx, sy] = at(tx, ty);
+    drawTile(ctx, sx, sy, terrain[ty * W + tx], zone[ty * W + tx], false, 0);
+  }
+}
+// Road specimens: all 16 masks, plain and next to zoned lots.
+const roadBlock = (bx, by, withZones) => {
+  for (let i = 0; i < 16; i++) {
+    const tx = bx + (i % 4), ty = by + (i >> 2);
+    if (withZones) {
+      for (let s = 0; s < 4; s++) {
+        const dx = [0, 1, 0, -1][s], dy = [-1, 0, 1, 0][s];
+        if (i & (1 << s)) continue;
+        zone[(ty + dy) * W + tx + dx] = ((s + i) % 3) + 1;
+      }
+    }
+  }
+  for (let i = 0; i < 16; i++) {
+    const tx = bx + (i % 4), ty = by + (i >> 2);
+    const [sx, sy] = at(tx, ty);
+    drawTile(ctx, sx, sy, TILE.GRASS, 0, true, i);
+  }
+};
+roadBlock(13, 1, false);
+roadBlock(20, 1, true);
+// Zone strips on three lots.
+[ZONE.RESIDENTIAL, ZONE.COMMERCIAL, ZONE.INDUSTRIAL].forEach((z, i) => {
+  const [sx, sy] = at(14 + i * 2, 8);
+  drawTile(ctx, sx, sy, TILE.GRASS, z, false, 0);
+});
+setMap(null);
+window.terrainReady = true;
+</script>
+</body>
+</html>

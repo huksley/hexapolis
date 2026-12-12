@@ -444,9 +444,93 @@ function drawZoneStrips(ctx, sx, sy, key) {
   groundPoly(ctx, sx, sy, shade(colour, 0.9), [[-e, -e, 0], [e, -e, 0], [e, -e, h], [-e, -e, h]]);
 }
 
+// ---------- roads ----------
+
+// Step (in tile units, x and y) toward the neighbour of a road bitmask bit.
+export const ROAD_STEP = Object.freeze({ 1: [0, -1], 2: [1, 0], 4: [0, 1], 8: [-1, 0] });
+
+// Curb band width, sidewalk width and the sidewalk's own curb (tile units
+// inside the tile edge).
+const CURB = 0.1, WALK = 0.2, WALK_CURB = 0.05, LANE_W = 0.025;
+
+// Sides of a road tile whose neighbour is a zoned lot: these get a sidewalk.
+function sidewalkMask(tx, ty) {
+  let m = 0;
+  for (let s = 0; s < 4; s++) if (zonedAt(tx + SIDE_DX[s], ty + SIDE_DY[s])) m |= 1 << s;
+  return m;
+}
+
+export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
+  neighbors &= 15;
+  sidewalks &= ~neighbors & 15;
+  // Asphalt fills the whole diamond; the bands of the closed edges cover the
+  // rest, so two road tiles meet across an open edge without a seam.
+  fillDiamond(ctx, sx, sy, C.road);
+  // Inset of the asphalt per side: a closed edge has a curb or a sidewalk.
+  const ins = [0, 0, 0, 0];
+  for (let s = 0; s < 4; s++) {
+    if (neighbors & (1 << s)) continue;
+    ins[s] = sidewalks & (1 << s) ? WALK + WALK_CURB : CURB;
+  }
+  for (let s = 0; s < 4; s++) {
+    if (neighbors & (1 << s)) continue;
+    if (sidewalks & (1 << s)) {
+      // Sidewalk along the whole edge, a paving joint and its curb on the
+      // inner side; the pavement turns the corner into the next side.
+      edgeBand(ctx, sx, sy, C.pavement, s, 0, WALK, -0.5, 0.5);
+      edgeBand(ctx, sx, sy, C.pavementDark, s, WALK - 0.012, WALK, -0.5, 0.5);
+      edgeBand(ctx, sx, sy, C.curb, s, WALK, WALK + WALK_CURB, -0.5, 0.5);
+      continue;
+    }
+    // A plain curb stops short of a closed neighbouring edge, whose own band
+    // (curb, or a sidewalk that wraps around the corner) covers the corner.
+    const lo = -0.5 + ins[(s + 3) & 3], hi = 0.5 - ins[(s + 1) & 3];
+    edgeBand(ctx, sx, sy, C.curb, s, 0, CURB, lo, hi);
+  }
+  // Corners between two plain curbs.
+  for (let s = 0; s < 4; s++) {
+    const n = (s + 1) & 3;
+    if ((neighbors & (1 << s)) || (neighbors & (1 << n))) continue;
+    if ((sidewalks & ((1 << s) | (1 << n)))) continue;
+    const xs = s === 0 || s === 3 ? [-0.5, -0.5 + CURB] : [0.5 - CURB, 0.5];
+    const ys = s === 0 ? [-0.5, -0.5 + CURB] : [0.5 - CURB, 0.5];
+    groundQuad(ctx, sx, sy, C.curb, xs[0], ys[0], xs[1], ys[1]);
+  }
+  // Lane dashes from the centre toward each connected neighbour.
+  if (!neighbors) {
+    groundQuad(ctx, sx, sy, C.lane, -0.14, -LANE_W, 0.14, LANE_W, 0.004);
+    return;
+  }
+  let count = 0;
+  for (let s = 0; s < 4; s++) if (neighbors & (1 << s)) count++;
+  const a0 = count >= 3 ? 0.3 : count === 1 ? -0.1 : 0.1, a1 = count >= 3 ? 0.46 : 0.38;
+  if (count >= 3) {
+    // Crosswalk: light bars across the mouth of every arm of a junction.
+    for (let s = 0; s < 4; s++) {
+      if (!(neighbors & (1 << s))) continue;
+      for (let k = -3; k <= 3; k++) {
+        const c = k * 0.12;
+        switch (s) {
+          case 0: groundQuad(ctx, sx, sy, C.curb, c - 0.03, -a1, c + 0.03, -a1 + 0.1, 0.004); break;
+          case 1: groundQuad(ctx, sx, sy, C.curb, a1 - 0.1, c - 0.03, a1, c + 0.03, 0.004); break;
+          case 2: groundQuad(ctx, sx, sy, C.curb, c - 0.03, a1 - 0.1, c + 0.03, a1, 0.004); break;
+          default: groundQuad(ctx, sx, sy, C.curb, -a1, c - 0.03, -a1 + 0.1, c + 0.03, 0.004); break;
+        }
+      }
+    }
+  }
+  for (let s = 0; s < 4; s++) {
+    if (!(neighbors & (1 << s))) continue;
+    switch (s) {
+      case 0: groundQuad(ctx, sx, sy, C.lane, -LANE_W, -a1, LANE_W, -a0, 0.004); break;
+      case 1: groundQuad(ctx, sx, sy, C.lane, a0, -LANE_W, a1, LANE_W, 0.004); break;
+      case 2: groundQuad(ctx, sx, sy, C.lane, -LANE_W, a0, LANE_W, a1, 0.004); break;
+      default: groundQuad(ctx, sx, sy, C.lane, -a1, -LANE_W, -a0, LANE_W, 0.004); break;
+    }
+  }
+}
+
 // ---------- stubs (replaced by the full sections below as they land) ----------
 function drawForest() {}
 function drawRock() {}
-function drawRoad() {}
-function sidewalkMask() { return 0; }
 function rebuildBakes() {}
