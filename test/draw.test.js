@@ -252,3 +252,25 @@ test('a full 64x64 map of tiles stays cheap', () => {
   // accidental per-tile allocation blow-ups.
   assert.ok(ms < 500, `4096 tiles took ${ms.toFixed(1)} ms with a recording mock`);
 });
+
+test('abandoned buildings are boarded up and never glow', () => {
+  const b = { type: 'apartment', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true, abandoned: true };
+  const countColor = (building, opts, color) => {
+    const m = mockCtx();
+    drawBuilding(m.ctx, 0, 0, building, opts);
+    return m.styles().filter((s) => s === color).length;
+  };
+  assert.ok(countColor(b, { night: 1 }, '#7a6a52') > 0, 'boarded windows from b.abandoned');
+  assert.equal(countColor(b, { night: 1 }, '#ffd97a'), 0, 'no lit windows');
+  assert.equal(countColor({ ...b, abandoned: false }, { night: 1 }, '#ffd97a') > 0, true, 'control: lit when not abandoned');
+  assert.equal(countColor({ ...b, abandoned: false }, { night: 1, abandoned: true }, '#ffd97a'), 0, 'opts.abandoned overrides');
+  assert.equal(countColor(b, { night: 1, abandoned: false }, '#ffd97a') > 0, true, 'opts.abandoned=false overrides b.abandoned');
+  // Factory smoke stops, and the grey wash is applied (translucent grey fills).
+  const f = mockCtx();
+  drawBuilding(f.ctx, 0, 0, { type: 'factory', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true, abandoned: true }, { time: 3, powered: true });
+  assert.equal(f.calls.filter(([k, a]) => k === 'arc' && a[2] < 8).length, 0, 'no smoke puffs');
+  assert.ok(f.styles().filter((s) => s === 'rgba(96,92,84,0.42)').length >= 3, 'grey wash over walls and top');
+  const live = mockCtx();
+  drawBuilding(live.ctx, 0, 0, { type: 'factory', x: 0, y: 0, w: 2, h: 2, density: 2, powered: true }, { time: 3, powered: true });
+  assert.ok(live.calls.filter(([k, a]) => k === 'arc' && a[2] < 8).length > 0, 'control: smoke when live');
+});

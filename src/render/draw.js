@@ -16,10 +16,13 @@
 //          (sx, sy) = center of the WHOLE footprint's base diamond, i.e.
 //          isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2). The footprint
 //          spans w tiles along +tx and h tiles along +ty from the back tile.
-//          opts = { time (s), powered (bool), night (0..1), hovered, zone }
+//          opts = { time (s), powered (bool), night (0..1), hovered, zone,
+//                   abandoned (bool) }
 //          - powered === false dims the sprite (and darkens windows at night)
 //          - night > 0.4 lights windows of powered buildings
 //          - hovered draws a highlight around the footprint
+//          - abandoned (opts or b.abandoned) boards the windows up, stops the
+//            smoke and greys the sprite out; abandoned lots never glow at night
 //   drawVehicle(ctx, sx, sy, agent, opts)   agent = { id, kind, dir }
 //          kind 'car' | 'truck' | 'ped'; dir 0=N(-ty) 1=E(+tx) 2=S(+ty) 3=W(-tx)
 //   drawTileShade(ctx, sx, sy, darkness)    darkens one tile by 0..1
@@ -145,7 +148,10 @@ function slab(ctx, cx, cy, a0, b0, a1, b1, z, fill) {
 // Extruded box centered at tile offset (ca,cb), w x h tiles, from height z0
 // to z1. Draws the lit lower-left face, the shaded lower-right face and the
 // top. col = { left, right, top }.
+let _maxZ = 0; // highest wall top drawn by the current sprite (derelict wash)
+
 function boxAt(ctx, cx, cy, ca, cb, w, h, z0, z1, col, withTop = true) {
+  if (z1 > _maxZ) _maxZ = z1;
   const a0 = ca - w / 2, a1 = ca + w / 2, b0 = cb - h / 2, b1 = cb + h / 2;
   wall(ctx, cx, cy, a0, b1, a1, b1, z0, z1, col.left);
   wall(ctx, cx, cy, a1, b1, a1, b0, z0, z1, col.right);
@@ -225,6 +231,12 @@ function cylinder(ctx, x, y, r, z0, z1, body, top) {
 // at this size). fillStyle must be set by the caller.
 function blob(ctx, x, y, r) {
   ctx.beginPath();
+  blobPath(ctx, x, y, r);
+  ctx.fill();
+}
+
+// Adds a hexagon to the current path (no fill).
+function blobPath(ctx, x, y, r) {
   ctx.moveTo(x + r, y);
   ctx.lineTo(x + r * 0.5, y - r * 0.6);
   ctx.lineTo(x - r * 0.5, y - r * 0.6);
@@ -232,7 +244,6 @@ function blob(ctx, x, y, r) {
   ctx.lineTo(x - r * 0.5, y + r * 0.6);
   ctx.lineTo(x + r * 0.5, y + r * 0.6);
   ctx.closePath();
-  ctx.fill();
 }
 
 // A tree with shadow and trunk, for parks and the tree building.
@@ -365,11 +376,19 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
     case TILE.FOREST: {
       // Three small canopies per tile: a dark blob plus a lighter highlight.
       const j0 = hash01(key) * 6, j1 = hash01(key + 1) * 6, j2 = hash01(key + 2) * 6;
-      const t = [[-12 + j0, -3], [8 + j1 - 3, -7], [-1 + j2 - 3, 5]];
+      // Both layers are single paths with three hexagons each: two fills.
       ctx.fillStyle = C.forestDark;
-      for (let i = 0; i < 3; i++) blob(ctx, sx + t[i][0], sy + t[i][1] - 3, 5.5);
+      ctx.beginPath();
+      blobPath(ctx, sx - 12 + j0, sy - 6, 5.5);
+      blobPath(ctx, sx + 5 + j1, sy - 10, 5.5);
+      blobPath(ctx, sx - 4 + j2, sy + 2, 5.5);
+      ctx.fill();
       ctx.fillStyle = C.forestLight;
-      for (let i = 0; i < 3; i++) blob(ctx, sx + t[i][0] - 1.5, sy + t[i][1] - 4.5, 3);
+      ctx.beginPath();
+      blobPath(ctx, sx - 13.5 + j0, sy - 7.5, 3);
+      blobPath(ctx, sx + 3.5 + j1, sy - 11.5, 3);
+      blobPath(ctx, sx - 5.5 + j2, sy + 0.5, 3);
+      ctx.fill();
       break;
     }
     case TILE.SAND: {
@@ -466,6 +485,7 @@ function pad(ctx, cx, cy, w, h, fill) {
 
 // Window colors for the current light state.
 function glassColor(o) {
+  if (o.abandoned) return '#7a6a52'; // boarded up
   if (!o.night) return o.powered ? C.glass : C.glassDim;
   return o.powered ? C.windowLit : C.windowDark;
 }
@@ -474,6 +494,10 @@ function glassColor(o) {
 // random subset of windows is lit when powered, all dark otherwise.
 function windowsOn(ctx, cx, cy, alongA, fixed, uMin, uMax, cols, rows, zb, zt, o, salt) {
   if (!o.night) {
+    windowGrid(ctx, cx, cy, alongA, fixed, uMin, uMax, cols, rows, zb, zt, glassColor(o), null);
+    return;
+  }
+  if (o.abandoned) {
     windowGrid(ctx, cx, cy, alongA, fixed, uMin, uMax, cols, rows, zb, zt, glassColor(o), null);
     return;
   }
@@ -544,7 +568,7 @@ DRAW.tower = (ctx, cx, cy, w, h, o) => {
   ctx.moveTo(cx, cy - H - 14);
   ctx.lineTo(cx, cy - H - 28);
   ctx.stroke();
-  if (o.powered && Math.sin(o.time * 4 + o.seed * TAU) > 0) {
+  if (o.powered && !o.abandoned && Math.sin(o.time * 4 + o.seed * TAU) > 0) {
     ctx.fillStyle = '#ff5a4d';
     ctx.beginPath();
     ctx.arc(cx, cy - H - 28, 1.6, 0, TAU);
@@ -558,7 +582,7 @@ DRAW.office = (ctx, cx, cy, w, h, o) => {
   boxAt(ctx, cx, cy, 0, 0, 1.8, 1.8, 0, H, F('#b4bdc7'));
   for (let k = 0; k < 3; k++) {
     const z0 = 5 + k * 10;
-    const litBand = o.night && o.powered && hash01(o.key + k * 17) < 0.75;
+    const litBand = o.night && o.powered && !o.abandoned && hash01(o.key + k * 17) < 0.75;
     band(ctx, cx, cy, 0.9, 0.9, z0, z0 + 5, litBand ? C.windowLit : glassColor(o));
   }
   boxAt(ctx, cx, cy, 0.45, 0.3, 0.4, 0.4, H, H + 4, F('#8e979f'));
@@ -628,9 +652,9 @@ DRAW.factory = (ctx, cx, cy, w, h, o) => {
   for (let i = 0; i < 3; i++) {
     const a0 = -0.9 + i * tw, a1 = a0 + tw - 0.1;
     quad(ctx, X(a0, b0), Y(a0, b0, 14), X(a0, b1), Y(a0, b1, 14), X(a1, b1), Y(a1, b1, 22), X(a1, b0), Y(a1, b0, 22), '#c3cad1');
-    wall(ctx, cx, cy, a1, b1, a1, b0, 14, 22, o.night && o.powered ? C.windowLit : '#bfe0f2');
+    wall(ctx, cx, cy, a1, b1, a1, b0, 14, 22, o.abandoned ? '#8d8378' : o.night && o.powered ? C.windowLit : '#bfe0f2');
   }
-  if (o.powered) puffs(ctx, X(0.6, -0.5), Y(0.6, -0.5, 34), o.time, 3, SMOKE, 26, 3, o.seed);
+  if (o.powered && !o.abandoned) puffs(ctx, X(0.6, -0.5), Y(0.6, -0.5, 34), o.time, 3, SMOKE, 26, 3, o.seed);
 };
 
 DRAW.refinery = (ctx, cx, cy, w, h, o) => {
@@ -650,7 +674,7 @@ DRAW.refinery = (ctx, cx, cy, w, h, o) => {
   cylinder(ctx, X(-0.8, -0.6), Y(-0.8, -0.6, 0), 15, 0, 22, '#cfd6dc', '#e6ebef');
   cylinder(ctx, X(0.95, -0.55), Y(0.95, -0.55, 0), 11, 0, 15, '#c9d0d6', '#e0e6ea');
   cylinder(ctx, X(-0.5, 0.85), Y(-0.5, 0.85, 0), 9, 0, 12, '#d4dade', '#e9edf0');
-  if (o.powered) puffs(ctx, X(1.1, 0.6), Y(1.1, 0.6, 30), o.time, 2, STEAM, 20, 2.5, o.seed);
+  if (o.powered && !o.abandoned) puffs(ctx, X(1.1, 0.6), Y(1.1, 0.6, 30), o.time, 2, STEAM, 20, 2.5, o.seed);
 };
 
 // Cooling tower: tapered body, rim and dark opening.
@@ -738,7 +762,7 @@ DRAW.solar = (ctx, cx, cy, w, h, o) => {
     ctx.fillRect(X(0.6, b - 0.2) - 1, Y(0.6, b - 0.2, 9), 2, 9);
     // Tilted panel: low edge toward +b, high edge toward -b.
     quad(ctx, X(-0.85, b + 0.2), Y(-0.85, b + 0.2, 2), X(0.85, b + 0.2), Y(0.85, b + 0.2, 2),
-      X(0.85, b - 0.2), Y(0.85, b - 0.2, 9), X(-0.85, b - 0.2), Y(-0.85, b - 0.2, 9), o.powered ? '#2c4f8f' : '#3d4652');
+      X(0.85, b - 0.2), Y(0.85, b - 0.2, 9), X(-0.85, b - 0.2), Y(-0.85, b - 0.2, 9), o.abandoned ? '#4a4a48' : o.powered ? '#2c4f8f' : '#3d4652');
     // Cell grid.
     ctx.beginPath();
     ctx.moveTo(X(-0.85, b), Y(-0.85, b, 5.5));
@@ -806,7 +830,7 @@ DRAW.police = (ctx, cx, cy, w, h, o) => {
   faceRect(ctx, cx, cy, false, 0.9, -0.2, 0.25, 0, 10);
   ctx.fill();
   boxAt(ctx, cx, cy, 0, -0.3, 0.9, 0.3, 18, 23, F('#2f6fd0'));
-  if (o.powered && Math.sin(o.time * 6) > 0.3) {
+  if (o.powered && !o.abandoned && Math.sin(o.time * 6) > 0.3) {
     ctx.fillStyle = '#7fb0ff';
     ctx.beginPath();
     ctx.arc(cx, cy - 25, 2, 0, TAU);
@@ -921,10 +945,12 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   const w = b.w || spec.w || 1;
   const h = b.h || spec.h || 1;
   const powered = opts.powered !== undefined ? opts.powered !== false : b.powered !== false;
+  const abandoned = opts.abandoned !== undefined ? opts.abandoned !== false : b.abandoned === true;
   const o = {
     time: typeof opts.time === 'number' ? opts.time : 0,
     powered,
-    night: typeof opts.night === 'number' ? opts.night > 0.4 : false,
+    abandoned,
+    night: !abandoned && typeof opts.night === 'number' ? opts.night > 0.4 : false,
     zone: normalizeZone(opts.zone),
     density: b.density || spec.density || 1,
     key: Math.imul((b.x | 0) + 1, 911) ^ Math.imul((b.y | 0) + 1, 373) ^ Math.imul(TYPE_INDEX[type] || 0, 83492791),
@@ -932,10 +958,11 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   o.seed = hash01(o.key);
 
   ctx.save();
-  if (!powered && spec.power < 0) {
-    // Unpowered consumer: dim the whole sprite.
+  if (!powered && spec.power < 0 && !abandoned) {
+    // Unpowered consumer: dim the whole sprite (its owner is out of power).
     ctx.globalAlpha = (typeof ctx.globalAlpha === 'number' ? ctx.globalAlpha : 1) * 0.55;
   }
+
   if (opts.hovered) {
     slab(ctx, sx, sy, -w / 2, -h / 2, w / 2, h / 2, 0, 'rgba(255,255,255,0.22)');
     ctx.strokeStyle = '#fff6b0';
@@ -949,9 +976,22 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
     ctx.stroke();
   }
   groundShadow(ctx, sx, sy, w, h);
+  _maxZ = 0;
   const fn = DRAW[type] || DRAW.house;
   fn(ctx, sx, sy, w, h, o);
+  if (abandoned) derelictWash(ctx, sx, sy, w, h, _maxZ);
   ctx.restore();
+}
+
+// Greys out an abandoned building: a translucent grey prism over everything
+// the sprite drew (footprint lifted to its tallest wall), so the colors read
+// faded and boarded without per-type color tables.
+function derelictWash(ctx, cx, cy, w, h, z) {
+  const g = 'rgba(96,92,84,0.42)';
+  const a0 = -w / 2 + 0.04, a1 = w / 2 - 0.04, b0 = -h / 2 + 0.04, b1 = h / 2 - 0.04;
+  wall(ctx, cx, cy, a0, b1, a1, b1, 0, z, g);
+  wall(ctx, cx, cy, a1, b1, a1, b0, 0, z, g);
+  slab(ctx, cx, cy, a0, b0, a1, b1, z, g);
 }
 
 // ---------------------------------------------------------------------------
