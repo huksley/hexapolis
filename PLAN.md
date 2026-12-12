@@ -31,7 +31,20 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] a placement that fails says why (toast with the reason) (@queen)
 - [ ] eras: commercial and residential buildings earn value over time and change their look through San Francisco eras 1922 → 1940 → 1980 → 2000 → 2026 (@sim2)
 - [ ] landmarks: Salesforce Tower, Transamerica Pyramid, Ferry Building, Coit Tower, Painted Ladies, Palace of Fine Arts; unlock as the city grows and are then placeable (@sim2)
-- [ ] era and landmark sprites: a facade per era, the six landmarks, era shown in the tile info panel (@gfx2)
+- [ ] era and landmark sprites: a facade per era, the six landmarks, era shown in the tile info panel (@sim2)
+
+## Art rework: isometric pixel art
+
+Direction: `.agents/skills/pixel-art-iso/SKILL.md`. 2:1 step lines, 32x16 px
+ground diamonds, a fixed palette in `src/render/palette.js`, nearest-neighbour
+scaling, procedural sprites cached per (type, era, density, night). The game
+stays playable at every step; old sprites are replaced tile type by tile type.
+
+- [ ] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@quebeclion7)
+- [ ] art: building cuboids with era facades and roofs, the six landmark sprites, night window lighting, sprite cache (@quebeclion7)
+- [ ] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@quebeclion7)
+- [ ] art: renderer changed to the pixel grid (backbuffer, integer zoom, pixel-snapped sprites and camera) (@quebeclion7)
+- [ ] art: look verified on a saved PNG (2:1 edges, palette-only colours, readability at 1x and 2x) (@quebeclion7)
 
 ## Architecture
 
@@ -82,7 +95,7 @@ water, jobs, population, land value), `monthlyBudget(city, report)`.
 ### Renderer (src/render/draw.js, src/render/scene.js)
 
     drawTile(ctx, sx, sy, tile, zone, road)      // (sx,sy) = center of the tile diamond
-    drawBuilding(ctx, sx, sy, b, { time, powered, zone, hovered })
+    drawBuilding(ctx, sx, sy, b, { time, powered, zone, hovered })  // era: use b.era (0..5), landmarks by b.type
     new Scene(canvas, game, bus)   .camera { x, y, zoom }   .tool   .hover { x, y }
       .setTool(tool)  .centerOn(tx, ty)  .render()  .frame(timeMs)  .frameCount
 
