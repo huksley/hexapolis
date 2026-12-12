@@ -110,26 +110,36 @@ export const START_FUNDS = 20000;
 // Toolbar tools. 'kind' says how the scene turns drags into commands:
 //   click   single tile command        rect   drag a rectangle
 //   line    drag a straight line       pan    camera drag (no command)
+// 'key' is the keyboard shortcut shown on the toolbar button (lowercase;
+// the scene matches it case-insensitively). Keys are stable: they do not
+// depend on the tool's position in this list.
 export const TOOLS = Object.freeze([
-  { id: 'inspect', label: 'Inspect', icon: '🔍', kind: 'click', cost: 0 },
-  { id: 'bulldoze', label: 'Bulldoze', icon: '⛏️', kind: 'rect', cost: BULLDOZE_COST },
-  { id: 'road', label: 'Road', icon: '🛣️', kind: 'line', cost: ROAD_COST },
-  { id: 'pipe', label: 'Water Pipe', icon: '🔧', kind: 'line', cost: PIPE_COST },
-  { id: 'zone-residential', label: 'Zone Homes', icon: '🏠', kind: 'rect', zone: ZONE.RESIDENTIAL, cost: ZONE_COST[ZONE.RESIDENTIAL] },
-  { id: 'zone-commercial', label: 'Zone Shops', icon: '🏬', kind: 'rect', zone: ZONE.COMMERCIAL, cost: ZONE_COST[ZONE.COMMERCIAL] },
-  { id: 'zone-industrial', label: 'Zone Industry', icon: '🏭', kind: 'rect', zone: ZONE.INDUSTRIAL, cost: ZONE_COST[ZONE.INDUSTRIAL] },
-  { id: 'place-coal', label: 'Coal Plant', icon: '⚡', kind: 'click', building: 'coal', cost: BUILDINGS.coal.cost },
-  { id: 'place-wind', label: 'Wind Turbine', icon: '🌬️', kind: 'click', building: 'wind', cost: BUILDINGS.wind.cost },
-  { id: 'place-solar', label: 'Solar Farm', icon: '☀️', kind: 'click', building: 'solar', cost: BUILDINGS.solar.cost },
-  { id: 'place-watertower', label: 'Water Tower', icon: '💧', kind: 'click', building: 'watertower', cost: BUILDINGS.watertower.cost },
-  { id: 'place-fire', label: 'Fire Station', icon: '🚒', kind: 'click', building: 'fire', cost: BUILDINGS.fire.cost },
-  { id: 'place-police', label: 'Police', icon: '🚓', kind: 'click', building: 'police', cost: BUILDINGS.police.cost },
-  { id: 'place-school', label: 'School', icon: '🏫', kind: 'click', building: 'school', cost: BUILDINGS.school.cost },
-  { id: 'place-hospital', label: 'Hospital', icon: '🏥', kind: 'click', building: 'hospital', cost: BUILDINGS.hospital.cost },
-  { id: 'place-park', label: 'Park', icon: '🌳', kind: 'click', building: 'park', cost: BUILDINGS.park.cost },
-  { id: 'place-plaza', label: 'Plaza', icon: '⛲', kind: 'click', building: 'plaza', cost: BUILDINGS.plaza.cost },
-  { id: 'place-tree', label: 'Tree', icon: '🌲', kind: 'click', building: 'tree', cost: BUILDINGS.tree.cost },
+  { id: 'inspect', label: 'Inspect', icon: '🔍', kind: 'click', cost: 0, key: '1' },
+  { id: 'bulldoze', label: 'Bulldoze', icon: '⛏️', kind: 'rect', cost: BULLDOZE_COST, key: '2' },
+  { id: 'road', label: 'Road', icon: '🛣️', kind: 'line', cost: ROAD_COST, key: '3' },
+  { id: 'pipe', label: 'Water Pipe', icon: '🔧', kind: 'line', cost: PIPE_COST, key: '4' },
+  { id: 'zone-residential', label: 'Zone Homes', icon: '🏠', kind: 'rect', zone: ZONE.RESIDENTIAL, cost: ZONE_COST[ZONE.RESIDENTIAL], key: 'r' },
+  { id: 'zone-commercial', label: 'Zone Shops', icon: '🏬', kind: 'rect', zone: ZONE.COMMERCIAL, cost: ZONE_COST[ZONE.COMMERCIAL], key: 'c' },
+  { id: 'zone-industrial', label: 'Zone Industry', icon: '🏭', kind: 'rect', zone: ZONE.INDUSTRIAL, cost: ZONE_COST[ZONE.INDUSTRIAL], key: 'i' },
+  { id: 'place-coal', label: 'Coal Plant', icon: '⚡', kind: 'click', building: 'coal', cost: BUILDINGS.coal.cost, key: 'l' },
+  { id: 'place-wind', label: 'Wind Turbine', icon: '🌬️', kind: 'click', building: 'wind', cost: BUILDINGS.wind.cost, key: 'n' },
+  { id: 'place-solar', label: 'Solar Farm', icon: '☀️', kind: 'click', building: 'solar', cost: BUILDINGS.solar.cost, key: 'o' },
+  { id: 'place-watertower', label: 'Water Tower', icon: '💧', kind: 'click', building: 'watertower', cost: BUILDINGS.watertower.cost, key: 't' },
+  { id: 'place-fire', label: 'Fire Station', icon: '🚒', kind: 'click', building: 'fire', cost: BUILDINGS.fire.cost, key: 'f' },
+  { id: 'place-police', label: 'Police', icon: '🚓', kind: 'click', building: 'police', cost: BUILDINGS.police.cost, key: 'p' },
+  { id: 'place-school', label: 'School', icon: '🏫', kind: 'click', building: 'school', cost: BUILDINGS.school.cost, key: 'k' },
+  { id: 'place-hospital', label: 'Hospital', icon: '🏥', kind: 'click', building: 'hospital', cost: BUILDINGS.hospital.cost, key: 'h' },
+  { id: 'place-park', label: 'Park', icon: '🌳', kind: 'click', building: 'park', cost: BUILDINGS.park.cost, key: 'g' },
+  { id: 'place-plaza', label: 'Plaza', icon: '⛲', kind: 'click', building: 'plaza', cost: BUILDINGS.plaza.cost, key: 'z' },
+  { id: 'place-tree', label: 'Tree', icon: '🌲', kind: 'click', building: 'tree', cost: BUILDINGS.tree.cost, key: 'e' },
 ]);
+
+// The tool a keyboard key selects (case-insensitive), or null.
+export function toolForKey(key) {
+  if (typeof key !== 'string' || key.length !== 1) return null;
+  const k = key.toLowerCase();
+  return TOOLS.find((t) => t.key === k) || null;
+}
 
 // Deterministic RNG (mulberry32). Simulation code must use this instead of
 // Math.random so a seed reproduces the same city.

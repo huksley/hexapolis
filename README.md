@@ -21,16 +21,17 @@ turbine and a water tower. Houses, shops and factories grow on zoned tiles
 that are next to a road and supplied with power and water.
 
 1. **Roads** (key 3): drag on the map to lay streets out from the village.
-2. **Zones** (keys 4, 5, 6): drag over tiles beside the roads to zone
+2. **Zones** (keys R, C, I): drag over tiles beside the roads to zone
    homes, shops and industry. Buildings appear over the following days and
    grow taller where land is valuable.
-3. **Power** (keys 7, 8, 9): wind turbines, solar farms and coal plants
-   each supply the buildings within their reach.
-4. **Water** (key 0 for the tower, the pipe tool for pipes): a water tower
-   serves the buildings it can reach through adjacent water pipes.
-5. **Services and parks**: fire, police, schools and hospitals raise land
-   value and happiness, as do parks, plazas and trees. Industry and coal
-   plants pollute their surroundings.
+3. **Power** (keys L for coal, N for wind, O for solar): each plant supplies
+   the buildings within its reach.
+4. **Water** (key T for a tower, key 4 for pipes): a water tower serves
+   only the buildings it reaches through adjacent water pipes, so lay
+   pipes from the tower along the streets; lots beside a pipe get water.
+5. **Services and parks** (keys F, P, K, H, G, Z, E): fire, police, schools
+   and hospitals raise land value and happiness, as do parks, plazas and
+   trees. Industry and coal plants pollute their surroundings.
 
 The top bar shows funds, population, jobs, happiness, power and water. At
 the end of each month you pay upkeep and collect taxes. Buildings without
@@ -42,8 +43,9 @@ Controls:
   WASD: pan. Mouse wheel: zoom.
 - Space: pause. The speed buttons set 1x, 2x or 3x.
 - Inspect (key 1): click a tile to see its details in the bottom-right panel.
-- Data views (bottom-left buttons): power, water, land value, pollution,
-  fire, police and traffic. Esc returns to the normal view.
+- Every tool shows its key on its toolbar button.
+- Data views: buttons for power, water, land value, pollution, fire, police
+  and traffic colour the map (Esc returns to the normal view).
 - M mutes the music.
 
 ## Checks

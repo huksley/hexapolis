@@ -157,23 +157,23 @@ test('toolbar helpers: groups, shortcuts and labels', () => {
   assert.equal(new Set(ids).size, ids.length);
   assert.deepEqual(groups.map((g) => g.id), ['edit', 'zone', 'transport', 'power', 'services', 'parks']);
   assert.deepEqual(groups.find((g) => g.id === 'zone').tools.map((t) => t.id), ['zone-residential', 'zone-commercial', 'zone-industrial']);
-  assert.deepEqual(groups.find((g) => g.id === 'transport').tools.map((t) => t.id), ['road']);
+  assert.deepEqual(groups.find((g) => g.id === 'transport').tools.map((t) => t.id), ['road', 'pipe']);
   assert.deepEqual(groups.find((g) => g.id === 'power').tools.map((t) => t.id), ['place-coal', 'place-wind', 'place-solar', 'place-watertower']);
   assert.deepEqual(groups.find((g) => g.id === 'edit').tools.map((t) => t.id), ['inspect', 'bulldoze']);
   assert.deepEqual(groups.find((g) => g.id === 'services').tools.map((t) => t.id), ['place-fire', 'place-police', 'place-school', 'place-hospital']);
   assert.deepEqual(groups.find((g) => g.id === 'parks').tools.map((t) => t.id), ['place-park', 'place-plaza', 'place-tree']);
   assert.equal(groupOfTool({ id: 'mystery' }), 'edit');
 
-  // Shortcut digits: 1..9 then 0, following TOOLS order.
+  // Shortcuts come from the catalog, so they stay put when tools are added.
   assert.equal(keyForTool('inspect'), '1');
-  assert.equal(keyForTool('place-watertower'), '0');
-  assert.equal(keyForTool('place-watertower'), '0');
-  assert.equal(keyForTool('place-fire'), null);
+  assert.equal(keyForTool('road'), '3');
+  assert.equal(keyForTool('pipe'), '4');
+  assert.equal(keyForTool('place-watertower'), 't');
   assert.equal(keyForTool('nope'), null);
-  assert.equal(keyForIndex(9), '0');
-  assert.equal(keyForIndex(10), null);
+  assert.equal(keyForIndex(2), '3');
   assert.equal(keyForIndex(-1), null);
-  assert.deepEqual(new Set(HUD_TOOLS.map((t) => t.key)), new Set(['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', null]));
-  assert.equal(HUD_TOOLS.filter((t) => t.key).length, 10, 'exactly ten tools carry a shortcut');
-  assert.equal(HUD_TOOLS[10].key, null);
+  assert.equal(new Set(HUD_TOOLS.map((t) => t.key)).size, HUD_TOOLS.length, 'every tool has its own key');
+  assert.ok(HUD_TOOLS.every((t) => typeof t.key === 'string' && t.key.length === 1), 'every tool has a one-character key');
+  // Keys must not fight the pan keys (w, a, s, d) or the mute key (m).
+  for (const k of ['w', 'a', 's', 'd', 'm']) assert.equal(keyForTool(TOOLS.find((t) => t.key === k)?.id) ?? null, null, 'key ' + k + ' is reserved');
 });

@@ -29,7 +29,7 @@
 import * as draw from './draw.js';
 import * as cityMod from '../sim/city.js';
 import {
-  isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
+  isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, toolForKey, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
 } from '../sim/core.js';
 
 export const ZOOM_MIN = 0.5;
@@ -932,8 +932,9 @@ export class Scene {
       this.selected = null;
       return;
     }
-    if (/^[0-9]$/.test(k)) {
-      const tool = TOOLS[(Number(k) + 9) % 10]; // 1..9 -> 0..8, 0 -> 9
+    // Tool shortcuts: the 'key' on each TOOLS entry (digits or letters).
+    if (k.length === 1) {
+      const tool = toolForKey(k);
       if (tool) {
         this.selectTool(tool.id);
         claimKey(ev);

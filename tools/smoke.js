@@ -114,12 +114,23 @@ try {
         fire('pointerup', x1, y1);
         await wait(150);
       };
-      const cx = innerWidth / 2, cy = innerHeight / 2;
+      // Work east of the starter village (which sits at the map centre and
+      // is already roaded and zoned): point the camera at tile (34, 30) and
+      // drag on the tiles around it.
+      g.scene.centerOn(34, 30);
+      const tileScreen = (tx, ty) => {
+        const p = g.scene.tileToScreen(tx, ty);
+        return [p.x, p.y];
+      };
+      const [ax, ay] = tileScreen(34, 33);
+      const [bx, by] = tileScreen(46, 33);
       const roadsBefore = g.game.city.road.reduce((a, b) => a + b, 0);
-      await drag('road', cx - 120, cy, cx + 120, cy);
+      await drag('road', ax, ay, bx, by);
       const roadsAfter = g.game.city.road.reduce((a, b) => a + b, 0);
+      const [zx0, zy0] = tileScreen(35, 30);
+      const [zx1, zy1] = tileScreen(43, 32);
       const zonesBefore = g.game.city.zone.reduce((a, b) => a + b, 0);
-      await drag('zone-residential', cx, cy - 60, cx + 80, cy + 10);
+      await drag('zone-residential', zx0, zy0, zx1, zy1);
       const zonesAfter = g.game.city.zone.reduce((a, b) => a + b, 0);
       return { roadsBefore, roadsAfter, zonesBefore, zonesAfter };
     })()`);

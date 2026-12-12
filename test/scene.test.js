@@ -406,7 +406,7 @@ test('Space + left drag pans and does not steal Space from the HUD pause', (t) =
   assert.deepEqual(game.calls, [['zoneRect', 30, 30, 1, 1, 'industrial']]);
 });
 
-test('keyboard: arrows/WASD pan, +/- zoom, digits select tools and emit "tool", typing is ignored', (t) => {
+test('keyboard: arrows/WASD pan, +/- zoom, tool keys select tools and emit "tool", typing is ignored', (t) => {
   const { scene, win, bus } = makeScene(t);
   const tools = [];
   bus.on('tool', ({ tool }) => tools.push(tool));
@@ -431,11 +431,15 @@ test('keyboard: arrows/WASD pan, +/- zoom, digits select tools and emit "tool", 
   win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
   assert.ok(scene.camera.zoom < 1);
 
-  for (const [key, index] of [['1', 0], ['3', 2], ['9', 8], ['0', 9]]) {
+  // Tool keys come from the catalog (`key` on each tool), case-insensitively.
+  for (const [key, id] of [['1', 'inspect'], ['3', 'road'], ['4', 'pipe'], ['T', 'place-watertower']]) {
     win.fire('keydown', new FakeEvent('keydown', { key }));
-    assert.equal(scene.tool, TOOLS[index].id, 'key ' + key);
+    assert.equal(scene.tool, id, 'key ' + key);
   }
-  assert.deepEqual(tools, ['inspect', 'road', TOOLS[8].id, TOOLS[9].id]);
+  assert.deepEqual(tools, ['inspect', 'road', 'pipe', 'place-watertower']);
+  // An unbound key selects nothing.
+  win.fire('keydown', new FakeEvent('keydown', { key: '9' }));
+  assert.equal(scene.tool, 'place-watertower');
   const zoom = scene.camera.zoom, cx = scene.camera.x, tool = scene.tool;
 
   // Typing in a form control must not be hijacked.
@@ -448,7 +452,7 @@ test('keyboard: arrows/WASD pan, +/- zoom, digits select tools and emit "tool", 
   assert.equal(scene.tool, tool);
   assert.equal(scene.camera.zoom, zoom);
   assert.equal(scene.camera.x, cx);
-  assert.deepEqual(tools, ['inspect', 'road', TOOLS[8].id, TOOLS[9].id]);
+  assert.deepEqual(tools, ['inspect', 'road', 'pipe', 'place-watertower']);
 
   // Escape cancels a drag and clears the selection.
   scene.selected = { x: 1, y: 1 };

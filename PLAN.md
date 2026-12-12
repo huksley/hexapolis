@@ -24,9 +24,9 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] sim: terrain, zoning, growth, power/water, services, budget, commands (@gladfig7)
 - [x] graphics: procedural terrain tiles and building/vehicle sprites (@boldcog9)
 - [x] scene: isometric camera, render order, mouse/keyboard input to commands (@swiftroot8)
-- [ ] water pipes tool and starter town on a new map (@sim2)
+- [x] water pipes tool and starter town on a new map (@slymoss6)
 - [ ] HUD data-view switcher for the map overlays, with legend (@ui2)
-- [ ] glue and polish: audio mood from city state and night, README (@queen)
+- [ ] glue and polish: audio mood from city state and night, stable tool keys, README (@queen)
 
 ## Architecture
 

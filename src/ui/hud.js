@@ -27,9 +27,9 @@ const SPEEDS = [
 
 // Toolbar groups in display order. Every TOOLS entry lands in exactly one.
 const TOOL_GROUPS = [
-  { id: 'edit', label: 'Tools', match: (t) => !t.zone && !t.building && t.id !== 'road' }, // inspect, bulldoze
+  { id: 'edit', label: 'Tools', match: (t) => !t.zone && !t.building && t.kind !== 'line' }, // inspect, bulldoze
   { id: 'zone', label: 'Zones', match: (t) => t.zone !== undefined },
-  { id: 'transport', label: 'Transport', match: (t) => t.id === 'road' },
+  { id: 'transport', label: 'Transport', match: (t) => t.id === 'road' || t.id === 'pipe' },
   { id: 'power', label: 'Power & water', match: (t) => t.building && ['power', 'water'].includes(BUILDINGS[t.building].kind) },
   { id: 'services', label: 'Services', match: (t) => t.building && BUILDINGS[t.building].kind === 'service' },
   { id: 'parks', label: 'Parks', match: () => true },
@@ -39,15 +39,14 @@ export function groupOfTool(tool) {
   return TOOL_GROUPS.find((g) => g.match(tool))?.id || 'edit';
 }
 
-// TOOLS plus the group id and the shortcut digit shown on the button.
-// Number keys follow TOOLS order: 1 = first tool, ..., 9 = ninth, 0 = tenth.
-// Tools beyond the tenth have no shortcut (key = null) and show no digit.
-// (The scene owns the keyboard; the HUD only displays the digits.)
+// TOOLS plus the group id and the shortcut shown on the button. The key
+// comes from the catalog (core.js, `key` on each tool), so it does not shift
+// when a tool is added. (The scene owns the keyboard; the HUD only shows it.)
 export function keyForIndex(i) {
-  return i >= 0 && i < 10 ? String((i + 1) % 10) : null;
+  return TOOLS[i]?.key ?? null;
 }
-export const HUD_TOOLS = Object.freeze(TOOLS.map((t, i) => Object.freeze({
-  ...t, group: groupOfTool(t), key: keyForIndex(i),
+export const HUD_TOOLS = Object.freeze(TOOLS.map((t) => Object.freeze({
+  ...t, group: groupOfTool(t), key: t.key ?? null,
 })));
 
 export function keyForTool(toolId) {
