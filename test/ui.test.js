@@ -8,7 +8,8 @@ import {
   COACH_KEY, COACH_STEPS, shouldShowCoach, formatKeyRange, coachStepText,
 } from '../src/ui/hud.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
-import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H } from '../src/sim/core.js';
+import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS } from '../src/sim/core.js';
+import * as cityMod from '../src/sim/city.js';
 
 test('formatMoney uses $, thousands separators and a red-worthy minus sign', () => {
   assert.equal(formatMoney(0), '$0');
@@ -139,6 +140,21 @@ test('describeTile reports terrain, zone, road and building stats', () => {
 
   assert.equal(describeTile(c, { x: 0, y: 0 }).terrain, TILE.GRASS);
   assert.equal(describeTile(c, { x: 0, y: 0 }).road, false);
+});
+
+test('describeTile shows the era of a zone building and nothing for bare tiles', () => {
+  const c = fakeCity();
+  const home = c.buildings.find((b) => b.type === 'apartment');
+  home.era = 2; // 1946
+  const d = describeTile(c, { x: 10, y: 11 });
+  assert.equal(d.era, 2);
+  assert.equal(d.eraLabel, ERAS[2].label);
+  // a record from an older save without an era reads as the first era
+  delete home.era;
+  assert.equal(describeTile(c, { x: 10, y: 11 }).eraLabel, ERAS[0].label);
+  // the label always comes from the sim's eraLabel, whatever the record holds
+  home.era = 99;
+  assert.equal(describeTile(c, { x: 10, y: 11 }).eraLabel, cityMod.eraLabel(99));
 });
 
 test('describeTile rejects coordinates outside the map', () => {

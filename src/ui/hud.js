@@ -217,7 +217,11 @@ export function describeTile(info, sel) {
     watered: b ? !!b.watered : null,
     density: b ? b.density || cat?.density || 1 : null,
     era: b && Number.isInteger(b.era) ? b.era : 0,
-    eraLabel: ERAS[b && Number.isInteger(b.era) ? b.era : 0]?.label || ERAS[0].label,
+    // The era label comes from the sim (eraLabel), so the panel and the
+    // sprites always agree on which era a building is in.
+    // Always a label (the first era for bare tiles and records from older
+    // saves), so callers can print it without a null check.
+    eraLabel: cityMod.eraLabel(b?.era),
   };
 }
 
@@ -859,7 +863,7 @@ export class Hud {
     }
     const d = describeTile(this.game.city, sel);
     if (!d) return;
-    const key = JSON.stringify([d.x, d.y, d.terrain, d.zone, d.road, d.water, d.building?.id, d.building?.type, d.powered, d.watered]);
+    const key = JSON.stringify([d.x, d.y, d.terrain, d.zone, d.road, d.water, d.building?.id, d.building?.type, d.powered, d.watered, d.era]);
     if (!force && key === this.cache.get('sel')) return;
     this.cache.set('sel', key);
     panel.classList.add('has-selection');
