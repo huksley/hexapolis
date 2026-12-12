@@ -386,14 +386,35 @@ test('vehicles point their nose the way they travel, lit side to the upper left'
       let k = 0; for (const c of vehiclePixels(m).values()) if (c === colour) k++;
       return k;
     };
-    // East: only the small nose end is shaded; north: the whole long side
-    // facing the viewer is shaded, so the shaded area is several times larger.
+    // The long side facing the viewer (+t face, sampled at its middle) is
+    // the lit body tone for east/west and the shaded tone for north/south.
+    const sidePixel = (dir) => {
+      const m = mockCtx(); drawVehicle(m.ctx, 0, 0, { id: 0, kind, dir }, {});
+      const g = vehiclePixels(m);
+      // the body's +t face just above the wheels (below the cabin windows);
+      // the truck's container is behind its cab, so sample it further back
+      // (between the ribs, above the chassis)
+      // (mirrored for west/north, where the container is on the other side)
+      const k = (dir === 0 || dir === 3) ? -1 : 1;
+      const samples = kind === 'truck'
+        ? [[-7, -1], [-7, 0], [-4, -1], [-4, 0], [-7, 1], [-4, 1], [-10, 0], [-2, 0]].map(([x, y]) => [k * x, y])
+        : [[0, 1], [1, 1], [-1, 1], [2, 1], [-2, 1], [0, 2], [1, 2], [-1, 2], [2, 2], [-2, 2]].map(([x, y]) => [k * x, y]);
+      for (const [ddx, ddy] of samples) {
+        const c = g.get(`${ddx},${ddy}`);
+        if (c && c !== C.shadow) return c;
+      }
+      return null;
+    };
     if (kind === 'car') {
-      assert.ok(toneCount(0, C.roofRedDark) > 2 * toneCount(1, C.roofRedDark), `car: the northbound long side is shaded (${toneCount(0, C.roofRedDark)} vs ${toneCount(1, C.roofRedDark)})`);
-      assert.ok(toneCount(1, CAR_COLORS[0]) > toneCount(1, C.roofRedDark), 'east: the body is mostly lit');
+      assert.equal(sidePixel(1), CAR_COLORS[0], 'car east: the visible long side is lit');
+      assert.equal(sidePixel(3), CAR_COLORS[0], 'car west: the visible long side is lit');
+      assert.equal(sidePixel(0), C.roofRedDark, 'car north: the visible long side is shaded');
+      assert.equal(sidePixel(2), C.roofRedDark, 'car south: the visible long side is shaded');
     } else {
-      assert.ok(toneCount(0, C.wallWhiteShade) > 2 * toneCount(1, C.wallWhiteShade), `truck: the northbound container side is shaded (${toneCount(0, C.wallWhiteShade)} vs ${toneCount(1, C.wallWhiteShade)})`);
-      assert.ok(toneCount(1, C.wallWhiteMid) > toneCount(1, C.wallWhiteShade), 'truck east: the container side is mostly lit');
+      assert.equal(sidePixel(1), C.wallWhiteMid, 'truck east: the visible container side is lit');
+      assert.equal(sidePixel(3), C.wallWhiteMid, 'truck west: the visible container side is lit');
+      assert.equal(sidePixel(0), C.wallWhiteShade, 'truck north: the visible container side is shaded');
+      assert.equal(sidePixel(2), C.wallWhiteShade, 'truck south: the visible container side is shaded');
     }
   }
   // The red tail light is shown only when the back faces the viewer

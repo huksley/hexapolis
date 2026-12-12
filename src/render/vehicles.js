@@ -119,9 +119,11 @@ export function tbox(buf, f, s0, s1, t0, t1, z0, z1, cols) {
   }
 }
 
-// A flat panel on the +t side between s0..s1 and z0..z1 (windows, ribs).
-function panel(buf, f, s0, s1, z0, z1, col) {
-  quad(buf, [[SX(f, s0, f.t1), SY(f, s0, f.t1, z0)], [SX(f, s1, f.t1), SY(f, s1, f.t1, z0)], [SX(f, s1, f.t1), SY(f, s1, f.t1, z1)], [SX(f, s0, f.t1), SY(f, s0, f.t1, z1)]], col);
+// A flat panel on the +t side of a box (windows, ribs): across position t,
+// between s0..s1 and z0..z1, drawn 1 unit in front of the face so it shows.
+function panel(buf, f, t, s0, s1, z0, z1, col) {
+  const tt = t + 0.25;
+  quad(buf, [[SX(f, s0, tt), SY(f, s0, tt, z0)], [SX(f, s1, tt), SY(f, s1, tt, z0)], [SX(f, s1, tt), SY(f, s1, tt, z1)], [SX(f, s0, tt), SY(f, s0, tt, z1)]], col);
 }
 
 // ---------------------------------------------------------------------------
@@ -149,7 +151,7 @@ export function carSprite(buf, f, color) {
   wheels(buf, f, -2.5, 1.5, 1.75, 0);
   tbox(buf, f, -3.5, 3.5, -1.75, 1.75, 0, 3, { top: color, front: T.front, end: T.end });
   tbox(buf, f, -3.5, 0.5, -1.5, 1.5, 3, 5, { top: color, front: T.front, end: T.end, rim: lighter(color) });
-  panel(buf, f, -2.5, -0.5, 3, 5, C.glass);
+  panel(buf, f, 1.5, -2.5, -0.5, 3, 5, C.glass);
   // window on the visible end of the cabin
   const e = f.end === 'nose' ? 0.5 : -3.5;
   quad(buf, [[SX(f, e, 0.25), SY(f, e, 0.25, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 3)], [SX(f, e, 1.5), SY(f, e, 1.5, 5)], [SX(f, e, 0.25), SY(f, e, 0.25, 5)]], C.glassDim);
@@ -169,10 +171,10 @@ export function truckSprite(buf, f, color) {
   // container: 11 px long, 4 px tall, light grey with ribs on the +t side
   const box = f.t[0] < 0 ? { front: C.wallWhiteMid, end: C.wallWhiteShade } : { front: C.wallWhiteShade, end: C.wallWhiteMid };
   tbox(buf, f, -4.5, 1, -2, 2, 1, 5, { top: C.wallWhite, front: box.front, end: box.end, rim: C.wallWhite });
-  for (const s of [-3.5, -2, -0.5]) panel(buf, f, s, s + 0.5, 1, 5, box.end);
+  for (const s of [-3.5, -2, -0.5]) panel(buf, f, 2, s, s + 0.5, 1, 5, box.end);
   // cab: 3 px long, 3 px tall, with a window band
   tbox(buf, f, 1.5, 4.5, -2, 2, 1, 4, { top: color, front: T.front, end: T.end });
-  panel(buf, f, 2, 3.5, 2, 3, C.glass);
+  panel(buf, f, 2, 2, 3.5, 2, 3, C.glass);
   const e = f.end === 'nose' ? 4.5 : 1.5;
   quad(buf, [[SX(f, e, 0.5), SY(f, e, 0.5, 2)], [SX(f, e, 2), SY(f, e, 2, 2)], [SX(f, e, 2), SY(f, e, 2, 3)], [SX(f, e, 0.5), SY(f, e, 0.5, 3)]], C.glassDim);
   const le = f.end === 'nose' ? 4 : -4;
