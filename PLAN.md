@@ -54,8 +54,8 @@ The renderer is split into modules (draw.js is only the public facade):
     src/render/vehicles.js   cars, trucks, people        (building bee)
     src/render/scene.js      camera, input, backbuffer   (terrain bee)
 
-- [ ] art: pixel grid rendering: low-res backbuffer, integer zoom, pixel-snapped camera, imageSmoothingEnabled=false (@terrapin2)
-- [ ] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@terrapin2)
+- [x] art: pixel grid rendering: low-res backbuffer, integer zoom, pixel-snapped camera, imageSmoothingEnabled=false (@richwick8)
+- [x] art: palette, 32x16 tile textures (grass, forest, sand, rock, water), road/curb/lane tiles, zone tint strip, palette-only unit test (@richwick8)
 - [ ] art: building cuboids with era facades (b.era 0..5) and roofs, the six landmark sprites, night window lighting, sprite cache (@otterholt3)
 - [ ] art: vehicles and pedestrians on the 2:1 grid, three-frame walk cycle, cars 14x8, trucks 18x10, people 5x8 (@otterholt3)
 - [ ] era shown in the tile info panel (eraLabel from src/sim/city.js) (@queen)
