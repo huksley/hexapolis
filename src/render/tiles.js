@@ -530,7 +530,175 @@ export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
   }
 }
 
-// ---------- stubs (replaced by the full sections below as they land) ----------
-function drawForest() {}
-function drawRock() {}
-function rebuildBakes() {}
+// ---------- low poly plants and rocks ----------
+
+// Two visible sides of a trunk box (the top hides under the canopy): the lit
+// front (toward -y) and the shaded right side (toward +x).
+function addTrunk(m, x, y, w, z0, z1) {
+  m.face([{ x: x - w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z1 }, { x: x - w, y: y - w, z: z1 }], C.trunk, { x: 0, y: -1, z: 0 });
+  m.face([{ x: x + w, y: y - w, z: z0 }, { x: x + w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z1 }, { x: x + w, y: y - w, z: z1 }], C.trunk, { x: 1, y: 0, z: 0 });
+}
+
+// Faceted cone (a conifer tier) with its apex at z1. Each side face gets its
+// outward normal so it is lit by its direction and culled when it faces away.
+function addCone(m, cx, cy, r, z0, z1, colour, sides = 6) {
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2, a1 = ((i + 1) / sides) * Math.PI * 2;
+    const p0 = { x: cx + Math.cos(a0) * r, y: cy + Math.sin(a0) * r, z: z0 };
+    const p1 = { x: cx + Math.cos(a1) * r, y: cy + Math.sin(a1) * r, z: z0 };
+    const apex = { x: cx, y: cy, z: z1 };
+    const mid = (a0 + a1) / 2;
+    m.face([p0, p1, apex], colour, outwardNormal([p0, p1, apex], { x: Math.cos(mid), y: Math.sin(mid), z: 0.3 }));
+  }
+}
+
+// Conifer: a short trunk under two stacked tiers, about s tall (tile units).
+function addConifer(m, x, y, s, colour) {
+  addTrunk(m, x, y, 0.035 * s, 0, 0.32 * s);
+  addCone(m, x, y, 0.27 * s, 0.2 * s, 0.62 * s, colour);
+  addCone(m, x, y, 0.2 * s, 0.46 * s, 0.96 * s, shade(colour, 1.06));
+}
+
+// Broadleaf tree: a trunk and a faceted canopy (a flattened six-sided
+// bipyramid), about 0.9 * s tall.
+function addBroadleaf(m, x, y, s, colour) {
+  addTrunk(m, x, y, 0.04 * s, 0, 0.52 * s);
+  const r = 0.3 * s, ze = 0.58 * s, zt = 0.92 * s, zb = 0.36 * s;
+  const ring = [];
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    ring.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, z: ze });
+  }
+  const top = { x, y, z: zt }, bottom = { x, y, z: zb };
+  for (let i = 0; i < 6; i++) {
+    const j = (i + 1) % 6, a = ((i + 0.5) / 6) * Math.PI * 2;
+    const hint = { x: Math.cos(a), y: Math.sin(a), z: 0 };
+    m.face([ring[i], ring[j], top], colour, outwardNormal([ring[i], ring[j], top], { x: hint.x, y: hint.y, z: 1 }));
+    m.face([ring[j], ring[i], bottom], shade(colour, 0.94), outwardNormal([ring[j], ring[i], bottom], { x: hint.x, y: hint.y, z: -1 }));
+  }
+}
+
+// Boulder: an irregular five-sided dome, h tall.
+function addBoulder(m, x, y, r, h, colour) {
+  const base = [], mid = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    const kj = 0.8 + 0.4 * hash01(i * 17 + Math.round(r * 100));
+    base.push({ x: x + Math.cos(a) * r * kj, y: y + Math.sin(a) * r * kj, z: 0 });
+    mid.push({ x: x + Math.cos(a + 0.25) * r * 0.7 * kj, y: y + Math.sin(a + 0.25) * r * 0.7 * kj, z: h * 0.55 });
+  }
+  const apex = { x: x + r * 0.15, y: y - r * 0.1, z: h };
+  for (let i = 0; i < 5; i++) {
+    const j = (i + 1) % 5, a = ((i + 0.5) / 5) * Math.PI * 2 + 0.3;
+    const hint = { x: Math.cos(a), y: Math.sin(a), z: 0 };
+    m.face([base[i], base[j], mid[j], mid[i]], colour, outwardNormal([base[i], base[j], mid[j], mid[i]], hint));
+    m.face([mid[i], mid[j], apex], shade(colour, 1.05), outwardNormal([mid[i], mid[j], apex], { x: hint.x, y: hint.y, z: 1 }));
+  }
+}
+
+// ---------- forest: tree clusters ----------
+
+const FOLIAGE = [C.foliage, C.foliageLight, C.foliageDark];
+
+// 24 baked clusters: 12 layouts (4 with two trees, 4 with three, 4 with four)
+// and their mirrors. A forest tile picks one by hash; a lone tree tile (no
+// forest neighbour) uses one of the two-tree layouts.
+const CLUSTERS = [];
+// Six baked rock piles (two boulders each) and small lone pebbles.
+const ROCKS = [];
+const PEBBLES = [];
+
+// The 12 tree layouts, built once from a fixed seed: trees apart from each
+// other and inside the tile, sorted back to front (screen depth is x + y).
+const LAYOUTS = (function buildLayouts() {
+  let st = 0x2f6e2b1;
+  const rnd = () => { st = (Math.imul(st, 1103515245) + 12345) & 0x7fffffff; return st / 0x7fffffff; };
+  const sizes = [0.95, 0.8, 1.05, 0.75];
+  const out = [];
+  for (let v = 0; v < 12; v++) {
+    const n = 2 + (v >> 2); // 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4
+    const pts = [];
+    for (let i = 0; i < n; i++) pts.push({ x: 0, y: 0, s: sizes[i], kind: rnd() < 0.5 ? 0 : 1, c: (rnd() * 3) | 0 });
+    for (let i = 0; i < n; i++) {
+      for (let tries = 0; tries < 40; tries++) {
+        const px = (rnd() - 0.5) * 0.66, py = (rnd() - 0.5) * 0.66;
+        const ok = pts.slice(0, i).every((q) => Math.hypot(px - q.x, py - q.y) >= 0.3);
+        if (ok || tries === 39) { pts[i].x = px; pts[i].y = py; break; }
+      }
+    }
+    pts.sort((a, b) => (a.x + a.y) - (b.x + b.y));
+    out.push(pts);
+  }
+  return out;
+})();
+
+function clusterLayout(v, mirror) {
+  const pts = LAYOUTS[v];
+  if (!mirror) return pts;
+  return pts.map((t) => ({ ...t, x: t.y, y: t.x })).sort((a, b) => (a.x + a.y) - (b.x + b.y));
+}
+
+// Bake every cluster, rock pile and pebble (done again when the detail level
+// changes, since the contact shadows are part of the baked shapes).
+function rebuildBakes() {
+  CLUSTERS.length = 0;
+  for (let mirror = 0; mirror < 2; mirror++) {
+    for (let v = 0; v < 12; v++) {
+      const trees = clusterLayout(v, mirror);
+      const m = new Mesh();
+      // A soft shadow under each canopy, then the trees back to front.
+      if (detailOn) for (const t of trees) addShadow(m, t.x - 0.2 * t.s, t.y - 0.2 * t.s, t.x + 0.2 * t.s, t.y + 0.2 * t.s, 0.8);
+      for (const t of trees) {
+        if (t.kind === 0) addConifer(m, t.x, t.y, t.s, FOLIAGE[t.c]);
+        else addBroadleaf(m, t.x, t.y, t.s, FOLIAGE[t.c]);
+      }
+      CLUSTERS.push(bakeMesh(m));
+    }
+  }
+  ROCKS.length = 0;
+  for (let v = 0; v < 6; v++) {
+    const a = hash01(v * 31 + 7), b = hash01(v * 37 + 11), c = hash01(v * 41 + 13);
+    const m = new Mesh();
+    const x0 = -0.3 + a * 0.2, y0 = -0.2 + b * 0.2;
+    if (detailOn) addShadow(m, x0 - 0.14, y0 - 0.14, x0 + 0.3, y0 + 0.3, 0.9);
+    addBoulder(m, x0, y0, 0.14 + a * 0.04, 0.12 + a * 0.08, C.rock);
+    addBoulder(m, x0 + 0.22 + c * 0.1, y0 + 0.18 + b * 0.1, 0.08 + c * 0.03, 0.07 + c * 0.05, C.rockLight);
+    ROCKS.push(bakeMesh(m));
+  }
+  PEBBLES.length = 0;
+  for (let v = 0; v < 4; v++) {
+    const a = hash01(v * 53 + 3), b = hash01(v * 59 + 5);
+    const m = new Mesh();
+    if (detailOn) addShadow(m, -0.1, -0.1, 0.1, 0.1, 0.7);
+    addBoulder(m, (a - 0.5) * 0.3, (b - 0.5) * 0.3, 0.06 + a * 0.03, 0.05 + a * 0.04, v % 2 ? C.rock : C.rockLight);
+    PEBBLES.push(bakeMesh(m));
+  }
+}
+rebuildBakes();
+
+function drawForest(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  fillDiamond(ctx, sx, sy, hash01(seed + 5) < 0.7 ? C.forest : C.forestDark);
+  const lone = mapTerrain && forestNeighbours(tx, ty) === 0;
+  const h = hash01(seed + 1);
+  const v = lone ? (h * 4) | 0 : (h * 12) | 0; // lone trees: a two-tree layout
+  const mirror = hash01(seed + 2) < 0.5 ? 0 : 12;
+  drawBaked(ctx, CLUSTERS[mirror + v], sx, sy);
+}
+
+function drawRock(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  fillDiamond(ctx, sx, sy, grassTone(tx, ty));
+  const a = hash01(seed + 3), b = hash01(seed + 4);
+  // Bare rock plates on the ground around the boulders.
+  groundPoly(ctx, sx, sy, C.rockDark, [
+    [-0.42 + a * 0.1, -0.3 + b * 0.1, 0.004], [0.1 + a * 0.1, -0.42, 0.004], [0.44, -0.05 + b * 0.1, 0.004],
+    [0.25 - a * 0.1, 0.2, 0.004], [-0.3, 0.12 - b * 0.1, 0.004],
+  ]);
+  if (deviceScale(ctx) >= FINE_SCALE) {
+    groundPoly(ctx, sx, sy, C.rock, [
+      [0.05 - a * 0.1, 0.2, 0.006], [0.4, 0.1 + b * 0.1, 0.006], [0.35, 0.38, 0.006], [-0.05, 0.42, 0.006],
+    ]);
+  }
+  drawBaked(ctx, ROCKS[(hash01(seed + 1) * 6) | 0], sx, sy);
+}
