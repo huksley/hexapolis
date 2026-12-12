@@ -57,14 +57,14 @@ export class PixBuf {
     this.mirror = false; // vehicles heading the other way
   }
   set(x, y, c) {
-    x += this.ox; y += this.oy;
+    x = Math.round(x + this.ox); y = Math.round(y + this.oy);
     if (this.mirror) x = this.w - 1 - x;
     if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
     this.d[y * this.w + x] = pack(this.map ? this.map(c) : c);
   }
   // Pixels x0..x1-1 of row y.
   span(y, x0, x1, c) {
-    y += this.oy; x0 += this.ox; x1 += this.ox;
+    y = Math.round(y + this.oy); x0 = Math.round(x0 + this.ox); x1 = Math.round(x1 + this.ox);
     if (this.mirror) { const a = this.w - x1, b = this.w - x0; x0 = a; x1 = b; }
     if (y < 0 || y >= this.h || x1 <= x0) return;
     if (x0 < 0) x0 = 0;
@@ -237,6 +237,7 @@ export function blob(buf, ox, oy, r, mid, light, dark) {
 
 // 1 px pixel line (Bresenham).
 export function line(buf, x0, y0, x1, y1, c) {
+  x0 = Math.round(x0); y0 = Math.round(y0); x1 = Math.round(x1); y1 = Math.round(y1);
   let dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
   const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
   let err = dx + dy;
@@ -353,6 +354,19 @@ function ribbon(buf, ox, oy, w, h, z0, z1, colour) {
   }
 }
 
+// rowSpan relative to a centre offset by ox.
+function rowSpanAt(w, h, r, ox) { const s = rowSpan(w, h, r); return [s[0] + ox, s[1] + ox]; }
+// ribbon around a box centred at (ox, oy).
+function ribbonAt(buf, ox, oy, w, h, z0, z1, colour) {
+  for (let Y = -z1; Y < -z0; Y++) {
+    const s = faceSpan(w, h, 0, 1e3, Y);
+    if (!s) continue;
+    const cl = colour(0), cr = colour(1);
+    if (cl) buf.span(oy + Y, ox + s[0] + 1, ox + s[1] - 1, cl);
+    if (cr) buf.span(oy + Y, ox + s[1] + 1, ox + s[2] - 1, cr);
+  }
+}
+
 // Pitched roof over a box whose wall top is at height z: ridge along the a
 // axis (down-right) through the centre, `rise` px above the walls. The
 // eaves sit one row below the wall top so the roof overhangs the wall.
@@ -363,10 +377,9 @@ export function pitchedRoof(buf, ox, oy, w, h, z, rise, col) {
   const P0 = [8 * (h - w), -4 * (w + h) - z + 1]; // eave, top corner
   const P1 = [8 * (w + h), 4 * (w - h) - z + 1]; // eave, right corner
   const Rl = [-8 * w, -4 * w - z - rise], Rr = [8 * w, 4 * w - z - rise];
-  const at = (p) => [ox + p[0], oy + p[1]];
-  poly(buf, ox, oy, [at(P0), at(P1), at(Rr), at(Rl)], col.back); // sliver above the ridge
-  poly(buf, ox, oy, [at(A), at(B), at(Rr), at(Rl)], col.slope); // front slope
-  poly(buf, ox, oy, [at(P1), at(B), at(Rr)], col.gable); // gable end
+  poly(buf, ox, oy, [P0, P1, Rr, Rl], col.back); // sliver above the ridge
+  poly(buf, ox, oy, [A, B, Rr, Rl], col.slope); // front slope
+  poly(buf, ox, oy, [P1, B, Rr], col.gable); // gable end
   line(buf, ox + Rl[0], oy + Rl[1], ox + Rr[0], oy + Rr[1], col.ridge);
   line(buf, ox + Rl[0] + 1, oy + Rl[1], ox + Rr[0] + 1, oy + Rr[1], col.ridge);
 }
@@ -489,33 +502,30 @@ function eraBlock(buf, o, w, h, z0, H, kind) {
     flatRoof(buf, 0, 0, w, h, z1, roof);
     return z1;
   }
-  // 2026 glass curtain wall: mullions every 3 px, lit cells at night, taper
-  const sL0 = rowSpan(w, h, Math.round(4 * (h - w) - 0.5)), sR0 = rowSpan(w, h, Math.round(4 * (w - h) - 0.5));
-  const xc0 = Math.ceil(8 * (w - h) - 0.5);
-  const taperH = Math.max(4, Math.round(H * 0.2));
-  const H2 = H - taperH;
-  // glass body z0..z0+H2 then an inset crown
-  for (let Y = -(z0 + H2); Y < -z0; Y++) {
-    const s = faceSpan(w, h, z0, z0 + H2, Y);
-    if (!s) continue;
-    const cells = (x0, x1, f) => {
-      for (let x = s[0 + 2 * f] + 1; x < s[1 + 2 * f] - 1; x++) {
-        if (((x - x0) % 3 === 0) || ((-Y + z0) % 3 === 0)) buf.set(x, Y, C.glassDark);
-      }
-    };
-    cells(sL0[0], sL0[1], 0); cells(xc0, sR0[1], 1);
-  }
-  for (let Y = -(z0 + H2); Y < -z0; Y++) {
-    const s = faceSpan(w, h, z0, z0 + H2, Y);
-    if (!s) continue;
-    for (let f = 0; f < 2; f++) {
-      for (let x = s[f ? 1 : 0] + 1; x < s[f ? 2 : 1] - 1; x++) {
-        if (((x - (f ? xc0 : sL0[0])) % 3 === 0) || (((-Y + z0) % 3) === 0)) continue;
-        if (lit(o, x, -Y, f)) buf.set(x, Y, C.windowLit);
-        else if (o.night) buf.set(x, Y, C.windowDark);
+  // 2026 glass curtain wall in three setbacks: mullions every 3 px,
+  // lit cells at night, a lit crown rim.
+  const lit0 = o.night && o.powered && !o.abandoned;
+  const tiers = [[0, 0.6, 0], [0.6, 0.85, 0.5], [0.85, 1, 0.875]];
+  for (const [f0, f1, inset] of tiers) {
+    const za = z0 + Math.round(H * f0), zb = z0 + Math.round(H * f1);
+    const ts = w - inset;
+    for (let Y = -zb; Y < -za; Y++) {
+      const sp = faceSpan(ts, ts, za, zb, Y);
+      if (!sp) continue;
+      const kb = -Y + za;
+      for (let f = 0; f < 2; f++) {
+        const a = sp[f ? 1 : 0], b = sp[f ? 2 : 1];
+        for (let x = a + 1; x < b - 1; x++) {
+          if ((x - a) % 3 === 0 || kb % 3 === 0) buf.set(x, Y, C.glassDark);
+          else if (o.abandoned) buf.set(x, Y, (x & 1) ? C.trunk : C.windowDark);
+          else if (o.night) buf.set(x, Y, o.powered && lit(o, x, kb, f) ? C.windowLit : C.windowDark);
+          else buf.set(x, Y, f ? C.glassDim : C.glass);
+        }
       }
     }
+    flatRoof(buf, 0, 0, ts, ts, zb, [C.wallWhiteMid, lit0 && f1 === 1 ? C.windowLit : C.wallWhite]);
   }
+  return z1;
   cuboid(buf, 0, 0, Math.max(0.5, w - 0.5), Math.max(0.5, h - 0.5), z0 + H2, z1, WALL.glass, roof[0], o.night && o.powered && !o.abandoned ? C.windowLit : C.wallWhite);
   return z1;
 }
@@ -594,14 +604,10 @@ DRAW.tower = (buf, o) => {
   const s = 1.875;
   const top = eraBlock(buf, o, s, s, 1, H, 'tower');
   flatRoof(buf, 0, 0, s + 0.125, s + 0.125, 1, ROOF.concrete);
-  if (o.era >= 4) {
-    // lit crown of a modern residential tower
-    const rim = o.night && o.powered && !o.abandoned ? C.windowLit : C.wallWhite;
-    flatRoof(buf, 0, 0, s, s, top + 1, [ROOF.tar[0], rim]);
-  } else {
+  if (o.era < 4) {
     cuboid(buf, 0, 0, 0.625, 0.625, top, top + 5, WALL.steel, ROOF.tar[0], null);
+    line(buf, 0, -top - 5, 0, -top - 12, C.steelDark);
   }
-  line(buf, 0, -top - 5, 0, -top - 12, C.steelDark);
 };
 
 DRAW.mall = (buf, o) => {
@@ -848,7 +854,7 @@ DRAW.salesforce = (buf, o) => {
         }
       }
     }
-    flatRoof(buf, 0, 0, s, s, z1 + 1, [C.glassDark, o.night && o.powered && !o.abandoned ? C.windowLit : C.wallWhite]);
+    flatRoof(buf, 0, 0, s, s, z1 + 1, [C.wallWhiteMid, o.night && o.powered && !o.abandoned ? C.windowLit : C.wallWhite]);
   }
   dome(buf, 0, 0, 8, 6, 125, C.glass, C.glassDim);
   line(buf, 0, -131, 0, -134, C.steelDark);
@@ -902,8 +908,7 @@ DRAW.ferry = (buf, o) => {
 // Coit Tower: a fluted concrete cylinder on a green hill.
 DRAW.coit = (buf, o) => {
   o.noOutline = true;
-  // the hill: a stepped green mound with bushes
-  for (let k = 0; k < 5; k++) { const r = 13 - k * 2; for (let Y = -r / 2; Y < r / 2; Y++) buf.span(-k + Y, -r + Math.abs(Y) * 0, r - Math.abs(Y) * 0, C.grass); }
+  // the hill: three stepped green tiers with bushes
   for (let Y = -6; Y < 6; Y++) buf.span(Y, -12 + Math.abs(Y), 12 - Math.abs(Y), Y < 0 ? C.grassLight : C.grass);
   for (let Y = -5; Y < 5; Y++) buf.span(Y - 3, -9 + Math.abs(Y), 9 - Math.abs(Y), C.grass);
   for (let Y = -4; Y < 4; Y++) buf.span(Y - 6, -6 + Math.abs(Y), 6 - Math.abs(Y), Y < 0 ? C.grassLight : C.grass);
@@ -918,29 +923,45 @@ DRAW.coit = (buf, o) => {
   line(buf, 0, -51, 0, -55, C.steelDark);
 };
 
-// Painted Ladies: six narrow pastel Victorian houses in a row.
+// Gable roof whose ridge runs along the b axis (down-left), so the viewer
+// sees a gable triangle on the lit SW face and a slope on the SE side.
+// Ridge ends sit above the midpoints of the SW and NE faces.
+export function gableRoofB(buf, ox, oy, w, h, z, rise, col) {
+  const A = [-8 * (w + h), 4 * (h - w) - z + 1]; // eave, left corner
+  const B = [8 * (w - h), 4 * (w + h) - z + 1]; // eave, bottom corner
+  const P0 = [8 * (h - w), -4 * (w + h) - z + 1]; // eave, top corner
+  const P1 = [8 * (w + h), 4 * (w - h) - z + 1]; // eave, right corner
+  const R0 = [8 * h, -4 * h - z - rise + 1]; // ridge end above the NE face
+  const R1 = [-8 * h, 4 * h - z - rise + 1]; // ridge end above the SW face
+  poly(buf, ox, oy, [A, P0, R0, R1], col.back); // NW slope
+  poly(buf, ox, oy, [B, R1, R0, P1], col.slope); // SE slope
+  poly(buf, ox, oy, [A, R1, B], col.gable); // gable on the SW face
+  line(buf, ox + R1[0], oy + R1[1], ox + R0[0], oy + R0[1], col.ridge);
+  line(buf, ox + R1[0] + 1, oy + R1[1], ox + R0[0] + 1, oy + R0[1], col.ridge);
+}
+
+// Painted Ladies: six narrow pastel Victorian houses in a row along the a
+// axis (the street runs down-right); each shows a gable to the street.
 DRAW.paintedladies = (buf, o) => {
   const cols = [C.wallCream, C.gold, C.copper, C.roofBlue, C.wallWhite, C.brick];
+  const shade = [C.wallCreamShade, C.goldDark, C.copperDark, C.roofBlueDark, C.wallWhiteShade, C.brickDark];
   const roofs = [C.roofRed, C.roofBlue, C.roofRedDark, C.roofRed, C.roofBlue, C.roofRedDark];
   flatRoof(buf, 0, 0, 2, 1, 1, [C.grassAlt, C.grass]);
+  // A terrace of six pastel bays along the a axis (the street side), half a
+  // tile deep, each bay with its own gable to the street.
+  const bw = 1 / 3, bh = 0.5, H = 14;
   for (let i = 0; i < 6; i++) {
-    // each house is a slim box along the a axis, with a gable facing the viewer
-    const a0 = -24 + i * 8 + 1, a1 = a0 + 6; // px along the eave
-    const z1 = 17 + (i % 2) * 2;
-    for (let Y = -z1; Y < 0; Y++) {
-      const t = (Y + z1) / 2; // shear: the box's base follows the 2:1 eave
-      buf.span(Y, Math.round(a0 + t), Math.round(a1 + t), C.wallWhite); // trim
-      buf.span(Y, Math.round(a0 + t) + 1, Math.round(a1 + t) - 1, cols[i]);
-    }
-    // gable
-    const gx = Math.round((a0 + a1) / 2);
-    for (let k = 0; k < 4; k++) buf.span(-z1 - 4 + k, gx - 4 + k, gx + 4 - k, k < 2 ? roofs[i] : (roofs[i] === C.roofRed ? C.roofRedDark : C.roofBlueDark));
-    // door, windows, bay
-    buf.rect(gx - 1, -4, gx + 1, -1, C.trunk);
-    for (let Y = -z1 + 3; Y < -6; Y += 4) { buf.rect(gx - 2, Y, gx, Y + 2, glass(o, 0)); buf.rect(gx + 1, Y, gx + 3, Y + 2, glass(o, 1)); }
-    if (o.night && o.powered && !o.abandoned && lit(o, i, 0, 0)) { buf.rect(gx - 2, -z1 + 3, gx, -z1 + 5, C.windowLit); }
+    const ox = 16 * (i - 2.5) * bw, oy = 8 * (i - 2.5) * bw;
+    cuboid(buf, ox, oy, bw, bh, 1, H, [cols[i], shade[i]], null, null);
+    ribbonAt(buf, ox, oy, bw, bh, H - 1, H, () => C.wallWhite); // eaves board
+    gableRoofB(buf, ox, oy, bw, bh, H, 5, { slope: roofs[i] === C.roofBlue ? C.roofBlueDark : C.roofRedDark, back: roofs[i] === C.roofBlue ? C.roofBlueDark : C.roofRedDark, gable: roofs[i], ridge: C.wallWhite });
+    // door and a window on the gable (SW) face
+    const x0 = Math.round(ox - 8 * (bw + bh));
+    buf.rect(x0 + 1, -4, x0 + 2, 0, C.trunk);
+    buf.rect(x0 + 3, -10, x0 + 4, -7, glass(o, 0));
+    if (o.night && o.powered && !o.abandoned && lit(o, i, 1, 0)) buf.rect(x0 + 1, -H + 3, x0 + 2, -H + 5, C.windowLit);
   }
-  tree(buf, 26, -6, 3, o, 0);
+  blob(buf, 20, 10, 3, C.foliage, C.forestLight, C.foliageDark); // a garden bush in front
 };
 
 // Palace of Fine Arts: a rotunda with columns and a dome, colonnades and the lagoon.
