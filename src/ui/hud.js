@@ -110,9 +110,10 @@ export const COACH_STEPS = Object.freeze([
   { keys: [keyForTool('place-wind')], text: 'Add power (Wind Turbine, {keys}) and a water tower with pipes near the new zones.' },
 ]);
 
-// "3" or "4–6" (a run of consecutive digits) for a hint step.
+// "3" or "4–6" (a run of consecutive digits) for a hint step; letter keys
+// print uppercase ("R, C, I") so they read as keyboard keys.
 export function formatKeyRange(keys) {
-  const ks = (keys || []).filter(Boolean);
+  const ks = (keys || []).filter(Boolean).map((k) => (/[a-z]/.test(k) ? k.toUpperCase() : k));
   if (!ks.length) return '';
   const nums = ks.map((k) => (k === '0' ? 10 : Number(k)));
   if (nums.length > 1 && nums.every((n, i) => i === 0 || n === nums[i - 1] + 1)) return `${ks[0]}–${ks[ks.length - 1]}`;

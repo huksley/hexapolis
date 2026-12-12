@@ -203,13 +203,14 @@ test('first-run coach: shown while nobody lives in the city, until dismissed', (
   assert.equal(shouldShowCoach({ population: 3, dismissed: false }), false);
   assert.equal(shouldShowCoach({ population: 0, dismissed: true }), false);
   assert.equal(COACH_STEPS.length, 3);
-  // roads (key 3), zones (keys 4-6), power (wind turbine key 8) + water
-  assert.deepEqual(COACH_STEPS[0].keys, ['3']);
-  assert.deepEqual(COACH_STEPS[1].keys, ['4', '5', '6']);
-  assert.deepEqual(COACH_STEPS[2].keys, ['8']);
-  assert.match(coachStepText(COACH_STEPS[0]), /^Drag roads \(key 3\)/);
-  assert.match(coachStepText(COACH_STEPS[1]), /^Zone homes, shops and industry \(keys 4–6\)/);
-  assert.match(coachStepText(COACH_STEPS[2]), /^Add power \(Wind Turbine, key 8\) and a water tower/);
+  // The steps name the catalog's stable shortcut keys (core.js `key`).
+  assert.deepEqual(COACH_STEPS[0].keys, [keyForTool('road')]);
+  assert.deepEqual(COACH_STEPS[1].keys, ['zone-residential', 'zone-commercial', 'zone-industrial'].map(keyForTool));
+  assert.deepEqual(COACH_STEPS[2].keys, [keyForTool('place-wind')]);
+  for (const step of COACH_STEPS) assert.ok(step.keys.every(Boolean), 'every coach tool has a shortcut');
+  assert.equal(coachStepText(COACH_STEPS[0]), 'Drag roads (key 3) out from the village centre.');
+  assert.equal(coachStepText(COACH_STEPS[1]), 'Zone homes, shops and industry (keys R, C, I) next to roads.');
+  assert.match(coachStepText(COACH_STEPS[2]), /^Add power \(Wind Turbine, key N\) and a water tower/);
   assert.match(coachStepText(COACH_STEPS[2]), /pipes/);
 });
 
@@ -219,11 +220,14 @@ test('formatKeyRange: single key, consecutive run, mixed keys, nothing', () => {
   assert.equal(formatKeyRange(['8', '9', '0']), '8–0');
   assert.equal(formatKeyRange(['3', '7']), '3, 7');
   assert.equal(formatKeyRange(['6', '5']), '6, 5');
+  assert.equal(formatKeyRange(['r', 'c', 'i']), 'R, C, I');
+  assert.equal(formatKeyRange(['n']), 'N');
   assert.equal(formatKeyRange([null, undefined, '']), '');
   assert.equal(formatKeyRange(null), '');
   // no shortcut -> the empty parentheses are tidied away
   assert.equal(coachStepText({ keys: [], text: 'Drag roads ({keys}) out.' }), 'Drag roads out.');
   assert.equal(coachStepText({ keys: ['3'], text: 'Roads ({keys}).' }), 'Roads (key 3).');
+  assert.equal(coachStepText({ keys: ['t'], text: 'Tower ({keys}).' }), 'Tower (key T).');
 });
 
 test('budgetLines: totals with detail rows, signed amounts and good/bad kinds', () => {
