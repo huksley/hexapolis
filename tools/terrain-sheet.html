@@ -7,8 +7,10 @@
 </head>
 <body>
 <canvas id="sheet" width="1280" height="760"></canvas>
+<pre id="err" style="position:fixed;left:0;top:0;color:#f66;font:12px monospace"></pre>
+<script>window.addEventListener('error', (e) => { document.getElementById('err').textContent += e.message + ' @' + e.lineno + '\n'; });</script>
 <script type="module">
-import { drawTile, setAnimTime, setGridVisible, setDetail, setMap } from '../src/render/tiles.js';
+import { drawTile, drawPipe, drawRoad, setAnimTime, setGridVisible, setDetail, setMap } from '../src/render/tiles.js';
 import { TILE, ZONE } from '../src/sim/core.js';
 
 const HW = 32, HH = 16;
@@ -72,6 +74,19 @@ roadBlock(20, 1, true);
   const [sx, sy] = at(14 + i * 2, 8);
   drawTile(ctx, sx, sy, TILE.GRASS, z, false, 0);
 });
+// Pipe specimens: all 16 masks on grass, then a street with pipes under it
+// (a T junction and a straight run).
+for (let i = 0; i < 16; i++) {
+  const tx = 19 + (i % 4), ty = 6 + (i >> 2);
+  const [sx, sy] = at(tx, ty);
+  drawPipe(ctx, sx, sy, i);
+}
+for (let i = 0; i < 4; i++) {
+  const tx = 25 + i, ty = 7;
+  const [sx, sy] = at(tx, ty);
+  drawRoad(ctx, sx, sy, i === 0 ? 2 : i === 3 ? 8 : 10);
+  drawPipe(ctx, sx, sy, i === 1 ? 11 : i === 2 ? 14 : i === 0 ? 2 : 8);
+}
 setMap(null);
 window.terrainReady = true;
 </script>

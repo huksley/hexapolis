@@ -24,7 +24,7 @@ try {
   const cdp = (method, params = {}) => new Promise((res, rej) => { const i = ++id; pending.set(i, { res, rej }); ws.send(JSON.stringify({ id: i, method, params })); });
   ws.onmessage = (ev) => { const m = JSON.parse(ev.data); if (m.id && pending.has(m.id)) { const p = pending.get(m.id); pending.delete(m.id); m.error ? p.rej(new Error(m.error.message)) : p.res(m.result); } };
   await cdp('Runtime.enable'); await cdp('Page.enable');
-  await cdp('Page.navigate', { url: `${base}/tools/terrain-sheet.html${query ? '?' + query : ''}` });
+  await cdp('Page.navigate', { url: `${base}/tools/${process.env.SHEET || 'terrain-sheet.html'}${query ? '?' + query : ''}` });
   const evalJs = async (expression) => { const r = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text); return r.result.value; };
   for (let i = 0; i < 60; i++) { if (await evalJs('!!window.terrainReady')) break; await sleep(150); }
   await sleep(500);

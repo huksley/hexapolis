@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Terrain focus</title>
+<style>html,body{margin:0;background:#20242c}canvas{display:block}</style>
+</head>
+<body>
+<canvas id="c" width="640" height="480"></canvas>
+<pre id="err" style="position:fixed;left:0;top:0;color:#f66;font:12px monospace"></pre>
+<script>window.addEventListener('error', (e) => { document.getElementById('err').textContent += e.message + ' @' + e.lineno + '\n'; });</script>
+<script type="module">
+// One specimen, large: ?kind=pipe|road|tile|forest|rock|flowers&mask=N&zoom=6&road=1
+// Draws a 3x3 patch of grass with the specimen in the middle, so edges meet
+// their neighbours. Used with tools/terrain-shot.mjs (which waits for
+// window.terrainReady) and tools/terrain-ascii.py.
+import { drawTile, drawPipe, drawRoad, setAnimTime, setDetail, setMap } from '../src/render/tiles.js';
+import { TILE } from '../src/sim/core.js';
+const params = new URLSearchParams(location.search);
+const kind = params.get('kind') || 'pipe';
+const mask = Number(params.get('mask') || 0);
+const zoom = Number(params.get('zoom') || 6);
+const onRoad = params.get('road') === '1';
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+setAnimTime(1.25);
+setDetail(params.get('detail') !== '0');
+const W = 3, H = 3;
+const terrain = new Array(W * H).fill(TILE.GRASS);
+if (kind === 'forest') terrain[4] = TILE.FOREST;
+if (kind === 'rock') terrain[4] = TILE.ROCK;
+if (kind === 'flowers') terrain[4] = TILE.FLOWERS;
+setMap({ terrain, zone: new Array(W * H).fill(0), footprint: new Array(W * H).fill(0) });
+ctx.fillStyle = '#20242c';
+ctx.fillRect(0, 0, canvas.width, canvas.height);
+ctx.setTransform(zoom, 0, 0, zoom, canvas.width / 2, canvas.height / 2 + 16 * zoom);
+for (let ty = 0; ty < H; ty++) {
+  for (let tx = 0; tx < W; tx++) {
+    const sx = (tx - 1 - (ty - 1)) * 32, sy = (tx - 1 + ty - 1) * 16;
+    if (onRoad) drawRoad(ctx, sx, sy, 0, 0);
+    else drawTile(ctx, sx, sy, terrain[ty * W + tx], 0, false, 0);
+  }
+}
+if (kind === 'pipe') drawPipe(ctx, 0, 0, mask);
+if (kind === 'road') drawRoad(ctx, 0, 0, mask);
+window.terrainReady = true;
+</script>
+</body>
+</html>

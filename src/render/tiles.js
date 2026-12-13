@@ -10,6 +10,8 @@
 //   drawTileShade(ctx, sx, sy, darkness)       night tint of one tile
 //   setAnimTime(t)                             clock for the water waves
 //   setGridVisible(on)                         faint tile outlines
+//   drawPipe(ctx, sx, sy, neighbors, onRoad)  water pipe toward each connected
+//          neighbour (same bitmask as roads: 1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx)
 //   setDetail(on)                              tufts, flowers, contact shadows
 //   setMap(city)                               optional live view of the city
 //          grid (terrain, zone, footprint) so a tile knows its neighbours:
@@ -50,6 +52,7 @@ export function setDetail(on) {
   if (next === detailOn) return;
   detailOn = next;
   rebuildBakes();
+  rebuildPipes();
 }
 export function detailEnabled() { return detailOn; }
 
@@ -115,8 +118,11 @@ function seedOf(tx, ty) { return Math.imul(tx + 7, 73856093) ^ Math.imul(ty + 13
 
 // ---------- baking: meshes -> screen-relative polygons ----------
 
-// Direction from the scene toward the camera (lowpoly.js VIEW).
-const CAM = { x: -1, y: -1, z: 1.2 };
+// Direction from the scene toward the camera. project() puts the (1, 1)
+// corner of a unit square lowest on screen, so the camera sits at +x, +y,
+// above: the walls it sees are y = y1 (lit, the light comes from -x... see
+// LIGHT) and x = x1 (shaded).
+const CAM = { x: 1, y: 1, z: 1.2 };
 const CAM_LEN = Math.hypot(CAM.x, CAM.y, CAM.z);
 const UP = { x: 0, y: 0, z: 1 };
 
@@ -334,6 +340,13 @@ function drawGrass(ctx, sx, sy, tx, ty) {
   fillDiamond(ctx, sx, sy, tone);
   const fine = deviceScale(ctx) >= FINE_SCALE;
   if (fine && hash01(seed + 20) < 0.45) mottling(ctx, sx, sy, seed, tone);
+  // Tufts on about a third of the tiles, kept off the tile edges and the
+  // centre so roads, zones and pipes drawn later stay clean.
+  if (fine && hash01(seed + 26) < 0.34) {
+    const t = hash01(seed + 27);
+    tuft(ctx, sx, sy, (hash01(seed + 28) - 0.5) * 0.5, (hash01(seed + 29) - 0.5) * 0.5, seed + 30);
+    if (t < 0.35) tuft(ctx, sx, sy, (hash01(seed + 31) - 0.5) * 0.55, (hash01(seed + 32) - 0.5) * 0.55, seed + 33);
+  }
   const water = mapTerrain ? waterMask(tx, ty) : 0;
   if (water) {
     // A sandy bank toward the water.
@@ -530,13 +543,88 @@ export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
   }
 }
 
+// ---------- water pipes ----------
+
+// A water pipe tile: a low capped conduit toward every connected neighbour
+// (a steel-blue run with a pale skirt at the ground, so it reads on grass and
+// on asphalt alike) and a round valve plate at the junction. Sixteen shapes
+// are baked once per neighbour mask.
+
+const PIPE_R = 0.075, PIPE_Z = 0.09;
+
+// One conduit from the tile centre toward a neighbour: a chamfered box run,
+// built as the faces the camera can see.
+function addPipeRun(m, dx, dy, length) {
+  // Perpendicular (on the ground) to the run.
+  const px = -dy, py = dx;
+  const L = length, w = PIPE_R, t = PIPE_R * 0.5, h = PIPE_Z;
+  const at = (along, across, z) => ({ x: dx * along + px * across, y: dy * along + py * across, z });
+  const body = C.waterDark, rim = C.curb, top = C.water;
+  for (const sgn of [1, -1]) {
+    const side = { x: px * sgn, y: py * sgn, z: 0 };
+    // Pale skirt on the ground, a little wider than the body (unlit, so it
+    // stays a pale rim whatever the run's direction).
+    m.face([at(0, w * 1.2 * sgn, 0), at(L, w * 1.2 * sgn, 0), at(L, w * 1.2 * sgn, t * 0.5), at(0, w * 1.2 * sgn, t * 0.5)], rim, side, { flat: true });
+    // Body wall.
+    m.face([at(0, w * sgn, 0), at(L, w * sgn, 0), at(L, w * sgn, h - t), at(0, w * sgn, h - t)], body, side);
+    // Chamfer up to the flat top.
+    m.face([at(0, w * sgn, h - t), at(L, w * sgn, h - t), at(L, (w - t) * sgn, h), at(0, (w - t) * sgn, h)], body, { x: side.x * 0.7, y: side.y * 0.7, z: 0.7 });
+  }
+  // Flat top.
+  m.face([at(0, -(w - t), h), at(L, -(w - t), h), at(L, w - t, h), at(0, w - t, h)], top, UP);
+  // End cap toward the neighbour, when the run stops inside the tile.
+  if (L < 0.5) {
+    m.face([at(L, -w * 1.2, 0), at(L, w * 1.2, 0), at(L, w * 1.2, t * 0.5), at(L, w, t * 0.5), at(L, w, h - t), at(L, w - t, h), at(L, -(w - t), h), at(L, -w, h - t), at(L, -w, t * 0.5), at(L, -w * 1.2, t * 0.5)], body, { x: dx, y: dy, z: 0 });
+  }
+}
+
+// Junction: a faceted round valve plate, a little wider than the conduits,
+// with a pale top and a darker centre bolt.
+function addPipeJunction(m) {
+  const r = PIPE_R * 1.7, z = PIPE_Z + 0.02;
+  m.cylinder(0, 0, r, 0, r, z, 6, C.waterDeep, C.curb);
+  m.cylinder(0, 0, r * 0.45, z, r * 0.45, z + 0.035, 6, C.steelDark, C.steel);
+}
+
+const PIPES = [];
+function rebuildPipes() {
+  PIPES.length = 0;
+  for (let mask = 0; mask < 16; mask++) {
+    const m = new Mesh();
+    const dirs = [];
+    for (let b = 1; b < 16; b <<= 1) if (mask & b) { const [dx, dy] = ROAD_STEP[b]; dirs.push([dx, dy]); }
+    if (detailOn) {
+      for (const [dx, dy] of dirs) addShadow(m, Math.min(0, dx * 0.5) - PIPE_R, Math.min(0, dy * 0.5) - PIPE_R, Math.max(0, dx * 0.5) + PIPE_R, Math.max(0, dy * 0.5) + PIPE_R, 0.6);
+      addShadow(m, -PIPE_R * 1.9, -PIPE_R * 1.9, PIPE_R * 1.9, PIPE_R * 1.9, 0.7);
+    }
+    if (!dirs.length) {
+      // An isolated pipe: a short stub across the tile with capped ends.
+      addPipeRun(m, 1, 0, 0.3); addPipeRun(m, -1, 0, 0.3);
+    } else {
+      dirs.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]));
+      for (const [dx, dy] of dirs) addPipeRun(m, dx, dy, 0.5);
+    }
+    addPipeJunction(m);
+    PIPES.push(bakeMesh(m));
+  }
+}
+
+// Paint the water pipe of a tile: neighbors is the bitmask of connected
+// pipe tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx). Called after drawTile so
+// the conduit sits above the lane markings of a road.
+export function drawPipe(ctx, sx, sy, neighbors = 0) {
+  drawBaked(ctx, PIPES[neighbors & 15], sx, sy);
+}
+// The 16 baked pipe shapes (tests and the specimen tools).
+export function pipeShapes() { return PIPES; }
+
 // ---------- low poly plants and rocks ----------
 
-// Two visible sides of a trunk box (the top hides under the canopy): the lit
-// front (toward -y) and the shaded right side (toward +x).
+// Two visible sides of a trunk box (the top hides under the canopy): the
+// wall toward +y and the wall toward +x, both seen by the camera.
 function addTrunk(m, x, y, w, z0, z1) {
-  m.face([{ x: x - w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z1 }, { x: x - w, y: y - w, z: z1 }], C.trunk, { x: 0, y: -1, z: 0 });
-  m.face([{ x: x + w, y: y - w, z: z0 }, { x: x + w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z1 }, { x: x + w, y: y - w, z: z1 }], C.trunk, { x: 1, y: 0, z: 0 });
+  m.face([{ x: x - w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z1 }, { x: x - w, y: y + w, z: z1 }], C.trunk, { x: 0, y: 1, z: 0 });
+  m.face([{ x: x + w, y: y + w, z: z0 }, { x: x + w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z1 }, { x: x + w, y: y + w, z: z1 }], C.trunk, { x: 1, y: 0, z: 0 });
 }
 
 // Faceted cone (a conifer tier) with its apex at z1. Each side face gets its
@@ -675,6 +763,7 @@ function rebuildBakes() {
   }
 }
 rebuildBakes();
+rebuildPipes();
 
 function drawForest(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
