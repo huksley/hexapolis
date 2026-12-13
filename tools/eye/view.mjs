@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import { BUILDINGS } from '../../src/sim/core.js';
 import { PALETTE, CAR_COLORS, PED_COLORS } from '../../src/render/palette.js';
 import { drawBuilding, drawBuildingGlow } from '../../src/render/buildings.js';
-import { drawVehicle } from '../../src/render/vehicles.js';
+import { drawVehicle, drawVehicleGlow } from '../../src/render/vehicles.js';
 import { drawTile, drawTileShade } from '../../src/render/tiles.js';
 import { recordingCtx, rasterize } from './raster.mjs';
 
@@ -135,14 +135,16 @@ if (what === 'list') {
 } else if (isVehicle) {
   const kind = what, dir = Number(opt.dir || 1), id = Number(opt.id || 0);
   // ground: a road strip along the travel direction
+  const world = Number(opt.world || 0);
   view((ctx) => {
-    for (let t = -2; t <= 2; t++) {
+    if (!world) for (let t = -2; t <= 2; t++) {
       const tx = (dir === 1 || dir === 3) ? t : 0, ty = (dir === 1 || dir === 3) ? 0 : t;
       const x = (tx - ty) * 32, y = (tx + ty) * 16;
       drawTile(ctx, x, y, 'grass', 0, true, (dir === 1 || dir === 3) ? (1 | 8) : (2 | 4));
     }
-    drawVehicle(ctx, 0, 0, { id, kind, dir }, { time: Number(opt.phase || 0) / 6 });
-  }, 300, 170, 150, 105);
+    drawVehicle(ctx, 0, 0, { id, kind, dir }, { time: Number(opt.phase || 0) / 6, shadow: opt.shadow !== '0' });
+    if (opt.glow) drawVehicleGlow(ctx, 0, 0, { id, kind, dir }, { time: 0, night: 1 });
+  }, world || 300, world ? world * 0.6 : 170, world ? world / 2 : 150, world ? world * 0.36 : 105);
 } else {
   // One or more models ("a,era=1;b,era=2") side by side along x.
   const items = arg.split(';').map((a) => {

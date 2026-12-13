@@ -51,7 +51,7 @@ export function tone(n) {
 }
 
 const P = (x, y, z) => ({ x, y, z });
-const SOUTH = { x: 0, y: 1, z: 0 }, EAST = { x: 1, y: 0, z: 0 }, UP = { x: 0, y: 0, z: 1 };
+const SOUTH = { x: 0, y: 1, z: 0 }, EAST = { x: 1, y: 0, z: 0 }, UP = { x: 0, y: 0, z: 1 }, DOWN = { x: 0, y: 0, z: -1 };
 function norm(x, y, z) { const l = Math.hypot(x, y, z) || 1; return { x: x / l, y: y / l, z: z / l }; }
 
 // Model builder on top of the kit's Mesh: adds the visible faces of simple
@@ -138,6 +138,13 @@ export class V {
       sides.push({ facing, a0, a1, am });
     }
     sides.sort((p, q) => p.facing - q.facing);
+    // An overhanging ring (wider than what it sits on) shows its underside
+    // to the camera: draw it first so no sky shows through the gap.
+    if (o.under) {
+      const ring = [];
+      for (let i = 0; i < n; i++) { const a = (i / n) * Math.PI * 2 + phase; ring.push(P(cx + Math.cos(a) * r0, cy + Math.sin(a) * r0, z0)); }
+      this.face(ring, o.under === true ? shade(colour, 0.6) : o.under, DOWN);
+    }
     for (const s of sides) {
       const hl = Math.hypot(1, slope);
       this.face([P(cx + Math.cos(s.a0) * r0, cy + Math.sin(s.a0) * r0, z0), P(cx + Math.cos(s.a1) * r0, cy + Math.sin(s.a1) * r0, z0), P(cx + Math.cos(s.a1) * r1, cy + Math.sin(s.a1) * r1, z1), P(cx + Math.cos(s.a0) * r1, cy + Math.sin(s.a0) * r1, z1)], o.side || colour, norm(Math.cos(s.am) / hl, Math.sin(s.am) / hl, slope / hl));
@@ -414,12 +421,13 @@ function residential(v, era, d, w, h, wall, roof, vr) {
         if (vr % 2) v.gableY(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, wall);
         else v.gableX(rx0, ry0, rx1, ry1, z + 0.03, 0.19, roof, wall);
         top = z + 0.23;
-        if (vr % 3) chimney(v, (vr % 2 ? x0 + 0.14 : x1 - 0.16), (vr % 2 ? y0 + 0.14 : (y0 + y1) / 2), top - 0.05, 0.1, C.brickDark);
+        // the chimney sits on the ridge (so its base is inside the roof)
+        if (vr % 3) chimney(v, (vr % 2 ? (rx0 + rx1) / 2 + 0.12 : x1 - 0.16), (vr % 2 ? y0 + 0.18 : (ry0 + ry1) / 2), z + 0.03, top - z + 0.02, C.brickDark);
         if (vr >= 3 && w >= 1) bay(v, x1 - 0.42, x1 - 0.1, y1, 0.2, z, wall, spec, floors - 1);
       } else {
         v.hip(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, 0.2);
         top = z + 0.24;
-        chimney(v, x0 + 0.16, (y0 + y1) / 2, top - 0.05, 0.09, C.brickDark);
+        chimney(v, x0 + 0.16, (y0 + y1) / 2, z + 0.03, top - z + 0.02, C.brickDark);
         // garden wall along the street
         v.box(x0 - 0.04, y1 + 0.11, x1 + 0.04, y1 + 0.14, 0, 0.045, C.pavement);
         v.box(dx - 0.03, y1 + 0.1, dx + 0.13, y1 + 0.15, 0, 0.03, C.pavement);
@@ -1088,17 +1096,17 @@ function industrial(v, era, d, w, h, wall, roof, vr) {
     v.box(x0 + 0.05, y0 + 0.05, x0 + 0.3, y0 + 0.3, 0.03, 0.5, C.steelDark);
     // far tank first, then the near ones
     v.cyl(x0 + 0.78, y0 + 0.42, 0.34, 0.03, 0.34, 0.52, 10, steelCol, { phase: 0.3 });
-    v.cyl(x0 + 0.78, y0 + 0.42, 0.355, 0.52, 0.2, 0.6, 10, steelCol, { phase: 0.3 });
+    v.cyl(x0 + 0.78, y0 + 0.42, 0.355, 0.52, 0.2, 0.6, 10, steelCol, { phase: 0.3, under: true });
     v.cyl(x0 + 0.45, y1 - 0.42, 0.36, 0.03, 0.36, 0.44, 10, steelCol, { phase: 0.3 });
-    v.cyl(x0 + 0.45, y1 - 0.42, 0.375, 0.44, 0.2, 0.51, 10, roof, { phase: 0.3 });
+    v.cyl(x0 + 0.45, y1 - 0.42, 0.375, 0.44, 0.2, 0.51, 10, roof, { phase: 0.3, under: true });
     // distillation column at the east, the tallest thing on the lot
     const cx = x1 - 0.42, cy = y1 - 0.5;
     v.cyl(cx, y0 + 0.45, 0.12, 0.03, 0.1, era >= 3 ? 1.25 : 1.05, 8, C.steel);
-    v.cyl(cx, y0 + 0.45, 0.13, 0.5, 0.13, 0.56, 8, C.steelDark);
-    v.cyl(cx, y0 + 0.45, 0.13, 0.9, 0.13, 0.96, 8, C.steelDark);
+    v.cyl(cx, y0 + 0.45, 0.105, 0.5, 0.105, 0.56, 8, C.steelDark);
+    v.cyl(cx, y0 + 0.45, 0.105, 0.9, 0.105, 0.96, 8, C.steelDark);
     v.cyl(cx, y0 + 0.45, 0.1, era >= 3 ? 1.25 : 1.05, 0.06, (era >= 3 ? 1.25 : 1.05) + 0.12, 8, C.steel);
     v.cyl(cx, cy, 0.2, 0.03, 0.2, 0.3, 10, steelCol, { phase: 0.3 });
-    v.box(cx - 0.03, y0 + 0.45, cx + 0.03, cy, 0.3, 0.34, C.steelDark);
+    v.box(cx - 0.03, y0 + 0.45, cx + 0.03, cy + 0.08, 0.28, 0.34, C.steelDark);
     v.box(x0 + 0.1, y1 - 0.18, x1 - 0.1, y1 - 0.12, 0.3, 0.34, C.steelDark);
     if (era >= 2) {
       // flare stack and a pipe rack
@@ -1496,7 +1504,7 @@ function landmark(v, type, w, h, vr) {
         v.m.poly([p(0.5), ellPoint(r, r, a + 0.05, k, 0.5), ellPoint(r, r, a + 0.05, k, 1.9), p(1.9)], C.windowDark, { flat: true });
       }
       // observation deck: a wider ring and a cap
-      v.cyl(0, 0, r * 1.08, z1, r * 1.08, z1 + 0.1, n, C.wallWhiteMid, { cap: false });
+      v.cyl(0, 0, r * 1.08, z1, r * 1.08, z1 + 0.1, n, C.wallWhiteMid, { cap: false, under: true });
       v.cyl(0, 0, r * 0.95, z1 + 0.1, r * 0.95, z1 + 0.16, n, C.wallWhite, { cap: true });
       v.cyl(0, 0, r * 0.6, z1 + 0.16, r * 0.3, z1 + 0.3, 8, C.wallWhiteMid, { cap: true });
       return z1 + 0.3;
@@ -1572,7 +1580,7 @@ function landmark(v, type, w, h, vr) {
         v.quadS((xa + xb) / 2 - 0.05, (xa + xb) / 2 + 0.05, y1 + 0.035, z + 0.1, z + 0.2, C.windowDark);
         // painted trim: a white band along the eaves of the gable
         v.quadS(xa - 0.03, xb + 0.03, y1 + 0.035, z + 0.03, z + 0.07, C.wallWhite);
-        if (v.detail) chimney(v, xa + 0.12, y0 + 0.1, z + 0.2, 0.16, C.brickDark);
+        if (v.detail) chimney(v, xa + 0.14, y0 + 0.14, z + 0.03, 0.3, C.brickDark);
       }
       return 1.15;
     }
