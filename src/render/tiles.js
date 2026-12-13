@@ -10,9 +10,10 @@
 //   drawTileShade(ctx, sx, sy, darkness)       night tint of one tile
 //   setAnimTime(t)                             clock for the water waves
 //   setGridVisible(on)                         faint tile outlines
-//   drawPipe(ctx, sx, sy, neighbors, onRoad)  water pipe toward each connected
+//   drawPipe(ctx, sx, sy, neighbors)            water pipe toward each connected
 //          neighbour (same bitmask as roads: 1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx)
-//   setDetail(on)                              tufts, flowers, contact shadows
+//   setDetail(on)                              ground detail (tufts, mottling,
+//          flowers, sand speckles) and contact shadows
 //   setMap(city)                               optional live view of the city
 //          grid (terrain, zone, footprint) so a tile knows its neighbours:
 //          shore bands and sand rims, sidewalks next to zoned lots, lone trees.
@@ -44,8 +45,9 @@ export function setAnimTime(t) { animTime = Number.isFinite(t) ? t : 0; }
 let gridVisible = false;
 export function setGridVisible(on) { gridVisible = !!on; }
 
-// Detail level: tufts, flowers, speckles and contact shadows. Off keeps the
-// baked shapes without their shadows (rebuildBakes is defined below).
+// Detail level ("shadows and highlights" of the player settings): ground
+// detail (tufts, mottling, flowers, speckles) and the contact shadows of the
+// baked shapes. Off keeps the baked shapes without their shadows.
 let detailOn = true;
 export function setDetail(on) {
   const next = on !== false;
@@ -300,8 +302,10 @@ function deviceScale(ctx) {
   }
   return lodScale;
 }
-// Small ground detail shows at this scale and above.
+// Small ground detail (tufts, mottling, flowers, speckles) shows at this
+// scale and above, and only while the detail level is on.
 const FINE_SCALE = 0.75;
+function fineDetail(ctx) { return detailOn && deviceScale(ctx) >= FINE_SCALE; }
 
 // ---------- ground: grass, flowers, sand ----------
 
@@ -364,7 +368,7 @@ function drawGrass(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
   const tone = grassTone(tx, ty);
   fillDiamond(ctx, sx, sy, tone);
-  const fine = deviceScale(ctx) >= FINE_SCALE;
+  const fine = fineDetail(ctx);
   if (fine && hash01(seed + 20) < 0.45) mottling(ctx, sx, sy, seed, tone);
   // Tufts on about a third of the tiles, kept off the tile edges and the
   // centre so roads, zones and pipes drawn later stay clean.
@@ -382,7 +386,7 @@ function drawGrass(ctx, sx, sy, tx, ty) {
 
 function drawSand(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
-  const fine = deviceScale(ctx) >= FINE_SCALE;
+  const fine = fineDetail(ctx);
   fillDiamond(ctx, sx, sy, hash01(seed + 50) < 0.5 ? C.sand : C.sandDark);
   if (fine && hash01(seed + 51) < 0.5) {
     const a = hash01(seed + 52), b = hash01(seed + 53);
@@ -398,7 +402,7 @@ function drawSand(ctx, sx, sy, tx, ty) {
 
 function drawWater(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
-  const fine = deviceScale(ctx) >= FINE_SCALE;
+  const fine = fineDetail(ctx);
   // Two close blues in soft 2 x 2 blocks.
   fillDiamond(ctx, sx, sy, hash01(seedOf(tx >> 1, ty >> 1) + 77) < 0.3 ? C.waterDark : C.water);
   if (mapTerrain) {
@@ -446,7 +450,7 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
       case TILE.ROCK: drawRock(ctx, sx, sy, tx, ty); break;
       case TILE.FLOWERS:
         drawGrass(ctx, sx, sy, tx, ty);
-        if (deviceScale(ctx) >= FINE_SCALE) flowers(ctx, sx, sy, seedOf(tx, ty));
+        if (fineDetail(ctx)) flowers(ctx, sx, sy, seedOf(tx, ty));
         break;
       default: drawGrass(ctx, sx, sy, tx, ty);
     }
@@ -828,7 +832,7 @@ function drawRock(ctx, sx, sy, tx, ty) {
     [-0.42 + a * 0.1, -0.3 + b * 0.1, 0.004], [0.1 + a * 0.1, -0.42, 0.004], [0.44, -0.05 + b * 0.1, 0.004],
     [0.25 - a * 0.1, 0.2, 0.004], [-0.3, 0.12 - b * 0.1, 0.004],
   ]);
-  if (deviceScale(ctx) >= FINE_SCALE) {
+  if (fineDetail(ctx)) {
     groundPoly(ctx, sx, sy, C.rock, [
       [0.05 - a * 0.1, 0.2, 0.006], [0.4, 0.1 + b * 0.1, 0.006], [0.35, 0.38, 0.006], [-0.05, 0.42, 0.006],
     ]);
