@@ -669,25 +669,25 @@ function addCone(m, cx, cy, r, z0, z1, colour, sides = 6) {
 }
 
 // Conifer: a short trunk under two stacked tiers, about s tall (tile units).
-function addConifer(m, x, y, s, colour) {
+function addConifer(m, x, y, s, colour, sides = 6) {
   addTrunk(m, x, y, 0.035 * s, 0, 0.32 * s);
-  addCone(m, x, y, 0.27 * s, 0.2 * s, 0.62 * s, colour);
-  addCone(m, x, y, 0.2 * s, 0.46 * s, 0.96 * s, shade(colour, 1.06));
+  addCone(m, x, y, 0.27 * s, 0.2 * s, 0.62 * s, colour, sides);
+  addCone(m, x, y, 0.2 * s, 0.46 * s, 0.96 * s, shade(colour, 1.06), sides);
 }
 
 // Broadleaf tree: a trunk and a faceted canopy (a flattened six-sided
 // bipyramid), about 0.9 * s tall.
-function addBroadleaf(m, x, y, s, colour) {
+function addBroadleaf(m, x, y, s, colour, sides = 6) {
   addTrunk(m, x, y, 0.04 * s, 0, 0.52 * s);
   const r = 0.3 * s, ze = 0.58 * s, zt = 0.92 * s, zb = 0.36 * s;
   const ring = [];
-  for (let i = 0; i < 6; i++) {
-    const a = (i / 6) * Math.PI * 2;
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2;
     ring.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, z: ze });
   }
   const top = { x, y, z: zt }, bottom = { x, y, z: zb };
-  for (let i = 0; i < 6; i++) {
-    const j = (i + 1) % 6, a = ((i + 0.5) / 6) * Math.PI * 2;
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides, a = ((i + 0.5) / sides) * Math.PI * 2;
     const hint = { x: Math.cos(a), y: Math.sin(a), z: 0 };
     m.face([ring[i], ring[j], top], colour, outwardNormal([ring[i], ring[j], top], { x: hint.x, y: hint.y, z: 1 }));
     m.face([ring[j], ring[i], bottom], shade(colour, 0.94), outwardNormal([ring[j], ring[i], bottom], { x: hint.x, y: hint.y, z: -1 }));
@@ -720,6 +720,9 @@ const FOLIAGE = [C.foliage, C.foliageLight, C.foliageDark];
 // and their mirrors. A forest tile picks one by hash; a lone tree tile (no
 // forest neighbour) uses one of the two-tree layouts.
 const CLUSTERS = [];
+// The same clusters for small scales (under FINE_SCALE): no contact shadows
+// and four-sided canopies, since a tile is then under 24 px wide.
+const FAR_CLUSTERS = [];
 // Six baked rock piles (two boulders each) and small lone pebbles.
 const ROCKS = [];
 const PEBBLES = [];
@@ -758,6 +761,7 @@ function clusterLayout(v, mirror) {
 // changes, since the contact shadows are part of the baked shapes).
 function rebuildBakes() {
   CLUSTERS.length = 0;
+  FAR_CLUSTERS.length = 0;
   for (let mirror = 0; mirror < 2; mirror++) {
     for (let v = 0; v < 12; v++) {
       const trees = clusterLayout(v, mirror);
@@ -774,6 +778,12 @@ function rebuildBakes() {
         else addBroadleaf(m, t.x, t.y, t.s, FOLIAGE[t.c]);
       }
       CLUSTERS.push(bakeMesh(m));
+      const f = new Mesh();
+      for (const t of trees) {
+        if (t.kind === 0) addConifer(f, t.x, t.y, t.s, FOLIAGE[t.c], 4);
+        else addBroadleaf(f, t.x, t.y, t.s, FOLIAGE[t.c], 4);
+      }
+      FAR_CLUSTERS.push(bakeMesh(f));
     }
   }
   ROCKS.length = 0;
@@ -805,7 +815,8 @@ function drawForest(ctx, sx, sy, tx, ty) {
   const h = hash01(seed + 1);
   const v = lone ? (h * 4) | 0 : (h * 12) | 0; // lone trees: a two-tree layout
   const mirror = hash01(seed + 2) < 0.5 ? 0 : 12;
-  drawBaked(ctx, CLUSTERS[mirror + v], sx, sy);
+  const far = deviceScale(ctx) < FINE_SCALE;
+  drawBaked(ctx, (far ? FAR_CLUSTERS : CLUSTERS)[mirror + v], sx, sy);
 }
 
 function drawRock(ctx, sx, sy, tx, ty) {
