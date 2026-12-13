@@ -1,0 +1,387 @@
+// Terrain tile tests: water pipes (16 baked shapes, one per neighbour mask),
+// grass tufts and flowers (detail level, camera scale), the batched ground
+// polygons and the decision that depends on them (fillDiamond fills at once,
+// so per-tile overlays with their own alpha never merge), and the neighbour
+// details that come from the live city grid.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { TILE, MAP_W, MAP_H, ZONE } from '../src/sim/core.js';
+import { C, PALETTE_COLORS } from '../src/render/palette.js';
+import { shade } from '../src/render/lowpoly.js';
+import {
+  drawTile, drawPipe, pipeShapes, fillDiamond, flushGround, setDetail, detailEnabled,
+  setAnimTime, setMap, hasMap, ROAD_STEP,
+} from '../src/render/tiles.js';
+
+// True when `colour` is a palette colour or a shade() of one (the way the
+// other render tests define it; lowpoly.js has no such export).
+function isShadeOfPalette(colour) {
+  if (colour.startsWith('rgba')) return true;
+  const n = parseInt(colour.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  for (const hex of PALETTE_COLORS) {
+    const m = parseInt(hex.slice(1), 16);
+    const pr = (m >> 16) & 255, pg = (m >> 8) & 255, pb = m & 255;
+    const k = (r + g + b) / (pr + pg + pb);
+    if (k > 0 && Math.abs(r - pr * k) <= 14 && Math.abs(g - pg * k) <= 14 && Math.abs(b - pb * k) <= 14) return true;
+  }
+  return false;
+}
+
+// Recording 2D context: every fill with its colour, polygon points and the
+// alpha it was drawn with. getTransform().a is the camera scale (the LOD).
+function recordingCtx(scale = 1) {
+  const fills = [];
+  let current = null;
+  const ctx = {
+    fills, get calls() { return fills.length; },
+    fillStyle: '', strokeStyle: '', lineWidth: 1, globalAlpha: 1,
+    beginPath() { current = { pts: [] }; },
+    moveTo(x, y) { current.pts.push([x, y]); },
+    lineTo(x, y) { current.pts.push([x, y]); },
+    closePath() {},
+    fill() { fills.push({ colour: ctx.fillStyle, pts: current.pts, alpha: ctx.globalAlpha }); },
+    stroke() { fills.push({ colour: ctx.strokeStyle, pts: current ? current.pts : [], stroke: true, alpha: ctx.globalAlpha }); },
+    getTransform() { return { a: scale }; },
+  };
+  return ctx;
+}
+const colours = (ctx) => ctx.fills.map((f) => f.colour);
+const allPalette = (ctx, what) => {
+  for (const c of colours(ctx)) assert.ok(isShadeOfPalette(c) || /^rgba\(20,30,50,0\.\d+\)$/.test(c), `${what}: ${c}`);
+};
+// Centre of a fill's points.
+function centre(fill) {
+  let x = 0, y = 0;
+  for (const p of fill.pts) { x += p[0]; y += p[1]; }
+  return [x / fill.pts.length, y / fill.pts.length];
+}
+// Screen position of the centre of tile (tx, ty), as the scene computes it.
+function tileCentre(tx, ty) {
+  return [32 * (tx - ty), 16 * (tx + ty)];
+}
+// Undo the projection on the ground plane: screen px -> tile units.
+function unproject(x, y) { return [(x / 32 + y / 16) / 2, (y / 16 - x / 32) / 2]; }
+
+const reset = () => { setDetail(true); setAnimTime(0); setMap(null); };
+
+// ---------- water pipes ----------
+
+test('pipeShapes() bakes sixteen different shapes, one per neighbour mask, in palette colours', () => {
+  reset();
+  const shapes = pipeShapes();
+  assert.equal(shapes.length, 16);
+  const geometries = new Set();
+  for (let mask = 0; mask < 16; mask++) {
+    const shape = shapes[mask];
+    assert.ok(shape.length >= 2, `shape ${mask}: body, pale top and rim are several fills`);
+    for (const face of shape) {
+      assert.ok(face.loops.length >= 1 && face.loops[0].length >= 3, `face of ${mask}`);
+      // Lit faces are baked as shades of their palette colour (faceColour).
+      assert.ok(isShadeOfPalette(face.colour), `${mask}: ${face.colour} is a palette colour or shade`);
+      if (face.colour.startsWith('rgba')) assert.match(face.colour, /^rgba\(20,30,50,0\.\d+\)$/, `${mask}: only the contact shadow is translucent`);
+    }
+    geometries.add(JSON.stringify(shape.map((f) => f.loops)));
+  }
+  assert.equal(geometries.size, 16, 'every mask has its own geometry');
+});
+
+test('a pipe runs toward each connected neighbour and stops short toward the others', () => {
+  reset();
+  const shapes = pipeShapes();
+  // For each of the four sides: how far the pipe reaches along that side,
+  // measured in tile units on the run's axis (points within the pipe's width
+  // of the axis). A connected run reaches the tile edge (0.5); the stub of an
+  // isolated pipe stops at 0.3 and the junction plate at about 0.13.
+  const sides = { 1: [0, -1], 2: [1, 0], 4: [0, 1], 8: [-1, 0] };
+  for (const [bit, [dx, dy]] of Object.entries(sides)) {
+    for (let mask = 0; mask < 16; mask++) {
+      // Conduit geometry only: the contact shadow (translucent) lies beyond.
+      const pts = shapes[mask].filter((f) => !f.colour.startsWith('rgba')).flatMap((f) => f.loops.flat());
+      let reach = -Infinity;
+      for (const [x, y] of pts) {
+        const [wx, wy] = unproject(x, y);
+        if (Math.abs(-wx * dy + wy * dx) < 0.12) reach = Math.max(reach, wx * dx + wy * dy);
+      }
+      if (mask & Number(bit)) assert.ok(reach > 0.45, `mask ${mask}: the run toward ${bit} reaches the edge (${reach.toFixed(2)})`);
+      else if (mask === 0 && (bit === '2' || bit === '8')) assert.ok(reach > 0.25 && reach < 0.4, `mask 0: the isolated stub toward ${bit} stops at 0.3 (${reach.toFixed(2)})`);
+      else assert.ok(reach < 0.3, `mask ${mask}: nothing runs toward ${bit} (${reach.toFixed(2)})`);
+    }
+  }
+});
+
+test('every pipe shape has a conduit body, a pale rim and the round valve plate', () => {
+  reset();
+  const isShadeOf = (colour, base) => {
+    if (colour === base) return true;
+    const n = parseInt(colour.slice(1), 16), m = parseInt(base.slice(1), 16);
+    const k = (n & 255) / (m & 255); // blue channel, where water colours differ most
+    return Math.abs(((n >> 16) & 255) - ((m >> 16) & 255) * k) <= 2 && Math.abs(((n >> 8) & 255) - ((m >> 8) & 255) * k) <= 2 && Math.abs((n & 255) - (m & 255) * k) <= 2;
+  };
+  for (let mask = 0; mask < 16; mask++) {
+    const c = pipeShapes()[mask].map((f) => f.colour);
+    assert.ok(c.includes(C.curb), `mask ${mask}: pale skirt and plate rim (flat, unlit)`);
+    assert.ok(c.some((x) => isShadeOf(x, C.waterDeep)), `mask ${mask}: plate side is a shade of waterDeep`);
+    assert.ok(c.some((x) => isShadeOf(x, C.steel) || isShadeOf(x, C.steelDark)), `mask ${mask}: centre bolt`);
+    assert.ok(c.some((x) => [C.waterDark, C.water].some((b) => isShadeOf(x, b))), `mask ${mask}: conduit (${c})`);
+  }
+});
+
+test('drawPipe paints the baked shape of its mask at the tile centre', () => {
+  reset();
+  const shapes = pipeShapes();
+  for (let mask = 0; mask < 16; mask++) {
+    const ctx = recordingCtx();
+    drawPipe(ctx, 200, 160, mask);
+    assert.equal(ctx.calls, shapes[mask].length, `mask ${mask}: one fill per baked colour run`);
+    assert.deepEqual(colours(ctx), shapes[mask].map((f) => f.colour));
+    allPalette(ctx, `pipe ${mask}`);
+    // Screen relative: the same mask elsewhere is the same drawing, moved.
+    const other = recordingCtx();
+    drawPipe(other, 240, 144, mask);
+    const rel = (c, ox, oy) => JSON.stringify(c.fills.map((f) => f.pts.map(([x, y]) => [Math.round(x - ox), Math.round(y - oy)])));
+    assert.equal(rel(ctx, 200, 160), rel(other, 240, 144));
+  }
+  // Only the four low bits count, like the road bitmask.
+  const ctx = recordingCtx(), ref = recordingCtx();
+  drawPipe(ctx, 200, 160, 0x13);
+  drawPipe(ref, 200, 160, 3);
+  assert.deepEqual(ctx.fills, ref.fills);
+});
+
+test('the pipe contact shadow comes with the detail level only', () => {
+  setDetail(true);
+  const withShadow = pipeShapes()[5].filter((f) => f.colour.startsWith('rgba(20,30,50,')).length;
+  setDetail(false);
+  const without = pipeShapes()[5].filter((f) => f.colour.startsWith('rgba(20,30,50,')).length;
+  assert.ok(withShadow > 0, 'a soft shadow at high detail');
+  assert.equal(without, 0, 'no shadow at low detail');
+  setDetail(true);
+});
+
+// ---------- grass detail ----------
+
+test('about a third of the grass tiles carry tufts: three blades in foliage and dark grass', () => {
+  reset();
+  // Blades are batched per colour inside a tile and a mottling patch (a flat
+  // five-gon) of the same dark tone may share the first fill, so blades are
+  // found by walking each fill's points: a blade is three consecutive points
+  // whose base is 0.032 tile wide (1 px, on a 2:1 step) and whose tip stands
+  // well above it; anything else belongs to a patch.
+  const blades = (ctx, colour) => ctx.fills.filter((f) => f.colour === colour).flatMap((f) => {
+    const out = [];
+    for (let i = 0; i + 2 < f.pts.length; i++) {
+      const [a, b, tip] = f.pts.slice(i, i + 3);
+      const d = [b[0] - a[0], b[1] - a[1]];
+      if (Math.abs(Math.abs(d[0]) - 1.02) < 0.15 && Math.abs(Math.abs(d[1]) - 0.51) < 0.15 && tip[1] < Math.min(a[1], b[1]) - 3) { out.push([a, b, tip]); i += 2; }
+    }
+    return out;
+  });
+  let withTufts = 0;
+  const bladeColours = new Set();
+  for (let ty = 0; ty < 16; ty++) {
+    for (let tx = 0; tx < 16; tx++) {
+      const [sx, sy] = tileCentre(tx, ty);
+      const ctx = recordingCtx(1);
+      drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
+      allPalette(ctx, `grass ${tx},${ty}`);
+      const foliage = blades(ctx, C.foliage);
+      const dark = blades(ctx, C.grassDark);
+      if (foliage.length) { withTufts++; assert.ok(dark.length === foliage.length * 2, `two dark blades per foliage blade (${dark.length} / ${foliage.length})`); }
+      for (const t of foliage) bladeColours.add(C.foliage);
+      for (const t of dark) bladeColours.add(C.grassDark);
+      // Batched: a fill changes only when the colour changes (dark, foliage,
+      // dark, foliage, dark at the most), plus a mottling patch of either tone.
+      const bladeFills = ctx.fills.slice(1).filter((f) => f.colour === C.foliage || f.colour === C.grassDark);
+      assert.ok(bladeFills.length <= 5, `${foliage.length + dark.length} blades in ${bladeFills.length} fills`);
+      // Kept off the tile edges (roads, zones and pipes drawn later use the
+      // centre lanes): the base sits well inside the ground diamond and the
+      // tip leans only a little from it (its screen height is the blade).
+      for (const [a, b, tip] of [...foliage, ...dark]) {
+        const bx = (a[0] + b[0]) / 2, by = (a[1] + b[1]) / 2;
+        assert.ok(Math.abs(bx - sx) / 32 + Math.abs(by - sy) / 16 < 0.75, 'the base is kept inside the tile, well off the edges');
+        assert.ok(Math.abs(tip[0] - bx) < 2.5 && tip[1] < by - 3, 'a short blade leaning slightly, standing on its base');
+      }
+    }
+  }
+  assert.ok(withTufts > 40 && withTufts < 170, `about a third of 256 tiles: ${withTufts}`);
+  assert.deepEqual([...bladeColours].sort(), [C.foliage, C.grassDark].sort());
+});
+
+test('mottling patches tone the lawn on some tiles in a neighbouring grass tone', () => {
+  reset();
+  let mottled = 0;
+  for (let ty = 0; ty < 16; ty++) {
+    for (let tx = 0; tx < 16; tx++) {
+      const [sx, sy] = tileCentre(tx, ty);
+      const ctx = recordingCtx(1);
+      drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
+      // The mottling is a flat five-gon on the ground (all points on z = 0.002,
+      // so its screen height is that of the ground diamond's slope).
+      const patch = ctx.fills.find((f) => f.pts.length === 5 && [C.grassLight, C.grassDark].includes(f.colour));
+      if (patch) { mottled++; assert.notEqual(patch.colour, ctx.fills[0].colour, 'a different tone than the lawn'); }
+    }
+  }
+  assert.ok(mottled > 30 && mottled < 200, `some tiles: ${mottled}`);
+});
+
+test('tufts, mottling and flowers show at the high detail level and at a close camera scale only', () => {
+  const [sx, sy] = tileCentre(3, 3);
+  const drawing = (detail, scale) => {
+    setDetail(detail); setAnimTime(0); setMap(null);
+    const ctx = recordingCtx(scale);
+    drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
+    return ctx;
+  };
+  const fine = drawing(true, 1), far = drawing(true, 0.5), coarse = drawing(false, 1);
+  assert.ok(fine.calls >= 2, 'ground and detail at scale 1');
+  assert.ok(far.calls < fine.calls, `zoomed out drops the detail (${far.calls} < ${fine.calls})`);
+  assert.ok(coarse.calls < fine.calls, `detail off drops it (${coarse.calls} < ${fine.calls})`);
+  assert.equal(detailEnabled(), false);
+  assert.equal(coarse.calls, far.calls, 'both reduce the tile to the plain ground');
+
+  const [fx, fy] = tileCentre(2, 2);
+  const flowersAt = (detail, scale) => {
+    setDetail(detail); setAnimTime(0); setMap(null);
+    const ctx = recordingCtx(scale);
+    drawTile(ctx, fx, fy, TILE.FLOWERS, 0, false, 0);
+    return ctx;
+  };
+  const fFine = flowersAt(true, 1), fFar = flowersAt(true, 0.6), fOff = flowersAt(false, 1);
+  const heads = (ctx) => ctx.fills.filter((f) => C.flowers.includes(f.colour)).length;
+  assert.equal(heads(fFine), 5, 'five heads at high detail');
+  assert.equal(heads(fFar), 0, 'none when zoomed out');
+  assert.equal(heads(fOff), 0, 'none at low detail');
+  setDetail(true);
+});
+
+test('flowers: five heads in the flower palette on five stems inside the tile', () => {
+  reset();
+  const [sx, sy] = tileCentre(2, 2);
+  const ctx = recordingCtx(1);
+  drawTile(ctx, sx, sy, TILE.FLOWERS, 0, false, 0);
+  const heads = ctx.fills.filter((f) => C.flowers.includes(f.colour));
+  assert.equal(heads.length, 5);
+  // A stem is a small dark quad; the heads between them keep the stems from
+  // merging into one fill, so there are five, alternating with the heads.
+  const stems = ctx.fills.filter((f) => f.colour === C.foliageDark);
+  assert.equal(stems.length, 5, 'five stems');
+  for (const s of stems) assert.equal(s.pts.length, 4, 'a stem is a quad');
+  for (let k = 0; k < 5; k++) {
+    assert.equal(ctx.fills.indexOf(stems[k]) + 1, ctx.fills.indexOf(heads[k]), 'each head sits right above its stem, in paint order');
+    assert.equal(heads[k].pts.length, 4, 'a head is a quad');
+    const [cx, cy] = centre(heads[k]);
+    assert.ok(Math.abs(cx - sx) / 32 + Math.abs(cy - sy) / 16 < 0.6, 'inside the tile');
+    assert.ok(heads[k].pts.every(([, y]) => y <= centre(stems[k])[1]), 'the head floats above its stem');
+  }
+  // Deterministic: the same tile draws the same colours.
+  const again = recordingCtx(1);
+  drawTile(again, sx, sy, TILE.FLOWERS, 0, false, 0);
+  assert.deepEqual(colours(again), colours(ctx));
+});
+
+// ---------- ground batching ----------
+
+test('same-colour ground polygons of one tile batch into one fill', () => {
+  reset();
+  // A closed road tile has four curb bands and four curb corners: one fill.
+  const ctx = recordingCtx(1);
+  drawTile(ctx, 200, 160, TILE.GRASS, 0, true, 0);
+  const curb = ctx.fills.filter((f) => f.colour === C.curb);
+  assert.equal(curb.length, 1, `one curb fill, not ${curb.length}`);
+  assert.equal(curb[0].pts.length, 32, 'eight quads of four points in one path');
+  // The lane dashes of a straight road: one fill.
+  const straight = recordingCtx(1);
+  drawTile(straight, 200, 160, TILE.GRASS, 0, true, 5);
+  assert.equal(straight.fills.filter((f) => f.colour === C.lane).length, 1, 'lane dashes batched');
+});
+
+test('fillDiamond fills at once with the caller\'s alpha, so tile overlays never merge', () => {
+  const ctx = recordingCtx(1);
+  ctx.globalAlpha = 0.25; fillDiamond(ctx, 0, 0, C.road);
+  ctx.globalAlpha = 0.5; fillDiamond(ctx, 0, 0, C.road);
+  assert.equal(ctx.calls, 2);
+  assert.deepEqual(ctx.fills.map((f) => f.alpha), [0.25, 0.5]);
+  // After a tile it comes last, with its own alpha, in call order.
+  reset();
+  const b = recordingCtx(1);
+  drawTile(b, 200, 160, TILE.GRASS, 0, true, 5);
+  b.globalAlpha = 0.3; fillDiamond(b, 200, 160, C.road);
+  const last = b.fills[b.fills.length - 1];
+  assert.equal(last.alpha, 0.3);
+  assert.equal(last.colour, C.road);
+  assert.equal(b.fills.filter((f) => f.colour === C.road).length, 2, 'the overlay is its own fill, apart from the asphalt');
+});
+
+test('a batch never spans two tiles: a tile ends with everything flushed', () => {
+  reset();
+  const a = recordingCtx(1), b = recordingCtx(1);
+  drawTile(a, 200, 160, TILE.GRASS, 0, true, 0);
+  drawTile(b, 240, 176, TILE.GRASS, 0, true, 0);
+  assert.deepEqual(a.fills.map((f) => [f.colour, f.pts.length]), b.fills.map((f) => [f.colour, f.pts.length]));
+  assert.equal(b.fills.filter((f) => f.colour === C.curb).length, 1, 'the second tile has its own curb fill');
+  const c = recordingCtx(1);
+  flushGround(c);
+  assert.equal(c.calls, 0, 'nothing left pending');
+});
+
+// ---------- neighbour details from the city grid ----------
+
+test('setMap(): foam and shallow bands on the water side of a shore, sidewalks toward zoned lots', () => {
+  reset();
+  assert.equal(hasMap(), false);
+  const n = MAP_W * MAP_H;
+  const terrain = new Uint8Array(n).fill(TILE.GRASS);
+  const zone = new Uint8Array(n);
+  const city = { terrain, zone, footprint: new Uint8Array(n) };
+  // A lake at (4, 4); a zoned lot at (6, 4), east of a road at (5, 4).
+  terrain[4 * MAP_W + 4] = TILE.WATER;
+  zone[4 * MAP_W + 6] = 1;
+  setMap(city);
+  assert.equal(hasMap(), true);
+  // The water tile shows the shore toward its east neighbour (grass): a foam
+  // line (a four-point edge band) and, under it, a darker shallow band.
+  const [wx, wy] = tileCentre(4, 4);
+  const water = recordingCtx(1);
+  drawTile(water, wx, wy, TILE.WATER, 0, false, 0);
+  const shoreBands = (ctx, colour) => ctx.fills.filter((f) => {
+    if (f.colour !== colour || f.pts.length !== 4) return false;
+    const w = f.pts.map(([x, y]) => unproject(x - wx, y - wy));
+    // A band along the +tx edge: x within the edge strip, y spanning the edge.
+    return w.every(([x]) => x > 0.3 && x <= 0.5 + 1e-6) && Math.min(...w.map((p) => p[1])) < -0.45 && Math.max(...w.map((p) => p[1])) > 0.45;
+  });
+  assert.ok(shoreBands(water, C.wave).length >= 1, 'foam line on the shore');
+  assert.ok(shoreBands(water, C.waterDeep).length >= 1, 'shallow band');
+  const foam = shoreBands(water, C.wave)[0];
+  const [fx, fy] = centre(foam);
+  assert.ok(fx > wx, 'the foam lies toward +tx (lower right of the tile)');
+  // Without a map the same tile has open-water crests but no shore band.
+  setMap(null);
+  const bare = recordingCtx(1);
+  drawTile(bare, wx, wy, TILE.WATER, 0, false, 0);
+  assert.equal(shoreBands(bare, C.wave).length, 0, 'no foam without the city grid');
+  assert.equal(shoreBands(bare, C.waterDeep).length, 0, 'no shallow band without the city grid');
+  // A road next to a zoned lot gets a sidewalk on that side.
+  setMap(city);
+  const [rx, ry] = tileCentre(5, 4);
+  const road = recordingCtx(1);
+  drawTile(road, rx, ry, TILE.GRASS, 0, true, 5);
+  const walks = road.fills.filter((f) => f.colour === C.pavement);
+  assert.equal(walks.length, 1, 'one sidewalk fill');
+  const [px, py] = centre(walks[0]);
+  assert.ok(px > rx && py > ry, 'on the +tx side (lower right on screen), batched');
+  // A road tile away from zones has none.
+  const [ox, oy] = tileCentre(5, 7);
+  const other = recordingCtx(1);
+  drawTile(other, ox, oy, TILE.GRASS, 0, true, 5);
+  assert.ok(!colours(other).includes(C.pavement), 'no sidewalk without a zoned neighbour');
+  setMap(null);
+  assert.equal(hasMap(), false);
+});
+
+test('ROAD_STEP is the bitmask the roads and pipes share', () => {
+  assert.deepEqual(ROAD_STEP[1], [0, -1]);
+  assert.deepEqual(ROAD_STEP[2], [1, 0]);
+  assert.deepEqual(ROAD_STEP[4], [0, 1]);
+  assert.deepEqual(ROAD_STEP[8], [-1, 0]);
+});

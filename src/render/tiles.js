@@ -1,26 +1,40 @@
 // Ground tiles for the low poly renderer: grass, forest, sand, rock, water,
-// roads, water pipes and zone strips, in the smooth isometric camera.
+// roads with curbs, sidewalks and lane markings, water pipes and zone strips,
+// in the smooth isometric camera.
 // Art direction: .agents/skills/lowpoly-iso/SKILL.md
 //
 //   drawTile(ctx, sx, sy, tile, zone, road, neighbors)
 //          (sx, sy) = centre of the tile diamond in world px. tile = TILE.*;
 //          zone = 0 | 1|2|3 | ZONE string; road = truthy; neighbors is the
 //          bitmask of connected road tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx).
-//   drawTileShade(ctx, sx, sy, darkness)   night tint of one tile
-//   setAnimTime(t)                         clock for the water waves
-//   setGridVisible(on)                     faint tile outlines
+//   drawTileShade(ctx, sx, sy, darkness)       night tint of one tile
+//   setAnimTime(t)                             clock for the water waves
+//   setGridVisible(on)                         faint tile outlines
+//   drawPipe(ctx, sx, sy, neighbors)            water pipe toward each connected
+//          neighbour (same bitmask as roads: 1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx)
+//   setDetail(on)                              ground detail (tufts, mottling,
+//          flowers, sand speckles) and contact shadows
+//   setMap(city)                               optional live view of the city
+//          grid (terrain, zone, footprint) so a tile knows its neighbours:
+//          shore bands and sand rims, sidewalks next to zoned lots, lone trees.
 //
-// The ground is painted as flat diamonds with a gentle per-tile colour
-// variation (two grass tones in a loose 2x2 pattern plus a deterministic
-// jitter), so the map reads as a continuous lawn rather than a checkerboard.
-// Forests are clusters of low poly trees drawn with the kit. Water is flat
-// with a few slow drifting lighter polygons and a lighter rim toward the
-// shore. Roads are asphalt diamonds with a curb on closed edges and a
-// dashed centre line toward each connected neighbour.
+// How it is drawn. Everything that does not move is baked once per kind, never
+// per position: trees, rocks, zone strips and pipes are built as meshes with
+// the kit (lowpoly.js), culled against the fixed camera and stored as
+// screen-relative polygons with their final shaded colours (bakeMesh), so a
+// tile costs one path fill per visible face and no per-frame projection,
+// normal or sorting work. Flat ground detail (grass mottling, tufts, shore
+// bands, curbs, lane dashes, waves) is a handful of small polygons per tile.
+// Per-tile variation comes from a deterministic hash of the tile position.
+//
+// Small ground detail (tufts, flowers, speckles, mottling, extra waves) is
+// drawn at the high detail level only and when the camera scale is at least
+// 0.75 device px per world px, so a zoomed-out map stays a clean diorama and
+// stays fast.
 
-import { TILE_W, TILE_H, TILE, ZONE, ZONE_COLOR } from '../sim/core.js';
+import { TILE_W, TILE_H, TILE, ZONE, MAP_W, MAP_H } from '../sim/core.js';
 import { C, ZONE_TINT, normalizeZone, SHADE } from './palette.js';
-import { Mesh, hash01, shade } from './lowpoly.js';
+import { Mesh, hash01, shade, project, faceColour } from './lowpoly.js';
 
 const HW = TILE_W / 2; // 32
 const HH = TILE_H / 2; // 16
@@ -31,12 +45,22 @@ export function setAnimTime(t) { animTime = Number.isFinite(t) ? t : 0; }
 let gridVisible = false;
 export function setGridVisible(on) { gridVisible = !!on; }
 
-// Sprite cache hook kept for the scene's call signature; the low poly tiles
-// are cheap flat fills and are drawn directly.
-export function setSprites() {}
-export function spriteCount() { return 0; }
+// Detail level ("shadows and highlights" of the player settings): ground
+// detail (tufts, mottling, flowers, speckles) and the contact shadows of the
+// baked shapes. Off keeps the baked shapes without their shadows.
+let detailOn = true;
+export function setDetail(on) {
+  const next = on !== false;
+  if (next === detailOn) return;
+  detailOn = next;
+  rebuildBakes();
+  rebuildPipes();
+}
+export function detailEnabled() { return detailOn; }
 
-// A filled diamond centred at (sx, sy), optionally grown by `g` world px.
+// ---------- flat ground polygons ----------
+
+// Path of a filled diamond centred at (sx, sy), grown by g world px.
 export function diamondPath(ctx, sx, sy, g = 0) {
   ctx.beginPath();
   ctx.moveTo(sx, sy - HH - g / 2);
@@ -45,140 +69,395 @@ export function diamondPath(ctx, sx, sy, g = 0) {
   ctx.lineTo(sx - HW - g, sy);
   ctx.closePath();
 }
-export function fillDiamond(ctx, sx, sy, color, g = 0) {
-  diamondPath(ctx, sx, sy, g);
-  ctx.fillStyle = color;
+// Fills at once: callers may change globalAlpha or the transform between
+// calls (the scene's overlay tints do), so this one is never batched.
+export function fillDiamond(ctx, sx, sy, colour, g = 0) {
+  flushGround();
+  const h = 0.5 + g;
+  ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy - h * HH * 2);
+  ctx.lineTo(sx + h * HW * 2, sy);
+  ctx.lineTo(sx, sy + h * HH * 2);
+  ctx.lineTo(sx - h * HW * 2, sy);
+  ctx.closePath();
   ctx.fill();
 }
 
-// Per-tile grass tone: two tones in a loose pattern, plus jitter.
-const GRASS_TONES = [C.grass, C.grassAlt, C.grassLight, C.grass, C.grassAlt, C.grassDark];
-function grassTone(tx, ty) {
-  const h = hash01(Math.imul(tx + 7, 73856093) ^ Math.imul(ty + 13, 19349663));
-  const pattern = ((tx & 1) ^ (ty & 1)) ? 1 : 0;
-  return GRASS_TONES[(pattern + (h < 0.12 ? 2 : h > 0.9 ? 5 : 0)) % GRASS_TONES.length];
+// Flat ground polygons of one colour that follow each other inside one tile
+// are collected into a single path and filled once (flushGround), which
+// cuts the fill calls for roads, shore lines and grass detail by a third.
+let batch = null; // { ctx, colour }
+
+export function flushGround() {
+  if (!batch) return;
+  batch.ctx.fill();
+  batch = null;
 }
 
-// A tree cluster on a forest tile: two or three trees of different sizes.
-const treeCache = new Map();
-function forestTrees(seed) {
-  let trees = treeCache.get(seed);
-  if (!trees) {
-    trees = [];
-    const n = 2 + Math.floor(hash01(seed + 1) * 2); // 2 or 3
-    for (let i = 0; i < n; i++) {
-      const a = hash01(seed + 10 + i * 7), b = hash01(seed + 11 + i * 7);
-      trees.push({
-        x: (a - 0.5) * 0.7, y: (b - 0.5) * 0.7,
-        size: 0.75 + hash01(seed + 20 + i * 3) * 0.4,
-        colour: [C.foliage, C.foliageLight, C.foliageDark][i % 3],
-      });
-    }
-    if (treeCache.size > 4096) treeCache.clear();
-    treeCache.set(seed, trees);
-  }
-  return trees;
-}
-
-function drawForest(ctx, sx, sy, tx, ty) {
-  fillDiamond(ctx, sx, sy, C.forest);
-  const seed = Math.imul(tx + 3, 911) ^ Math.imul(ty + 5, 373);
-  const trees = forestTrees(seed);
-  // Back to front so the front trees overlap the ones behind.
-  trees.sort((a, b) => (a.x + a.y) - (b.x + b.y));
-  for (const t of trees) {
-    const m = new Mesh();
-    m.tree(t.x, t.y, t.size, t.colour);
-    m.draw(ctx, sx + (t.x - t.y) * HW, sy + (t.x + t.y) * HH);
-  }
-}
-
-// Water: flat with a lighter rim on the shore side and drifting wave polygons.
-function drawWater(ctx, sx, sy, tx, ty) {
-  fillDiamond(ctx, sx, sy, C.water);
-  const seed = Math.imul(tx + 1, 73856093) ^ Math.imul(ty + 2, 19349663);
-  const phase = animTime * 0.35;
-  for (let i = 0; i < 2; i++) {
-    const h = hash01(seed + i * 31);
-    const dx = Math.sin(phase + h * 6.28) * 8;
-    const x = sx + (h - 0.5) * 36 + dx, y = sy + (hash01(seed + 50 + i) - 0.5) * 14;
-    ctx.fillStyle = i === 0 ? C.wave : C.waterDark;
+function groundLoop(ctx, sx, sy, colour, pts) {
+  if (batch && (batch.ctx !== ctx || batch.colour !== colour)) flushGround();
+  if (!batch) {
+    ctx.fillStyle = colour;
     ctx.beginPath();
-    ctx.moveTo(x - 7, y);
-    ctx.lineTo(x, y - 2.5);
-    ctx.lineTo(x + 7, y);
-    ctx.lineTo(x, y + 2.5);
-    ctx.closePath();
+    batch = { ctx, colour };
+  }
+  let p = pts[0];
+  ctx.moveTo(sx + (p[0] - p[1]) * HW, sy + (p[0] + p[1]) * HH - p[2] * HH * 2);
+  for (let i = 1; i < pts.length; i++) {
+    p = pts[i];
+    ctx.lineTo(sx + (p[0] - p[1]) * HW, sy + (p[0] + p[1]) * HH - p[2] * HH * 2);
+  }
+  ctx.closePath();
+}
+
+// Polygon given in tile units relative to the tile centre: [[x, y, z], ...].
+// z is in tile heights (0.5 = the tile's half height on screen).
+function groundPoly(ctx, sx, sy, colour, pts) {
+  groundLoop(ctx, sx, sy, colour, pts);
+}
+
+// Axis aligned rectangle on the ground: x0..x1 by y0..y1 in tile units.
+function groundQuad(ctx, sx, sy, colour, x0, y0, x1, y1, z = 0) {
+  groundLoop(ctx, sx, sy, colour, [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]);
+}
+
+// Band along one tile edge (side 0..3 = N, E, S, W), between `outer` and
+// `inner` tile units inside that edge, spanning `lo`..`hi` along the edge
+// (default the whole edge).
+function edgeBand(ctx, sx, sy, colour, side, outer, inner, lo = -0.5, hi = 0.5) {
+  const e = 0.5;
+  switch (side) {
+    case 0: groundQuad(ctx, sx, sy, colour, lo, -e + outer, hi, -e + inner); break;
+    case 1: groundQuad(ctx, sx, sy, colour, e - inner, lo, e - outer, hi); break;
+    case 2: groundQuad(ctx, sx, sy, colour, lo, e - inner, hi, e - outer); break;
+    default: groundQuad(ctx, sx, sy, colour, -e + outer, lo, -e + inner, hi); break;
+  }
+}
+
+// Deterministic per-tile randomness.
+function seedOf(tx, ty) { return Math.imul(tx + 7, 73856093) ^ Math.imul(ty + 13, 19349663); }
+
+// ---------- baking: meshes -> screen-relative polygons ----------
+
+// Direction from the scene toward the camera. project() puts the (1, 1)
+// corner of a unit square lowest on screen, so the camera sits at +x, +y,
+// above: the walls it sees are y = y1 (lit, the light comes from -x... see
+// LIGHT) and x = x1 (shaded).
+const CAM = { x: 1, y: 1, z: 1.2 };
+const CAM_LEN = Math.hypot(CAM.x, CAM.y, CAM.z);
+const UP = { x: 0, y: 0, z: 1 };
+
+// Unit normal of a planar polygon (Newell), turned to point along `hint`.
+function outwardNormal(pts, hint) {
+  let nx = 0, ny = 0, nz = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length];
+    nx += (a.y - b.y) * (a.z + b.z);
+    ny += (a.z - b.z) * (a.x + b.x);
+    nz += (a.x - b.x) * (a.y + b.y);
+  }
+  const l = Math.hypot(nx, ny, nz) || 1;
+  const n = { x: nx / l, y: ny / l, z: nz / l };
+  return n.x * hint.x + n.y * hint.y + n.z * hint.z >= 0 ? n : { x: -n.x, y: -n.y, z: -n.z };
+}
+
+function signedArea(loop) {
+  let a = 0;
+  for (let i = 0, n = loop.length; i < n; i++) {
+    const p = loop[i], q = loop[(i + 1) % n];
+    a += p[0] * q[1] - q[0] * p[1];
+  }
+  return a;
+}
+
+// Bake a mesh: the faces the camera sees, in painter order, projected around
+// the mesh origin and coloured once. Consecutive faces of one colour merge
+// into one fill. Flat (unlit) faces such as shadows keep their colour.
+export function bakeMesh(mesh) {
+  const faces = mesh.faces.slice().sort((a, b) => (a.layer || 0) - (b.layer || 0));
+  const out = [];
+  for (const f of faces) {
+    const n = f.normal || faceNormalOf(f.points);
+    const facing = n.x * CAM.x + n.y * CAM.y + n.z * CAM.z;
+    if (!f.flat && facing <= 0.02 * CAM_LEN) continue; // back face
+    const colour = f.flat ? f.colour : faceColour(f.colour, n);
+    const loop = [];
+    for (const p of f.points) {
+      const q = project(p, 0, 0);
+      loop.push([q.x, q.y]);
+    }
+    if (signedArea(loop) < 0) loop.reverse(); // one winding, so merged loops never cancel
+    const last = out[out.length - 1];
+    if (last && last.colour === colour) last.loops.push(loop);
+    else out.push({ colour, loops: [loop] });
+  }
+  return out;
+}
+
+// Normal without the camera flip (bakeMesh culls on its own).
+function faceNormalOf(points) {
+  return outwardNormal(points, UP);
+}
+
+// Paint a baked shape at (sx, sy), the projection of its origin.
+export function drawBaked(ctx, shape, sx, sy) {
+  flushGround();
+  for (let k = 0; k < shape.length; k++) {
+    const f = shape[k];
+    ctx.fillStyle = f.colour;
+    ctx.beginPath();
+    for (let j = 0; j < f.loops.length; j++) {
+      const loop = f.loops[j];
+      ctx.moveTo(sx + loop[0][0], sy + loop[0][1]);
+      for (let i = 1; i < loop.length; i++) ctx.lineTo(sx + loop[i][0], sy + loop[i][1]);
+      ctx.closePath();
+    }
     ctx.fill();
   }
 }
 
-export const ROAD_STEP = Object.freeze({ 1: [2, -1], 2: [2, 1], 4: [-2, 1], 8: [-2, -1] });
+// Soft contact shadow of the kit (three nested translucent diamonds), added
+// to a mesh as flat faces so it bakes with the shape it belongs to.
+function addShadow(m, x0, y0, x1, y1, strength = 1) {
+  for (let i = 3; i >= 1; i--) addShadowLayer(m, x0, y0, x1, y1, strength, i);
+}
 
-export function drawRoad(ctx, sx, sy, neighbors = 0) {
-  // Asphalt slightly inset from the tile, a curb on the edges that do not
-  // connect to a neighbouring road.
-  fillDiamond(ctx, sx, sy, C.curb);
-  fillDiamond(ctx, sx, sy, C.road, -3);
-  // Lane dashes toward each connected neighbour (a 2:1 staircase).
-  ctx.fillStyle = C.lane;
-  for (let b = 1; b < 16; b <<= 1) {
-    if (!(neighbors & b)) continue;
-    const [dx, dy] = ROAD_STEP[b];
-    for (let i = 1; i <= 5; i++) {
-      ctx.fillRect(sx + dx * i * 3 - 1.5, sy + dy * i * 1.5 - 0.75, 3, 1.5);
+// One layer of the soft contact shadow (i = 3 the widest and faintest).
+function addShadowLayer(m, x0, y0, x1, y1, strength, i) {
+  {
+    const grow = 0.06 * i, ox = 0.05 + 0.03 * i, oy = 0.03 + 0.02 * i;
+    const a = (0.06 * strength) / i;
+    m.poly([
+      { x: x0 - grow + ox, y: y0 - grow + oy, z: 0 }, { x: x1 + grow + ox, y: y0 - grow + oy, z: 0 },
+      { x: x1 + grow + ox, y: y1 + grow + oy, z: 0 }, { x: x0 - grow + ox, y: y1 + grow + oy, z: 0 },
+    ], `rgba(20,30,50,${a.toFixed(3)})`, { flat: true, layer: -1 });
+  }
+}
+
+// ---------- optional live view of the city grid ----------
+
+// Set by the scene (draw.setMap(city)) once per frame or on a new game. The
+// arrays are read live, never copied. Without it the terrain draws the same,
+// minus the neighbour-dependent details (shore bands, sand rims, sidewalks).
+let mapTerrain = null, mapZone = null, mapFootprint = null;
+export function setMap(city) {
+  const n = MAP_W * MAP_H;
+  const ok = (a) => !!a && a.length >= n;
+  mapTerrain = ok(city && city.terrain) ? city.terrain : null;
+  mapZone = ok(city && city.zone) ? city.zone : null;
+  mapFootprint = ok(city && city.footprint) ? city.footprint : null;
+}
+export function hasMap() { return !!mapTerrain; }
+
+function inMap(tx, ty) { return tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H; }
+function terrainAt(tx, ty) {
+  if (!mapTerrain || !inMap(tx, ty)) return null;
+  return mapTerrain[ty * MAP_W + tx];
+}
+// True on a zoned lot or a building footprint (lots lose their zone flag once
+// built, but still get a sidewalk).
+function zonedAt(tx, ty) {
+  if (!mapZone || !inMap(tx, ty)) return false;
+  const i = ty * MAP_W + tx;
+  return mapZone[i] > 0 || (mapFootprint ? mapFootprint[i] > 0 : false);
+}
+
+// The four sides, in the road bitmask order: N (-ty), E (+tx), S (+ty), W (-tx).
+const SIDE_DX = [0, 1, 0, -1];
+const SIDE_DY = [-1, 0, 1, 0];
+
+// Sides whose neighbour is land (for a water tile).
+function shoreMask(tx, ty) {
+  let m = 0;
+  for (let s = 0; s < 4; s++) {
+    const t = terrainAt(tx + SIDE_DX[s], ty + SIDE_DY[s]);
+    if (t !== null && t !== TILE.WATER) m |= 1 << s;
+  }
+  return m;
+}
+// Sides whose neighbour is water (for a land tile).
+function waterMask(tx, ty) {
+  let m = 0;
+  for (let s = 0; s < 4; s++) if (terrainAt(tx + SIDE_DX[s], ty + SIDE_DY[s]) === TILE.WATER) m |= 1 << s;
+  return m;
+}
+function forestNeighbours(tx, ty) {
+  let n = 0;
+  for (let s = 0; s < 4; s++) if (terrainAt(tx + SIDE_DX[s], ty + SIDE_DY[s]) === TILE.FOREST) n++;
+  return n;
+}
+
+// ---------- camera scale (level of detail) ----------
+
+// Device px per world px of the current frame's world transform, read once
+// per frame (the scene calls setAnimTime before the tiles of a frame).
+let lodCtx = null, lodTime = NaN, lodScale = 1;
+function deviceScale(ctx) {
+  if (ctx !== lodCtx || animTime !== lodTime) {
+    lodCtx = ctx; lodTime = animTime;
+    let s = 1;
+    try { if (typeof ctx.getTransform === 'function') s = ctx.getTransform().a || 1; } catch { s = 1; }
+    lodScale = s;
+  }
+  return lodScale;
+}
+// Small ground detail (tufts, mottling, flowers, speckles) shows at this
+// scale and above, and only while the detail level is on.
+const FINE_SCALE = 0.75;
+function fineDetail(ctx) { return detailOn && deviceScale(ctx) >= FINE_SCALE; }
+
+// ---------- ground: grass, flowers, sand ----------
+
+// Per-tile grass tone: two close greens most of the time, a lighter or darker
+// one now and then, all from the tile hash (no visible pattern).
+function grassTone(tx, ty) {
+  const h = hash01(seedOf(tx, ty));
+  if (h < 0.1) return C.grassLight;
+  if (h > 0.9) return C.grassDark;
+  return h < 0.5 ? C.grass : C.grassAlt;
+}
+
+// A soft irregular patch of a neighbouring tone, so the lawn is never flat.
+function mottling(ctx, sx, sy, seed, tone) {
+  const light = tone === C.grassDark || tone === C.grassAlt;
+  const colour = light ? C.grassLight : C.grassDark;
+  const h = hash01(seed + 21);
+  const cx = (hash01(seed + 22) - 0.5) * 0.4, cy = (hash01(seed + 23) - 0.5) * 0.4;
+  const r = 0.08 + hash01(seed + 24) * 0.08;
+  const pts = [];
+  for (let k = 0; k < 5; k++) {
+    const a = (k / 5) * Math.PI * 2 + h * 1.5;
+    const rr = r * (0.7 + 0.5 * hash01(seed + 25 + k));
+    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, 0.002]);
+  }
+  groundPoly(ctx, sx, sy, colour, pts);
+}
+
+// Three blades of grass, a few pixels tall.
+function tuft(ctx, sx, sy, x, y, seed) {
+  for (let k = 0; k < 3; k++) {
+    const h = hash01(seed + k * 3);
+    const bx = x + (k - 1) * 0.045, by = y + (h - 0.5) * 0.05;
+    const lean = (h - 0.5) * 0.06, hgt = 0.11 + h * 0.07;
+    const colour = k === 1 ? C.foliage : C.grassDark;
+    groundPoly(ctx, sx, sy, colour, [[bx - 0.016, by, 0], [bx + 0.016, by, 0], [bx + lean, by, hgt]]);
+  }
+}
+
+// Flower heads on short stems.
+function flowers(ctx, sx, sy, seed) {
+  for (let k = 0; k < 5; k++) {
+    const a = hash01(seed + 40 + k * 5), b = hash01(seed + 41 + k * 5);
+    const x = (a - 0.5) * 0.6, y = (b - 0.5) * 0.6;
+    const colour = C.flowers[(hash01(seed + 42 + k * 5) * C.flowers.length) | 0];
+    groundQuad(ctx, sx, sy, C.foliageDark, x - 0.008, y - 0.008, x + 0.008, y + 0.008, 0.05);
+    groundQuad(ctx, sx, sy, colour, x - 0.025, y - 0.025, x + 0.025, y + 0.025, 0.1);
+  }
+}
+
+// Sand next to water: a wet, darker band along the shore.
+function sandRim(ctx, sx, sy, mask) {
+  for (let s = 0; s < 4; s++) {
+    if (!(mask & (1 << s))) continue;
+    edgeBand(ctx, sx, sy, C.sandDark, s, 0, 0.1);
+  }
+}
+
+function drawGrass(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  const tone = grassTone(tx, ty);
+  fillDiamond(ctx, sx, sy, tone);
+  const fine = fineDetail(ctx);
+  if (fine && hash01(seed + 20) < 0.45) mottling(ctx, sx, sy, seed, tone);
+  // Tufts on about a third of the tiles, kept off the tile edges and the
+  // centre so roads, zones and pipes drawn later stay clean.
+  if (fine && hash01(seed + 26) < 0.34) {
+    const t = hash01(seed + 27);
+    tuft(ctx, sx, sy, (hash01(seed + 28) - 0.5) * 0.5, (hash01(seed + 29) - 0.5) * 0.5, seed + 30);
+    if (t < 0.35) tuft(ctx, sx, sy, (hash01(seed + 31) - 0.5) * 0.55, (hash01(seed + 32) - 0.5) * 0.55, seed + 33);
+  }
+  const water = mapTerrain ? waterMask(tx, ty) : 0;
+  if (water) {
+    // A sandy bank toward the water.
+    for (let s = 0; s < 4; s++) if (water & (1 << s)) edgeBand(ctx, sx, sy, C.sand, s, 0, 0.12);
+  }
+}
+
+function drawSand(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  const fine = fineDetail(ctx);
+  fillDiamond(ctx, sx, sy, hash01(seed + 50) < 0.5 ? C.sand : C.sandDark);
+  if (fine && hash01(seed + 51) < 0.5) {
+    const a = hash01(seed + 52), b = hash01(seed + 53);
+    groundPoly(ctx, sx, sy, C.sand, [
+      [(a - 0.5) * 0.4 - 0.14, (b - 0.5) * 0.4, 0.002], [(a - 0.5) * 0.4, (b - 0.5) * 0.4 - 0.1, 0.002],
+      [(a - 0.5) * 0.4 + 0.16, (b - 0.5) * 0.4, 0.002], [(a - 0.5) * 0.4, (b - 0.5) * 0.4 + 0.1, 0.002],
+    ]);
+  }
+  if (mapTerrain) sandRim(ctx, sx, sy, waterMask(tx, ty));
+}
+
+// ---------- water ----------
+
+function drawWater(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  const fine = fineDetail(ctx);
+  // Two close blues in soft 2 x 2 blocks.
+  fillDiamond(ctx, sx, sy, hash01(seedOf(tx >> 1, ty >> 1) + 77) < 0.3 ? C.waterDark : C.water);
+  if (mapTerrain) {
+    const shore = shoreMask(tx, ty);
+    if (shore) {
+      for (let s = 0; s < 4; s++) {
+        if (!(shore & (1 << s))) continue;
+        edgeBand(ctx, sx, sy, C.waterDeep, s, 0.035, 0.17); // darker shallow band
+        edgeBand(ctx, sx, sy, C.wave, s, 0, 0.035); // foam line on the shore
+      }
     }
   }
-  if (!neighbors) ctx.fillRect(sx - 6, sy - 0.75, 12, 1.5);
-}
-
-// Water pipe on a tile: a 2:1 stepped line toward each connected neighbour
-// and a junction square, drawn with round caps.
-export function drawPipe(ctx, sx, sy, neighbors = 0) {
-  ctx.strokeStyle = C.waterDeep;
-  ctx.lineWidth = 3;
-  ctx.lineCap = 'round';
-  ctx.beginPath();
-  for (let b = 1; b < 16; b <<= 1) {
-    if (!(neighbors & b)) continue;
-    const [dx, dy] = ROAD_STEP[b];
-    ctx.moveTo(sx, sy);
-    ctx.lineTo(sx + dx * 8, sy + dy * 8);
+  // Two layers of gentle waves: light crests drifting one way, a darker
+  // ripple the other, each on its own phase.
+  const t = animTime;
+  const crests = fine ? 3 : 1;
+  for (let i = 0; i < crests; i++) {
+    const h1 = hash01(seed + 61 + i * 7), h2 = hash01(seed + 62 + i * 7), h3 = hash01(seed + 63 + i *7);
+    const ph = h3 * 6.283;
+    const x = (h1 - 0.5) * 0.44 + Math.sin(t * 0.45 + ph) * 0.07;
+    const y = (h2 - 0.5) * 0.22 + Math.cos(t * 0.33 + ph) * 0.03;
+    const len = 0.06 + h3 * 0.05;
+    groundPoly(ctx, sx, sy, C.wave, [[x - len, y, 0.004], [x, y - 0.03, 0.004], [x + len, y, 0.004], [x, y + 0.03, 0.004]]);
   }
-  if (!neighbors) { ctx.moveTo(sx - 6, sy); ctx.lineTo(sx + 6, sy); }
-  ctx.stroke();
-  ctx.fillStyle = C.wave;
-  ctx.beginPath();
-  ctx.arc(sx, sy, 2.5, 0, Math.PI * 2);
-  ctx.fill();
+  {
+    const h1 = hash01(seed + 71), h2 = hash01(seed + 72), h3 = hash01(seed + 73);
+    const ph = h3 * 6.283;
+    const x = (h1 - 0.5) * 0.4 + Math.cos(t * 0.3 + ph) * 0.08;
+    const y = (h2 - 0.5) * 0.26 + Math.sin(t * 0.27 + ph) * 0.04;
+    groundPoly(ctx, sx, sy, C.waterDark, [[x - 0.11, y, 0.003], [x, y - 0.022, 0.003], [x + 0.11, y, 0.003], [x, y + 0.022, 0.003]]);
+  }
 }
 
-// Draw one ground tile. See the header.
+// ---------- the tile ----------
+
 export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
   const tx = Math.round((sx / HW + sy / HH) / 2), ty = Math.round((sy / HH - sx / HW) / 2);
   if (road) {
-    drawRoad(ctx, sx, sy, neighbors || 0);
+    drawRoad(ctx, sx, sy, neighbors || 0, mapZone ? sidewalkMask(tx, ty) : 0);
   } else {
     switch (tile) {
       case TILE.WATER: drawWater(ctx, sx, sy, tx, ty); break;
       case TILE.FOREST: drawForest(ctx, sx, sy, tx, ty); break;
-      case TILE.SAND: fillDiamond(ctx, sx, sy, hash01(tx * 31 + ty) < 0.5 ? C.sand : C.sandDark); break;
-      case TILE.ROCK: fillDiamond(ctx, sx, sy, hash01(tx * 17 + ty * 5) < 0.5 ? C.rock : C.rockLight); break;
-      default: fillDiamond(ctx, sx, sy, grassTone(tx, ty));
+      case TILE.SAND: drawSand(ctx, sx, sy, tx, ty); break;
+      case TILE.ROCK: drawRock(ctx, sx, sy, tx, ty); break;
+      case TILE.FLOWERS:
+        drawGrass(ctx, sx, sy, tx, ty);
+        if (fineDetail(ctx)) flowers(ctx, sx, sy, seedOf(tx, ty));
+        break;
+      default: drawGrass(ctx, sx, sy, tx, ty);
     }
   }
   const z = normalizeZone(zone);
-  if (z) {
-    // Zone strip: a translucent band along the two upper edges.
-    ctx.strokeStyle = ZONE_TINT[z];
-    ctx.lineWidth = 3;
-    ctx.lineCap = 'butt';
-    ctx.beginPath();
-    ctx.moveTo(sx - HW, sy);
-    ctx.lineTo(sx, sy - HH);
-    ctx.lineTo(sx + HW, sy);
-    ctx.stroke();
-  }
+  if (z) drawZoneStrips(ctx, sx, sy, z);
+  flushGround();
   if (gridVisible) {
     ctx.strokeStyle = C.grid;
     ctx.lineWidth = 1;
@@ -187,18 +466,376 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
   }
 }
 
-export function drawTileDirect(ctx, sx, sy, tile, zone, road, neighbors) {
-  drawTile(ctx, sx, sy, tile, zone, road, neighbors);
-}
-
-// Night tint of one tile (darkness 0..1), quantized colours from the palette.
+// Night tint of one tile (darkness 0..1).
 export function drawTileShade(ctx, sx, sy, darkness) {
-  const q = Math.max(0, Math.min(20, Math.round(darkness * 20)));
-  if (!q) return;
+  if (!(darkness > 0)) return;
+  const q = Math.max(1, Math.min(20, Math.round(darkness * 20)));
   fillDiamond(ctx, sx, sy, SHADE[q], 1);
+  flushGround();
 }
 
-// Detail toggle (shadows and highlights). Kept for the scene's contract.
-let detailOn = true;
-export function setDetail(on) { detailOn = on !== false; }
-export function detailEnabled() { return detailOn; }
+// Zone strips: low flat strips along the two upper edges of a zoned lot, in
+// the zone colour, with their lit front and shaded side.
+function drawZoneStrips(ctx, sx, sy, key) {
+  const colour = ZONE_TINT[key];
+  const w = 0.08, e = 0.5;
+  const h = 0.04;
+  // Top faces.
+  groundQuad(ctx, sx, sy, colour, -e, -e, -e + w, e);
+  groundQuad(ctx, sx, sy, colour, -e + w, -e, e, -e + w);
+  // West strip's visible side (toward +x).
+  groundPoly(ctx, sx, sy, shade(colour, 0.72), [[-e + w, -e, 0], [-e + w, e, 0], [-e + w, e, h], [-e + w, -e, h]]);
+  // North strip's visible side (toward -y).
+  groundPoly(ctx, sx, sy, shade(colour, 0.9), [[-e, -e, 0], [e, -e, 0], [e, -e, h], [-e, -e, h]]);
+}
+
+// ---------- roads ----------
+
+// Step (in tile units, x and y) toward the neighbour of a road bitmask bit.
+export const ROAD_STEP = Object.freeze({ 1: [0, -1], 2: [1, 0], 4: [0, 1], 8: [-1, 0] });
+
+// Curb band width, sidewalk width and the sidewalk's own curb (tile units
+// inside the tile edge).
+const CURB = 0.1, WALK = 0.2, WALK_CURB = 0.05, LANE_W = 0.025;
+
+// Sides of a road tile whose neighbour is a zoned lot: these get a sidewalk.
+function sidewalkMask(tx, ty) {
+  let m = 0;
+  for (let s = 0; s < 4; s++) if (zonedAt(tx + SIDE_DX[s], ty + SIDE_DY[s])) m |= 1 << s;
+  return m;
+}
+
+export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
+  neighbors &= 15;
+  sidewalks &= ~neighbors & 15;
+  // Asphalt fills the whole diamond; the bands of the closed edges cover the
+  // rest, so two road tiles meet across an open edge without a seam.
+  fillDiamond(ctx, sx, sy, C.road);
+  // Inset of the asphalt per side: a closed edge has a curb or a sidewalk.
+  const ins = [0, 0, 0, 0];
+  for (let s = 0; s < 4; s++) {
+    if (neighbors & (1 << s)) continue;
+    ins[s] = sidewalks & (1 << s) ? WALK + WALK_CURB : CURB;
+  }
+  for (let s = 0; s < 4; s++) {
+    if (neighbors & (1 << s)) continue;
+    if (sidewalks & (1 << s)) {
+      // Sidewalk along the whole edge, a paving joint and its curb on the
+      // inner side; the pavement turns the corner into the next side.
+      edgeBand(ctx, sx, sy, C.pavement, s, 0, WALK, -0.5, 0.5);
+      edgeBand(ctx, sx, sy, C.pavementDark, s, WALK - 0.012, WALK, -0.5, 0.5);
+      edgeBand(ctx, sx, sy, C.curb, s, WALK, WALK + WALK_CURB, -0.5, 0.5);
+      continue;
+    }
+    // A plain curb stops short of a closed neighbouring edge, whose own band
+    // (curb, or a sidewalk that wraps around the corner) covers the corner.
+    const lo = -0.5 + ins[(s + 3) & 3], hi = 0.5 - ins[(s + 1) & 3];
+    edgeBand(ctx, sx, sy, C.curb, s, 0, CURB, lo, hi);
+  }
+  // Corners between two plain curbs.
+  for (let s = 0; s < 4; s++) {
+    const n = (s + 1) & 3;
+    if ((neighbors & (1 << s)) || (neighbors & (1 << n))) continue;
+    if ((sidewalks & ((1 << s) | (1 << n)))) continue;
+    const xs = s === 0 || s === 3 ? [-0.5, -0.5 + CURB] : [0.5 - CURB, 0.5];
+    const ys = s === 0 ? [-0.5, -0.5 + CURB] : [0.5 - CURB, 0.5];
+    groundQuad(ctx, sx, sy, C.curb, xs[0], ys[0], xs[1], ys[1]);
+  }
+  // Lane dashes from the centre toward each connected neighbour.
+  if (!neighbors) {
+    groundQuad(ctx, sx, sy, C.lane, -0.14, -LANE_W, 0.14, LANE_W, 0.004);
+    return;
+  }
+  let count = 0;
+  for (let s = 0; s < 4; s++) if (neighbors & (1 << s)) count++;
+  const a0 = count >= 3 ? 0.3 : count === 1 ? -0.1 : 0.1, a1 = count >= 3 ? 0.46 : 0.38;
+  if (count >= 3) {
+    // Crosswalk: light bars across the mouth of every arm of a junction.
+    for (let s = 0; s < 4; s++) {
+      if (!(neighbors & (1 << s))) continue;
+      for (let k = -3; k <= 3; k++) {
+        const c = k * 0.12;
+        switch (s) {
+          case 0: groundQuad(ctx, sx, sy, C.curb, c - 0.03, -a1, c + 0.03, -a1 + 0.1, 0.004); break;
+          case 1: groundQuad(ctx, sx, sy, C.curb, a1 - 0.1, c - 0.03, a1, c + 0.03, 0.004); break;
+          case 2: groundQuad(ctx, sx, sy, C.curb, c - 0.03, a1 - 0.1, c + 0.03, a1, 0.004); break;
+          default: groundQuad(ctx, sx, sy, C.curb, -a1, c - 0.03, -a1 + 0.1, c + 0.03, 0.004); break;
+        }
+      }
+    }
+  }
+  for (let s = 0; s < 4; s++) {
+    if (!(neighbors & (1 << s))) continue;
+    switch (s) {
+      case 0: groundQuad(ctx, sx, sy, C.lane, -LANE_W, -a1, LANE_W, -a0, 0.004); break;
+      case 1: groundQuad(ctx, sx, sy, C.lane, a0, -LANE_W, a1, LANE_W, 0.004); break;
+      case 2: groundQuad(ctx, sx, sy, C.lane, -LANE_W, a0, LANE_W, a1, 0.004); break;
+      default: groundQuad(ctx, sx, sy, C.lane, -a1, -LANE_W, -a0, LANE_W, 0.004); break;
+    }
+  }
+}
+
+// ---------- water pipes ----------
+
+// A water pipe tile: a low capped conduit toward every connected neighbour
+// (a steel-blue run with a pale skirt at the ground, so it reads on grass and
+// on asphalt alike) and a round valve plate at the junction. Sixteen shapes
+// are baked once per neighbour mask.
+
+const PIPE_R = 0.075, PIPE_Z = 0.09;
+
+// One conduit from the tile centre toward a neighbour: a chamfered box run,
+// built as the faces the camera can see.
+function addPipeRun(m, dx, dy, length) {
+  // Perpendicular (on the ground) to the run.
+  const px = -dy, py = dx;
+  const L = length, w = PIPE_R, t = PIPE_R * 0.5, h = PIPE_Z;
+  const at = (along, across, z) => ({ x: dx * along + px * across, y: dy * along + py * across, z });
+  const body = C.waterDark, rim = C.curb, top = C.water;
+  for (const sgn of [1, -1]) {
+    const side = { x: px * sgn, y: py * sgn, z: 0 };
+    // Pale skirt on the ground, a little wider than the body (unlit, so it
+    // stays a pale rim whatever the run's direction).
+    m.face([at(0, w * 1.2 * sgn, 0), at(L, w * 1.2 * sgn, 0), at(L, w * 1.2 * sgn, t * 0.5), at(0, w * 1.2 * sgn, t * 0.5)], rim, side, { flat: true });
+    // Body wall.
+    m.face([at(0, w * sgn, 0), at(L, w * sgn, 0), at(L, w * sgn, h - t), at(0, w * sgn, h - t)], body, side);
+    // Chamfer up to the flat top.
+    m.face([at(0, w * sgn, h - t), at(L, w * sgn, h - t), at(L, (w - t) * sgn, h), at(0, (w - t) * sgn, h)], body, { x: side.x * 0.7, y: side.y * 0.7, z: 0.7 });
+  }
+  // Flat top.
+  m.face([at(0, -(w - t), h), at(L, -(w - t), h), at(L, w - t, h), at(0, w - t, h)], top, UP);
+  // End cap toward the neighbour, when the run stops inside the tile.
+  if (L < 0.5) {
+    m.face([at(L, -w * 1.2, 0), at(L, w * 1.2, 0), at(L, w * 1.2, t * 0.5), at(L, w, t * 0.5), at(L, w, h - t), at(L, w - t, h), at(L, -(w - t), h), at(L, -w, h - t), at(L, -w, t * 0.5), at(L, -w * 1.2, t * 0.5)], body, { x: dx, y: dy, z: 0 });
+  }
+}
+
+// Junction: a faceted round valve plate, a little wider than the conduits,
+// with a pale top and a darker centre bolt.
+function addPipeJunction(m) {
+  const r = PIPE_R * 1.7, z = PIPE_Z + 0.02;
+  m.cylinder(0, 0, r, 0, r, z, 6, C.waterDeep, C.curb);
+  m.cylinder(0, 0, r * 0.45, z, r * 0.45, z + 0.035, 6, C.steelDark, C.steel);
+}
+
+const PIPES = [];
+function rebuildPipes() {
+  PIPES.length = 0;
+  for (let mask = 0; mask < 16; mask++) {
+    const m = new Mesh();
+    const dirs = [];
+    for (let b = 1; b < 16; b <<= 1) if (mask & b) { const [dx, dy] = ROAD_STEP[b]; dirs.push([dx, dy]); }
+    if (detailOn) {
+      for (const [dx, dy] of dirs) addShadow(m, Math.min(0, dx * 0.5) - PIPE_R, Math.min(0, dy * 0.5) - PIPE_R, Math.max(0, dx * 0.5) + PIPE_R, Math.max(0, dy * 0.5) + PIPE_R, 0.6);
+      addShadow(m, -PIPE_R * 1.9, -PIPE_R * 1.9, PIPE_R * 1.9, PIPE_R * 1.9, 0.7);
+    }
+    if (!dirs.length) {
+      // An isolated pipe: a short stub across the tile with capped ends.
+      addPipeRun(m, 1, 0, 0.3); addPipeRun(m, -1, 0, 0.3);
+    } else {
+      dirs.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]));
+      for (const [dx, dy] of dirs) addPipeRun(m, dx, dy, 0.5);
+    }
+    addPipeJunction(m);
+    PIPES.push(bakeMesh(m));
+  }
+}
+
+// Paint the water pipe of a tile: neighbors is the bitmask of connected
+// pipe tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx). Called after drawTile so
+// the conduit sits above the lane markings of a road.
+export function drawPipe(ctx, sx, sy, neighbors = 0) {
+  drawBaked(ctx, PIPES[neighbors & 15], sx, sy);
+}
+// The 16 baked pipe shapes (tests and the specimen tools).
+export function pipeShapes() { return PIPES; }
+
+// ---------- low poly plants and rocks ----------
+
+// Two visible sides of a trunk box (the top hides under the canopy): the
+// wall toward +y and the wall toward +x, both seen by the camera.
+function addTrunk(m, x, y, w, z0, z1) {
+  m.face([{ x: x - w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z0 }, { x: x + w, y: y + w, z: z1 }, { x: x - w, y: y + w, z: z1 }], C.trunk, { x: 0, y: 1, z: 0 });
+  m.face([{ x: x + w, y: y + w, z: z0 }, { x: x + w, y: y - w, z: z0 }, { x: x + w, y: y - w, z: z1 }, { x: x + w, y: y + w, z: z1 }], C.trunk, { x: 1, y: 0, z: 0 });
+}
+
+// Faceted cone (a conifer tier) with its apex at z1. Each side face gets its
+// outward normal so it is lit by its direction and culled when it faces away.
+function addCone(m, cx, cy, r, z0, z1, colour, sides = 6) {
+  for (let i = 0; i < sides; i++) {
+    const a0 = (i / sides) * Math.PI * 2, a1 = ((i + 1) / sides) * Math.PI * 2;
+    const p0 = { x: cx + Math.cos(a0) * r, y: cy + Math.sin(a0) * r, z: z0 };
+    const p1 = { x: cx + Math.cos(a1) * r, y: cy + Math.sin(a1) * r, z: z0 };
+    const apex = { x: cx, y: cy, z: z1 };
+    const mid = (a0 + a1) / 2;
+    m.face([p0, p1, apex], colour, outwardNormal([p0, p1, apex], { x: Math.cos(mid), y: Math.sin(mid), z: 0.3 }));
+  }
+}
+
+// Conifer: a short trunk under two stacked tiers, about s tall (tile units).
+function addConifer(m, x, y, s, colour, sides = 6) {
+  addTrunk(m, x, y, 0.035 * s, 0, 0.32 * s);
+  addCone(m, x, y, 0.27 * s, 0.2 * s, 0.62 * s, colour, sides);
+  addCone(m, x, y, 0.2 * s, 0.46 * s, 0.96 * s, shade(colour, 1.06), sides);
+}
+
+// Broadleaf tree: a trunk and a faceted canopy (a flattened six-sided
+// bipyramid), about 0.9 * s tall.
+function addBroadleaf(m, x, y, s, colour, sides = 6) {
+  addTrunk(m, x, y, 0.04 * s, 0, 0.52 * s);
+  const r = 0.3 * s, ze = 0.58 * s, zt = 0.92 * s, zb = 0.36 * s;
+  const ring = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2;
+    ring.push({ x: x + Math.cos(a) * r, y: y + Math.sin(a) * r, z: ze });
+  }
+  const top = { x, y, z: zt }, bottom = { x, y, z: zb };
+  for (let i = 0; i < sides; i++) {
+    const j = (i + 1) % sides, a = ((i + 0.5) / sides) * Math.PI * 2;
+    const hint = { x: Math.cos(a), y: Math.sin(a), z: 0 };
+    m.face([ring[i], ring[j], top], colour, outwardNormal([ring[i], ring[j], top], { x: hint.x, y: hint.y, z: 1 }));
+    m.face([ring[j], ring[i], bottom], shade(colour, 0.94), outwardNormal([ring[j], ring[i], bottom], { x: hint.x, y: hint.y, z: -1 }));
+  }
+}
+
+// Boulder: an irregular five-sided dome, h tall.
+function addBoulder(m, x, y, r, h, colour) {
+  const base = [], mid = [];
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2 + 0.3;
+    const kj = 0.8 + 0.4 * hash01(i * 17 + Math.round(r * 100));
+    base.push({ x: x + Math.cos(a) * r * kj, y: y + Math.sin(a) * r * kj, z: 0 });
+    mid.push({ x: x + Math.cos(a + 0.25) * r * 0.7 * kj, y: y + Math.sin(a + 0.25) * r * 0.7 * kj, z: h * 0.55 });
+  }
+  const apex = { x: x + r * 0.15, y: y - r * 0.1, z: h };
+  for (let i = 0; i < 5; i++) {
+    const j = (i + 1) % 5, a = ((i + 0.5) / 5) * Math.PI * 2 + 0.3;
+    const hint = { x: Math.cos(a), y: Math.sin(a), z: 0 };
+    m.face([base[i], base[j], mid[j], mid[i]], colour, outwardNormal([base[i], base[j], mid[j], mid[i]], hint));
+    m.face([mid[i], mid[j], apex], shade(colour, 1.05), outwardNormal([mid[i], mid[j], apex], { x: hint.x, y: hint.y, z: 1 }));
+  }
+}
+
+// ---------- forest: tree clusters ----------
+
+const FOLIAGE = [C.foliage, C.foliageLight, C.foliageDark];
+
+// 24 baked clusters: 12 layouts (4 with two trees, 4 with three, 4 with four)
+// and their mirrors. A forest tile picks one by hash; a lone tree tile (no
+// forest neighbour) uses one of the two-tree layouts.
+const CLUSTERS = [];
+// The same clusters for small scales (under FINE_SCALE): no contact shadows
+// and four-sided canopies, since a tile is then under 24 px wide.
+const FAR_CLUSTERS = [];
+// Six baked rock piles (two boulders each) and small lone pebbles.
+const ROCKS = [];
+const PEBBLES = [];
+
+// The 12 tree layouts, built once from a fixed seed: trees apart from each
+// other and inside the tile, sorted back to front (screen depth is x + y).
+const LAYOUTS = (function buildLayouts() {
+  let st = 0x2f6e2b1;
+  const rnd = () => { st = (Math.imul(st, 1103515245) + 12345) & 0x7fffffff; return st / 0x7fffffff; };
+  const sizes = [0.95, 0.8, 1.05, 0.75];
+  const out = [];
+  for (let v = 0; v < 12; v++) {
+    const n = 2 + (v >> 2); // 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4
+    const pts = [];
+    for (let i = 0; i < n; i++) pts.push({ x: 0, y: 0, s: sizes[i], kind: rnd() < 0.5 ? 0 : 1, c: (rnd() * 3) | 0 });
+    for (let i = 0; i < n; i++) {
+      for (let tries = 0; tries < 40; tries++) {
+        const px = (rnd() - 0.5) * 0.66, py = (rnd() - 0.5) * 0.66;
+        const ok = pts.slice(0, i).every((q) => Math.hypot(px - q.x, py - q.y) >= 0.3);
+        if (ok || tries === 39) { pts[i].x = px; pts[i].y = py; break; }
+      }
+    }
+    pts.sort((a, b) => (a.x + a.y) - (b.x + b.y));
+    out.push(pts);
+  }
+  return out;
+})();
+
+function clusterLayout(v, mirror) {
+  const pts = LAYOUTS[v];
+  if (!mirror) return pts;
+  return pts.map((t) => ({ ...t, x: t.y, y: t.x })).sort((a, b) => (a.x + a.y) - (b.x + b.y));
+}
+
+// Bake every cluster, rock pile and pebble (done again when the detail level
+// changes, since the contact shadows are part of the baked shapes).
+function rebuildBakes() {
+  CLUSTERS.length = 0;
+  FAR_CLUSTERS.length = 0;
+  for (let mirror = 0; mirror < 2; mirror++) {
+    for (let v = 0; v < 12; v++) {
+      const trees = clusterLayout(v, mirror);
+      const m = new Mesh();
+      // A soft shadow under each canopy, then the trees back to front. The
+      // three shadow layers of all trees are grouped per layer (same colour
+      // and order independent, as they are one dark colour at three alphas),
+      // so they bake into three fills per tile instead of three per tree.
+      if (detailOn) {
+        for (let i = 3; i >= 1; i--) for (const t of trees) addShadowLayer(m, t.x - 0.2 * t.s, t.y - 0.2 * t.s, t.x + 0.2 * t.s, t.y + 0.2 * t.s, 0.8, i);
+      }
+      for (const t of trees) {
+        if (t.kind === 0) addConifer(m, t.x, t.y, t.s, FOLIAGE[t.c]);
+        else addBroadleaf(m, t.x, t.y, t.s, FOLIAGE[t.c]);
+      }
+      CLUSTERS.push(bakeMesh(m));
+      const f = new Mesh();
+      for (const t of trees) {
+        if (t.kind === 0) addConifer(f, t.x, t.y, t.s, FOLIAGE[t.c], 4);
+        else addBroadleaf(f, t.x, t.y, t.s, FOLIAGE[t.c], 4);
+      }
+      FAR_CLUSTERS.push(bakeMesh(f));
+    }
+  }
+  ROCKS.length = 0;
+  for (let v = 0; v < 6; v++) {
+    const a = hash01(v * 31 + 7), b = hash01(v * 37 + 11), c = hash01(v * 41 + 13);
+    const m = new Mesh();
+    const x0 = -0.3 + a * 0.2, y0 = -0.2 + b * 0.2;
+    if (detailOn) addShadow(m, x0 - 0.14, y0 - 0.14, x0 + 0.3, y0 + 0.3, 0.9);
+    addBoulder(m, x0, y0, 0.14 + a * 0.04, 0.12 + a * 0.08, C.rock);
+    addBoulder(m, x0 + 0.22 + c * 0.1, y0 + 0.18 + b * 0.1, 0.08 + c * 0.03, 0.07 + c * 0.05, C.rockLight);
+    ROCKS.push(bakeMesh(m));
+  }
+  PEBBLES.length = 0;
+  for (let v = 0; v < 4; v++) {
+    const a = hash01(v * 53 + 3), b = hash01(v * 59 + 5);
+    const m = new Mesh();
+    if (detailOn) addShadow(m, -0.1, -0.1, 0.1, 0.1, 0.7);
+    addBoulder(m, (a - 0.5) * 0.3, (b - 0.5) * 0.3, 0.06 + a * 0.03, 0.05 + a * 0.04, v % 2 ? C.rock : C.rockLight);
+    PEBBLES.push(bakeMesh(m));
+  }
+}
+rebuildBakes();
+rebuildPipes();
+
+function drawForest(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  fillDiamond(ctx, sx, sy, hash01(seed + 5) < 0.7 ? C.forest : C.forestDark);
+  const lone = mapTerrain && forestNeighbours(tx, ty) === 0;
+  const h = hash01(seed + 1);
+  const v = lone ? (h * 4) | 0 : (h * 12) | 0; // lone trees: a two-tree layout
+  const mirror = hash01(seed + 2) < 0.5 ? 0 : 12;
+  const far = deviceScale(ctx) < FINE_SCALE;
+  drawBaked(ctx, (far ? FAR_CLUSTERS : CLUSTERS)[mirror + v], sx, sy);
+}
+
+function drawRock(ctx, sx, sy, tx, ty) {
+  const seed = seedOf(tx, ty);
+  fillDiamond(ctx, sx, sy, grassTone(tx, ty));
+  const a = hash01(seed + 3), b = hash01(seed + 4);
+  // Bare rock plates on the ground around the boulders.
+  groundPoly(ctx, sx, sy, C.rockDark, [
+    [-0.42 + a * 0.1, -0.3 + b * 0.1, 0.004], [0.1 + a * 0.1, -0.42, 0.004], [0.44, -0.05 + b * 0.1, 0.004],
+    [0.25 - a * 0.1, 0.2, 0.004], [-0.3, 0.12 - b * 0.1, 0.004],
+  ]);
+  if (fineDetail(ctx)) {
+    groundPoly(ctx, sx, sy, C.rock, [
+      [0.05 - a * 0.1, 0.2, 0.006], [0.4, 0.1 + b * 0.1, 0.006], [0.35, 0.38, 0.006], [-0.05, 0.42, 0.006],
+    ]);
+  }
+  drawBaked(ctx, ROCKS[(hash01(seed + 1) * 6) | 0], sx, sy);
+}
