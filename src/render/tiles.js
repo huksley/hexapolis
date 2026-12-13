@@ -67,17 +67,39 @@ export function diamondPath(ctx, sx, sy, g = 0) {
   ctx.lineTo(sx - HW - g, sy);
   ctx.closePath();
 }
+// Fills at once: callers may change globalAlpha or the transform between
+// calls (the scene's overlay tints do), so this one is never batched.
 export function fillDiamond(ctx, sx, sy, colour, g = 0) {
-  diamondPath(ctx, sx, sy, g);
+  flushGround();
+  const h = 0.5 + g;
   ctx.fillStyle = colour;
+  ctx.beginPath();
+  ctx.moveTo(sx, sy - h * HH * 2);
+  ctx.lineTo(sx + h * HW * 2, sy);
+  ctx.lineTo(sx, sy + h * HH * 2);
+  ctx.lineTo(sx - h * HW * 2, sy);
+  ctx.closePath();
   ctx.fill();
 }
 
-// Polygon given in tile units relative to the tile centre: [[x, y, z], ...].
-// z is in tile heights (0.5 = the tile's half height on screen).
-function groundPoly(ctx, sx, sy, colour, pts) {
-  ctx.fillStyle = colour;
-  ctx.beginPath();
+// Flat ground polygons of one colour that follow each other inside one tile
+// are collected into a single path and filled once (flushGround), which
+// cuts the fill calls for roads, shore lines and grass detail by a third.
+let batch = null; // { ctx, colour }
+
+export function flushGround() {
+  if (!batch) return;
+  batch.ctx.fill();
+  batch = null;
+}
+
+function groundLoop(ctx, sx, sy, colour, pts) {
+  if (batch && (batch.ctx !== ctx || batch.colour !== colour)) flushGround();
+  if (!batch) {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    batch = { ctx, colour };
+  }
   let p = pts[0];
   ctx.moveTo(sx + (p[0] - p[1]) * HW, sy + (p[0] + p[1]) * HH - p[2] * HH * 2);
   for (let i = 1; i < pts.length; i++) {
@@ -85,19 +107,17 @@ function groundPoly(ctx, sx, sy, colour, pts) {
     ctx.lineTo(sx + (p[0] - p[1]) * HW, sy + (p[0] + p[1]) * HH - p[2] * HH * 2);
   }
   ctx.closePath();
-  ctx.fill();
+}
+
+// Polygon given in tile units relative to the tile centre: [[x, y, z], ...].
+// z is in tile heights (0.5 = the tile's half height on screen).
+function groundPoly(ctx, sx, sy, colour, pts) {
+  groundLoop(ctx, sx, sy, colour, pts);
 }
 
 // Axis aligned rectangle on the ground: x0..x1 by y0..y1 in tile units.
 function groundQuad(ctx, sx, sy, colour, x0, y0, x1, y1, z = 0) {
-  ctx.fillStyle = colour;
-  ctx.beginPath();
-  ctx.moveTo(sx + (x0 - y0) * HW, sy + (x0 + y0) * HH - z * HH * 2);
-  ctx.lineTo(sx + (x1 - y0) * HW, sy + (x1 + y0) * HH - z * HH * 2);
-  ctx.lineTo(sx + (x1 - y1) * HW, sy + (x1 + y1) * HH - z * HH * 2);
-  ctx.lineTo(sx + (x0 - y1) * HW, sy + (x0 + y1) * HH - z * HH * 2);
-  ctx.closePath();
-  ctx.fill();
+  groundLoop(ctx, sx, sy, colour, [[x0, y0, z], [x1, y0, z], [x1, y1, z], [x0, y1, z]]);
 }
 
 // Band along one tile edge (side 0..3 = N, E, S, W), between `outer` and
@@ -180,6 +200,7 @@ function faceNormalOf(points) {
 
 // Paint a baked shape at (sx, sy), the projection of its origin.
 export function drawBaked(ctx, shape, sx, sy) {
+  flushGround();
   for (let k = 0; k < shape.length; k++) {
     const f = shape[k];
     ctx.fillStyle = f.colour;
@@ -197,7 +218,12 @@ export function drawBaked(ctx, shape, sx, sy) {
 // Soft contact shadow of the kit (three nested translucent diamonds), added
 // to a mesh as flat faces so it bakes with the shape it belongs to.
 function addShadow(m, x0, y0, x1, y1, strength = 1) {
-  for (let i = 3; i >= 1; i--) {
+  for (let i = 3; i >= 1; i--) addShadowLayer(m, x0, y0, x1, y1, strength, i);
+}
+
+// One layer of the soft contact shadow (i = 3 the widest and faintest).
+function addShadowLayer(m, x0, y0, x1, y1, strength, i) {
+  {
     const grow = 0.06 * i, ox = 0.05 + 0.03 * i, oy = 0.03 + 0.02 * i;
     const a = (0.06 * strength) / i;
     m.poly([
@@ -427,6 +453,7 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
   }
   const z = normalizeZone(zone);
   if (z) drawZoneStrips(ctx, sx, sy, z);
+  flushGround();
   if (gridVisible) {
     ctx.strokeStyle = C.grid;
     ctx.lineWidth = 1;
@@ -440,6 +467,7 @@ export function drawTileShade(ctx, sx, sy, darkness) {
   if (!(darkness > 0)) return;
   const q = Math.max(1, Math.min(20, Math.round(darkness * 20)));
   fillDiamond(ctx, sx, sy, SHADE[q], 1);
+  flushGround();
 }
 
 // Zone strips: low flat strips along the two upper edges of a zoned lot, in
@@ -734,8 +762,13 @@ function rebuildBakes() {
     for (let v = 0; v < 12; v++) {
       const trees = clusterLayout(v, mirror);
       const m = new Mesh();
-      // A soft shadow under each canopy, then the trees back to front.
-      if (detailOn) for (const t of trees) addShadow(m, t.x - 0.2 * t.s, t.y - 0.2 * t.s, t.x + 0.2 * t.s, t.y + 0.2 * t.s, 0.8);
+      // A soft shadow under each canopy, then the trees back to front. The
+      // three shadow layers of all trees are grouped per layer (same colour
+      // and order independent, as they are one dark colour at three alphas),
+      // so they bake into three fills per tile instead of three per tree.
+      if (detailOn) {
+        for (let i = 3; i >= 1; i--) for (const t of trees) addShadowLayer(m, t.x - 0.2 * t.s, t.y - 0.2 * t.s, t.x + 0.2 * t.s, t.y + 0.2 * t.s, 0.8, i);
+      }
       for (const t of trees) {
         if (t.kind === 0) addConifer(m, t.x, t.y, t.s, FOLIAGE[t.c]);
         else addBroadleaf(m, t.x, t.y, t.s, FOLIAGE[t.c]);
