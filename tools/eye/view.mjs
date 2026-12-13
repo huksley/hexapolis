@@ -95,6 +95,23 @@ function show(buf, W, H) {
     console.log(top.slice(0, 62).map(([hex, n], i) => `${SYMBOLS[i]}=${hex}${NAMES[hex] ? '(' + NAMES[hex] + ')' : ''}:${n}`).join(' '));
     return;
   }
+  if (mode === 'pal') {
+    // nearest palette colour per cell, as a letter (upper = lit, lower = dark)
+    const keys = Object.keys(PALETTE);
+    const letter = new Map(keys.map((k, i) => [k, SYMBOLS[i]]));
+    for (const row of rows) console.log(row.map((c) => {
+      if (!c || isBg(...c)) return '.';
+      let best = null, bd = Infinity;
+      for (const k of keys) {
+        const [pr, pg, pb] = parseHex(PALETTE[k]);
+        const d = (c[0] - pr) ** 2 + (c[1] - pg) ** 2 + (c[2] - pb) ** 2;
+        if (d < bd) { bd = d; best = k; }
+      }
+      return letter.get(best);
+    }).join(''));
+    console.log(keys.map((k, i) => `${SYMBOLS[i]}=${k}`).join(' '));
+    return;
+  }
   for (const row of rows) console.log(row.map((c) => (!c || isBg(...c) ? '.' : (c[0] + c[1] + c[2] < 40) ? ' ' : char(...c))).join(''));
   console.log(top.filter(([hex]) => !isBg(...parseHex(hex))).slice(0, 12).map(([hex, n]) => `${hex}${NAMES[hex] ? '(' + NAMES[hex] + ')' : ''}:${n}`).join(' '));
 }

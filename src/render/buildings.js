@@ -1446,33 +1446,30 @@ function landmark(v, type, w, h, vr) {
         [[-b, b, z0], [-b, -b, z0], [0, 0, H]],
       ];
       const P3 = (q) => q.map((p) => P(p[0], p[1], p[2]));
+      v.face(P3(far[0]), C.wallWhiteMid, norm(0, -H, b));
+      v.face(P3(far[1]), C.wallWhiteMid, norm(-H, 0, b));
       v.face(P3(near[0]), C.wallWhite, norm(0, H, b));
       v.face(P3(near[1]), C.wallWhiteMid, norm(H, 0, b));
-      v.face(P3(far[0]), shade(C.wallWhiteMid, 0.95), norm(0, -H, b));
-      v.face(P3(far[1]), shade(C.wallWhiteMid, 0.9), norm(-H, 0, b));
-      // window strips: each a ribbon along the slope from z0 to the top
-      const strips = [-0.78, -0.5, -0.2, 0.2, 0.5, 0.78];
+      // Window strips: each a thin ribbon climbing the slope; `f` is the
+      // position across the face (-1..1), so the ribbon tapers with it.
+      const strips = [-0.66, -0.22, 0.22, 0.66];
+      const half = 0.03, za = z0 + 0.08, zb = H - 0.3;
       for (const [face, side] of [[0, 'S'], [1, 'E']]) {
+        const at = (z, k) => {
+          const r = s(z);
+          return side === 'S' ? P(k * r, r + 0.004, z) : P(r + 0.004, k * r, z);
+        };
         for (let i = 0; i < strips.length; i++) {
           const f = strips[i];
-          const on = v.lit(i * 31 + face * 7, 1);
-          const za = z0 + 0.1, zb = H - 0.35;
-          const half = 0.016;
-          const at = (z, side2, k) => {
-            const r = s(z);
-            return side2 === 'S' ? P(k * r, r + 0.004, z) : P(r + 0.004, k * r, z);
-          };
-          // dashed ribbon: lit segments in the glow pass, dark by day
-          for (let z = za; z < zb; z += 0.13) {
-            const zt = Math.min(z + 0.09, zb);
-            const litSeg = hash01(Math.imul(i + 5, 73856093) ^ Math.imul(face + 1, 19349663) ^ Math.imul((z * 50) | 0, 83492791) ^ Math.imul(v.seed + 1, 3)) < 0.55;
+          // dashed: a dark ribbon by day with floor lines, lit segments at
+          // night on a stable random subset
+          for (let z = za; z < zb; z += 0.125) {
+            const zt = Math.min(z + 0.1, zb);
+            const litSeg = hash01(Math.imul(i + 5, 73856093) ^ Math.imul(face + 1, 19349663) ^ Math.imul((z * 40) | 0, 83492791) ^ Math.imul(v.seed + 1, 3)) < 0.5;
             if (v.glow) {
-              if (litSeg) {
-                v.m.poly([at(z, side, f - half / s(z)), at(z, side, f + half / s(z)), at(zt, side, f + half / s(zt)), at(zt, side, f - half / s(zt))], C.windowLit, { flat: true });
-              }
-              continue;
-            }
-            v.m.poly([at(z, side, f - half / s(z)), at(z, side, f + half / s(z)), at(zt, side, f + half / s(zt)), at(zt, side, f - half / s(zt))], C.windowDark, { flat: true });
+              if (litSeg) v.m.poly([at(z, f - half), at(z, f + half), at(zt, f + half), at(zt, f - half)], C.windowLit, { flat: true });
+            } else if (!litSeg) v.m.poly([at(z, f - half), at(z, f + half), at(zt, f + half), at(zt, f - half)], C.windowDark, { flat: true });
+            else v.m.poly([at(z, f - half), at(z, f + half), at(zt, f + half), at(zt, f - half)], C.glassDark, { flat: true });
           }
         }
       }
@@ -1542,27 +1539,42 @@ function landmark(v, type, w, h, vr) {
       return zT + 0.55;
     }
     case 'paintedladies': {
-      // A row of three narrow Victorian houses, each a different colour,
-      // with gables, bay windows and pitched roofs.
-      const cols = [C.wallCream, C.brick, C.copper];
-      const roofs = [C.roofRed, C.roofBlue, C.roofRedDark];
-      const n = 3, span = w - 0.1, pw = span / n;
+      // A row of three tall narrow Victorian houses on a 2x1 lot, each a
+      // different colour, with gables facing the street (+y), bay windows
+      // and pitched roofs. The row runs along x.
+      const cols = [C.wallCream, C.wallWhite, C.copper];
+      const roofs = [C.roofRed, C.roofBlueDark, C.roofRedDark];
+      const n = 3, span = w - 0.12, pw = span / n, gap = 0.04;
+      const y0 = -h / 2 + 0.16, y1 = h / 2 - 0.1;
       v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.015, C.grassLight);
+      // a garden strip and a path to each door
+      v.top(-w / 2 + 0.04, y1, w / 2 - 0.04, h / 2 - 0.03, 0.02, C.grassAlt);
       for (let i = 0; i < n; i++) {
-        const xa = -span / 2 + i * pw, xb = xa + pw - 0.03;
+        const xa = -span / 2 + i * pw + gap / 2, xb = xa + pw - gap;
         const wall = cols[i], roof = roofs[i];
-        const z = 0.52;
-        v.box(xa, -0.28, xb, 0.3, 0.015, z, wall);
-        // bay window and door on the south wall
-        v.box(xa + 0.08, 0.3, xb - 0.3, 0.38, 0.12, z - 0.02, wall);
-        facade(v, 'S', 0.38, xa + 0.1, xb - 0.32, 0.12, 2, FACADE[0]);
-        v.quadS(xb - 0.26, xb - 0.1, 0.3, 0, 0.14, C.windowDark);
-        // cornice and gable roof (ridge along y so the gable faces the street)
-        ledge(v, xa, -0.28, xb, 0.3, z, 0.03, C.wallWhite, 0.02);
-        v.gableY(xa - 0.03, -0.31, xb + 0.03, 0.34, z + 0.03, 0.22, roof, wall);
-        if (v.detail) chimney(v, xa + 0.14, -0.1, z + 0.14, 0.1, C.brickDark);
+        const z = 0.8;
+        v.box(xa, y0, xb, y1, 0.015, z, wall);
+        // storey bands: a thin cornice between floors on both visible walls
+        for (const zb of [0.3, 0.56]) { v.quadS(xa, xb, y1 + 0.004, zb, zb + 0.02, C.wallWhiteMid); v.quadE(y0, y1, xb + 0.004, zb, zb + 0.02, C.wallWhiteMid); }
+        // bay window on the south wall, two storeys tall, with glass
+        const bx0 = xa + 0.07, bx1 = xb - 0.07;
+        v.box(bx0, y1, bx1, y1 + 0.09, 0.2, z - 0.06, wall, { top: C.wallWhiteMid });
+        v.quadS(bx0 + 0.03, bx1 - 0.03, y1 + 0.09, 0.26, z - 0.12, C.windowDark);
+        // windows: a column of sash windows on the upper floor on the east
+        // wall, and the door below the bay
+        v.quadS(xa + 0.1, xa + 0.24, y1, 0.02, 0.17, C.windowDark);
+        v.quadE(y0 + 0.1, y0 + 0.3, xb, 0.3, 0.44, C.windowDark);
+        v.quadE(y0 + 0.1, y0 + 0.3, xb, 0.52, 0.66, C.windowDark);
+        // cornice and a steep gable roof, ridge along y (gable to the street)
+        ledge(v, xa, y0, xb, y1, z, 0.03, C.wallWhite, 0.02);
+        v.gableY(xa - 0.03, y0 - 0.03, xb + 0.03, y1 + 0.03, z + 0.03, 0.26, roof, wall);
+        // a small window in the gable
+        v.quadS((xa + xb) / 2 - 0.05, (xa + xb) / 2 + 0.05, y1 + 0.035, z + 0.1, z + 0.2, C.windowDark);
+        // painted trim: a white band along the eaves of the gable
+        v.quadS(xa - 0.03, xb + 0.03, y1 + 0.035, z + 0.03, z + 0.07, C.wallWhite);
+        if (v.detail) chimney(v, xa + 0.12, y0 + 0.1, z + 0.2, 0.16, C.brickDark);
       }
-      return 0.8;
+      return 1.15;
     }
     case 'palace': {
       // A rotunda on a colonnade: a domed drum on eight columns, with a
