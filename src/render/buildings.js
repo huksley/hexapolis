@@ -58,18 +58,18 @@ function norm(x, y, z) { const l = Math.hypot(x, y, z) || 1; return { x: x / l, 
 // volumes, shaded by tone(), in the order they must be painted.
 export class V {
   // glow: add only the windows that are lit at night (in windowLit).
-  constructor(o = {}) { this.m = new Mesh(); this.glow = !!o.glow; this.detail = o.detail === undefined ? 1 : o.detail; this.winIndex = 0; this.lit = o.lit || (() => true); }
+  constructor(o = {}) { this.m = new Mesh(); this.glow = !!o.glow; this.detail = o.detail === undefined ? 1 : o.detail; this.winIndex = 0; this.lit = o.lit || (() => true); this.seed = o.seed || 0; }
   // A window: dark by day, windowLit at night when lit(index). Returns whether
   // the window is lit (so callers may add a frame around it).
   winS(x0, x1, y, z0, z1, colour = C.windowDark) {
     const on = this.lit(this.winIndex++, z0);
-    if (this.glow) { if (on) this.quadS(x0, x1, y, z0, z1, C.windowLit); }
+    if (this.glow) { if (on) this.m.poly([P(x0, y, z0), P(x1, y, z0), P(x1, y, z1), P(x0, y, z1)], C.windowLit, { flat: true }); }
     else this.quadS(x0, x1, y, z0, z1, colour);
     return on;
   }
   winE(y0, y1, x, z0, z1, colour = C.windowDark) {
     const on = this.lit(this.winIndex++, z0);
-    if (this.glow) { if (on) this.quadE(y0, y1, x, z0, z1, C.windowLit); }
+    if (this.glow) { if (on) this.m.poly([P(x, y0, z0), P(x, y1, z0), P(x, y1, z1), P(x, y0, z1)], C.windowLit, { flat: true }); }
     else this.quadE(y0, y1, x, z0, z1, colour);
     return on;
   }
@@ -670,7 +670,7 @@ function buildModel(b, o) {
   // keep more lights on.
   const rate = [0.42, 0.45, 0.48, 0.5, 0.55, 0.58][era];
   const lit = (index, z) => hash01(Math.imul(index + 1, 73856093) ^ Math.imul(litSeed + 3, 19349663) ^ (z * 97 | 0)) < rate;
-  const v = new V({ glow: o.glow, detail: o.detail, lit });
+  const v = new V({ glow: o.glow, detail: o.detail, lit, seed: litSeed });
   const wall = WALLS[era][variant % WALLS[era].length];
   const roof = ROOFS[era][variant % ROOFS[era].length];
   let top = 0.5;
@@ -729,34 +729,58 @@ function detailOf(opts) {
 
 // Soft contact shadow of the footprint (the kit's, in tile units around
 // the footprint centre), hugging the ground toward the lower right.
-function footprintShadow(ctx, sx, sy, w, h) {
-  contactShadow(ctx, sx, sy, -w / 2 + 0.06, -h / 2 + 0.06, w / 2 - 0.06, h / 2 - 0.06);
+function footprintShadow(ctx, sx, sy, w, h, strength = 1) {
+  contactShadow(ctx, sx, sy, -w / 2 + 0.06, -h / 2 + 0.06, w / 2 - 0.06, h / 2 - 0.06, strength);
+}
+
+// Darker, greyer colours for an unpowered or abandoned building: lit
+// windows become dark glass and every colour drops toward grey.
+function dimColours(faces) {
+  return faces.map((f) => (f.colour === C.windowLit ? C.windowDark : shade(f.colour, 0.72)));
+}
+
+// Hover: a light outline around the footprint diamond (and the roofline of
+// the model, so tall buildings read as selected too).
+function paintOverlay(ctx, sx, sy, w, h, colour) {
+  const x0 = -w / 2, x1 = w / 2, y0 = -h / 2, y1 = h / 2;
+  const p = (x, y) => [sx + (x - y) * 32, sy + (x + y) * 16];
+  const pts = [p(x0, y0), p(x1, y0), p(x1, y1), p(x0, y1)];
+  ctx.strokeStyle = colour;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(...pts[0]);
+  for (let i = 1; i < 4; i++) ctx.lineTo(...pts[i]);
+  ctx.closePath();
+  ctx.stroke();
 }
 
 export function drawBuilding(ctx, sx, sy, b, opts = {}) {
+  if (!b) return 0;
   const def = BUILDINGS[b.type] || {};
-  const w = b.w || def.w || 1, h = b.h || def.h || 1;
+  const w = Math.max(1, b.w || def.w || 1), h = Math.max(1, b.h || def.h || 1);
   const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
   const m = modelFor(b, o);
   if (b.id === -1 || opts.preview) ctx.globalAlpha = 0.6;
-  footprintShadow(ctx, sx, sy, w, h);
+  footprintShadow(ctx, sx, sy, w, h, opts.abandoned || b.abandoned ? 0.6 : 1);
   const dim = opts.powered === false || opts.abandoned || b.abandoned || b.powered === false;
   if (dim) {
     if (!m.dims) m.dims = dimColours(m.faces);
     paint(ctx, m.faces, sx, sy, m.dims);
   } else paint(ctx, m.faces, sx, sy);
-  if (opts.hovered) paintOverlay(ctx, m.faces, sx, sy, 'rgba(255,255,255,0.28)');
+  if (opts.hovered) paintOverlay(ctx, sx, sy, w, h, C.windowLit);
   if (b.id === -1 || opts.preview) ctx.globalAlpha = 1;
   return m.top;
 }
 
-// Lit windows, painted by the scene above the night tint.
+// Lit windows, painted by the scene above the night tint. Nothing is lit
+// by day, in an unpowered building or on an abandoned lot.
 export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
+  if (!b || opts.abandoned || b.abandoned || opts.powered === false || b.powered === false) return;
+  if (!((opts.night || 0) > 0.4)) return;
   const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
   const m = modelFor(b, o);
   const g = glowFor(b, o, m);
   if (!g.length) return;
-  // The lights breathe a little: a few more windows come on late.
   paint(ctx, g, sx, sy);
 }
 
@@ -1398,38 +1422,178 @@ function landmark(v, type, w, h, vr) {
       return top + 0.01;
     }
     case 'transamerica': {
-      // A slender white pyramid with side wings, vertical window strips
-      // that follow the slopes, and a spire.
-      const b = 0.8, H = 3.0;
+      // A slender white pyramid with two elevator wings and a spire.
+      // Vertical window strips climb the two near slopes.
+      const b = 0.78, H = 3.0, z0 = 0.03;
       const s = (z) => b * (1 - z / H);
-      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.03, C.pavement);
-      // far faces first (they show beside the ridge), then the near ones
-      v.face([P(b, -b, 0), P(-b, -b, 0), P(0, 0, H)], shade(C.wallWhiteMid, 0.96), norm(0, -1, b / H));
-      v.face([P(-b, b, 0), P(-b, -b, 0), P(0, 0, H)], shade(C.wallWhiteMid, 0.9), norm(-1, 0, b / H));
-      // wings on the east and west faces
-      const wy = 0.3, wx = b + 0.14, wz = 1.15;
-      v.box(-wx, -wy, -b + 0.02, wy, 0.03, wz, C.wallWhiteMid);
-      v.face([P(-wx, -wy, wz), P(-b + 0.02, -wy, wz), P(-b + 0.02, wy, wz), P(-wx, wy, wz)], C.wallWhite, UP);
-      v.face([P(b - 0.02, -wy, 0.03), P(wx, -wy, 0.03), P(wx, wy, 0.03), P(b - 0.02, wy, 0.03)].map((p) => P(p.x, p.y, wz)), C.wallWhite, UP);
-      v.wallS(b - 0.02, wx, wy, 0.03, wz, C.wallWhiteMid);
-      v.wallE(-wy, wy, wx, 0.03, wz, shade(C.wallWhiteMid, 0.8));
-      // window strips on the south and east faces
-      const strips = [-0.74, -0.45, -0.15, 0.15, 0.45, 0.74];
-      const z0 = 0.14, z1 = 2.55;
-      strips.forEach((f, i) => {
-        const on = i % 3 !== 1;
-        for (let z = z0; z < z1; z += 0.11) {
-          if (v.glow && !(on && hash01(Math.imul(i + 3, 73856093) ^ Math.imul((z * 100) | 0, 19349663) ^ 5) < 0.6)) { v.winIndex++; continue; }
-          const k0 = f - 0.022 / s(z), k1 = f + 0.022 / s(z);
-          const ka = f - 0.022 / s(z + 0.08), kb = f + 0.022 / s(z + 0.08);
-          v.m.poly([P(k0 * s(z), s(z) + 0.004, z), P(k1 * s(z), s(z) + 0.004, z), P(kb * s(z + 0.08), s(z + 0.08) + 0.004, z + 0.08), P(ka * s(z + 0.08), s(z + 0.08) + 0.004, z + 0.08)], v.glow ? C.windowLit : C.windowDark, { flat: true });
-          v.m.poly([P(s(z) + 0.004, k0 * s(z), z), P(s(z) + 0.004, k1 * s(z), z), P(s(z + 0.08) + 0.004, kb * s(z + 0.08), z + 0.08), P(s(z + 0.08) + 0.004, ka * s(z + 0.08), z + 0.08)], v.glow ? C.windowLit : C.windowDark, { flat: true });
-          v.winIndex++;
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, z0, C.pavement);
+      // wings on the east and west flanks (the elevator cores), far one first
+      const wy = 0.26, wx = b + 0.16, wz = 1.1;
+      for (const side of [-1, 1]) {
+        const xa = side < 0 ? -wx : b - 0.02, xb = side < 0 ? -b + 0.02 : wx;
+        v.box(xa, -wy, xb, wy, z0, wz, C.wallWhiteMid, { top: C.wallWhite });
+        // a dark window band on each wing's south wall
+        v.quadS(xa + 0.04, xb - 0.04, wy, wz - 0.16, wz - 0.06, C.glassDark);
+      }
+      // the pyramid: near slopes first, then the far ones (they show above
+      // the ridge), then the window strips on the near slopes
+      const near = [
+        [[b, b, z0], [-b, b, z0], [0, 0, H]], // south slope (+y): lit
+        [[b, -b, z0], [b, b, z0], [0, 0, H]], // east slope (+x): shaded
+      ];
+      const far = [
+        [[-b, -b, z0], [b, -b, z0], [0, 0, H]],
+        [[-b, b, z0], [-b, -b, z0], [0, 0, H]],
+      ];
+      const P3 = (q) => q.map((p) => P(p[0], p[1], p[2]));
+      v.face(P3(near[0]), C.wallWhite, norm(0, H, b));
+      v.face(P3(near[1]), C.wallWhiteMid, norm(H, 0, b));
+      v.face(P3(far[0]), shade(C.wallWhiteMid, 0.95), norm(0, -H, b));
+      v.face(P3(far[1]), shade(C.wallWhiteMid, 0.9), norm(-H, 0, b));
+      // window strips: each a ribbon along the slope from z0 to the top
+      const strips = [-0.78, -0.5, -0.2, 0.2, 0.5, 0.78];
+      for (const [face, side] of [[0, 'S'], [1, 'E']]) {
+        for (let i = 0; i < strips.length; i++) {
+          const f = strips[i];
+          const on = v.lit(i * 31 + face * 7, 1);
+          const za = z0 + 0.1, zb = H - 0.35;
+          const half = 0.016;
+          const at = (z, side2, k) => {
+            const r = s(z);
+            return side2 === 'S' ? P(k * r, r + 0.004, z) : P(r + 0.004, k * r, z);
+          };
+          // dashed ribbon: lit segments in the glow pass, dark by day
+          for (let z = za; z < zb; z += 0.13) {
+            const zt = Math.min(z + 0.09, zb);
+            const litSeg = hash01(Math.imul(i + 5, 73856093) ^ Math.imul(face + 1, 19349663) ^ Math.imul((z * 50) | 0, 83492791) ^ Math.imul(v.seed + 1, 3)) < 0.55;
+            if (v.glow) {
+              if (litSeg) {
+                v.m.poly([at(z, side, f - half / s(z)), at(z, side, f + half / s(z)), at(zt, side, f + half / s(zt)), at(zt, side, f - half / s(zt))], C.windowLit, { flat: true });
+              }
+              continue;
+            }
+            v.m.poly([at(z, side, f - half / s(z)), at(z, side, f + half / s(z)), at(zt, side, f + half / s(zt)), at(zt, side, f - half / s(zt))], C.windowDark, { flat: true });
+          }
         }
-      });
-      // near faces are drawn over the strips' lower ends: rebuild the faces' unlit edge zones by drawing the near faces first next time
-      mast(v, 0, 0, H, 0.55);
-      return H + 0.55;
+      }
+      // spire
+      v.cyl(0, 0, 0.03, H, 0.012, H + 0.5, 4, C.steel, { cap: false });
+      return H + 0.5;
+    }
+    case 'coit': {
+      // A fluted concrete column on a plinth: slender, slightly tapered,
+      // with vertical slits and a wider observation deck at the top.
+      const r = 0.42, z1 = 2.3, n = 12;
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.03, C.grassAlt);
+      v.box(-0.5, -0.5, 0.5, 0.5, 0.03, 0.09, C.pavementDark);
+      v.box(-0.46, -0.46, 0.46, 0.46, 0.09, 0.14, C.pavement);
+      // the shaft, fluted: alternating facets in two whites
+      for (const f of ellFacets(r, r, n, 0)) {
+        const col = Math.round(f.am / (Math.PI * 2 / n)) % 2 ? C.wallWhite : C.wallWhiteMid;
+        v.face([ellPoint(r, r, f.a0, 1, 0.14), ellPoint(r, r, f.a1, 1, 0.14), ellPoint(r, r, f.a1, 0.92, z1), ellPoint(r, r, f.a0, 0.92, z1)], col, norm(Math.cos(f.am), Math.sin(f.am), 0.03));
+      }
+      // narrow vertical slits on the visible facets
+      for (const f of ellFacets(r, r, n, 0)) {
+        const a = f.am, k = 0.97;
+        const p = (z) => ellPoint(r, r, a, k, z);
+        v.m.poly([p(0.5), ellPoint(r, r, a + 0.05, k, 0.5), ellPoint(r, r, a + 0.05, k, 1.9), p(1.9)], C.windowDark, { flat: true });
+      }
+      // observation deck: a wider ring and a cap
+      v.cyl(0, 0, r * 1.08, z1, r * 1.08, z1 + 0.1, n, C.wallWhiteMid, { cap: false });
+      v.cyl(0, 0, r * 0.95, z1 + 0.1, r * 0.95, z1 + 0.16, n, C.wallWhite, { cap: true });
+      v.cyl(0, 0, r * 0.6, z1 + 0.16, r * 0.3, z1 + 0.3, 8, C.wallWhiteMid, { cap: true });
+      return z1 + 0.3;
+    }
+    case 'ferry': {
+      // A long arcaded hall with a central clock tower.
+      const x0 = -w / 2 + 0.06, x1 = w / 2 - 0.06, y0 = -h / 2 + 0.1, y1 = h / 2 - 0.1;
+      v.top(x0 - 0.06, y0 - 0.06, x1 + 0.06, y1 + 0.06, 0.02, C.pavement);
+      const zW = 0.42, rise = 0.2;
+      // the hall: brick-ish cream walls, arched windows
+      v.box(x0, y0, x1, y1, 0.02, zW, C.wallCream);
+      const arch = (xa, xb, y, zb, zt) => {
+        v.quadS(xa, xb, y, zb, zt - (xb - xa) / 2, C.windowDark);
+        // a simple arch top: a half octagon of the window colour
+        const xm = (xa + xb) / 2, r = (xb - xa) / 2, zc = zt - r;
+        v.face([P(xa, y, zc), P(xm - r * 0.7, y, zt - r * 0.3), P(xm, y, zt), P(xm + r * 0.7, y, zt - r * 0.3), P(xb, y, zc)], C.windowDark, SOUTH);
+      };
+      const nArch = Math.max(3, Math.round((x1 - x0) / 0.42));
+      const pitch = (x1 - x0) / nArch;
+      for (let i = 0; i < nArch; i++) {
+        const xa = x0 + i * pitch + pitch * 0.22, xb = x0 + (i + 1) * pitch - pitch * 0.22;
+        arch(xa, xb, y1, 0.1, 0.36);
+      }
+      // the hipped roof runs along x
+      v.hip(x0 - 0.04, y0 - 0.04, x1 + 0.0, y1 + 0.04, zW, rise, C.roofBlueDark, 1.0);
+      // the clock tower rises at the centre, piercing the roof
+      const t = 0.2, zT = 1.55;
+      v.box(-t, -t, t, t, zW, zT, C.wallCream, { top: C.wallCream });
+      v.box(-t - 0.02, -t - 0.02, t + 0.02, t + 0.2, zT, zT + 0.04, C.wallWhiteMid);
+      for (let i = 0; i < 4; i++) {
+        // arched openings on the south and east faces
+        if (i < 2) v.quadS(-0.08, 0.08, t, zT - 0.42, zT - 0.08, C.windowDark);
+        else v.quadE(-0.08, 0.08, t, zT - 0.42, zT - 0.08, C.windowDark);
+      }
+      // clock faces
+      v.cyl(0, t + 0.004, 0.1, zT - 0.75, 0.1, zT - 0.73, 12, C.wallWhite, { cap: false });
+      // the top: a stepped pediment and a lantern
+      v.box(-0.13, -0.13, 0.13, 0.13, zT + 0.04, zT + 0.3, C.wallWhite, { top: C.wallWhite });
+      v.cyl(0, 0, 0.1, zT + 0.3, 0.02, zT + 0.55, 8, C.wallWhiteMid, { cap: false });
+      return zT + 0.55;
+    }
+    case 'paintedladies': {
+      // A row of three narrow Victorian houses, each a different colour,
+      // with gables, bay windows and pitched roofs.
+      const cols = [C.wallCream, C.brick, C.copper];
+      const roofs = [C.roofRed, C.roofBlue, C.roofRedDark];
+      const n = 3, span = w - 0.1, pw = span / n;
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.015, C.grassLight);
+      for (let i = 0; i < n; i++) {
+        const xa = -span / 2 + i * pw, xb = xa + pw - 0.03;
+        const wall = cols[i], roof = roofs[i];
+        const z = 0.52;
+        v.box(xa, -0.28, xb, 0.3, 0.015, z, wall);
+        // bay window and door on the south wall
+        v.box(xa + 0.08, 0.3, xb - 0.3, 0.38, 0.12, z - 0.02, wall);
+        facade(v, 'S', 0.38, xa + 0.1, xb - 0.32, 0.12, 2, FACADE[0]);
+        v.quadS(xb - 0.26, xb - 0.1, 0.3, 0, 0.14, C.windowDark);
+        // cornice and gable roof (ridge along y so the gable faces the street)
+        ledge(v, xa, -0.28, xb, 0.3, z, 0.03, C.wallWhite, 0.02);
+        v.gableY(xa - 0.03, -0.31, xb + 0.03, 0.34, z + 0.03, 0.22, roof, wall);
+        if (v.detail) chimney(v, xa + 0.14, -0.1, z + 0.14, 0.1, C.brickDark);
+      }
+      return 0.8;
+    }
+    case 'palace': {
+      // A rotunda on a colonnade: a domed drum on eight columns, with a
+      // long colonnade wing behind it and a lagoon in front.
+      const rx = 0.62, ry = 0.62, n = 10;
+      // lagoon / plaza
+      v.top(-w / 2 + 0.02, -h / 2 + 0.02, w / 2 - 0.02, h / 2 - 0.02, 0.012, C.pavement);
+      // colonnade wing at the back (west), far to near
+      const cy = 0.1;
+      for (let i = 0; i < 4; i++) {
+        const x = -w / 2 + 0.3 + i * 0.4;
+        v.cyl(x, cy, 0.06, 0.012, 0.05, 0.5, 6, C.wallWhiteMid, { cap: false });
+        v.cyl(x, cy, 0.07, 0.5, 0.07, 0.54, 6, C.wallWhite, { cap: true });
+      }
+      // rotunda base ring
+      v.cyl(0, 0.2, rx, 0.012, rx, 0.1, n, C.pavementDark, { cap: true });
+      v.cyl(0, 0.2, rx * 0.85, 0.1, rx * 0.85, 0.16, 10, C.wallWhiteMid, { cap: true });
+      // drum: columns around a solid core
+      v.cyl(0, 0.2, rx * 0.55, 0.16, rx * 0.55, 0.9, 10, C.wallCream, { cap: false });
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        v.cyl(rx * Math.cos(a) * 0.78, 0.2 + ry * Math.sin(a) * 0.78, 0.045, 0.16, 0.04, 0.9, 6, C.wallWhite, { cap: false });
+      }
+      // entablature ring and dome
+      v.cyl(0, 0.2, rx, 0.9, rx, 0.98, n, C.wallWhiteMid, { cap: true });
+      v.cyl(0, 0.2, rx * 0.95, 0.98, rx * 0.5, 1.5, 10, C.wallCream, { cap: true });
+      v.cyl(0, 0.2, rx * 0.5, 1.5, 0.06, 1.9, 8, C.wallWhite, { cap: true });
+      // lantern on top
+      v.cyl(0, 0.2, 0.1, 1.9, 0.1, 2.05, 6, C.wallWhiteMid, { cap: true });
+      v.cyl(0, 0.2, 0.02, 2.05, 0.0, 2.3, 4, C.steel, { cap: false });
+      return 2.3;
     }
     default: break;
   }
