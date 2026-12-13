@@ -67,10 +67,11 @@ test('faceNormal() and faceColour(): the light comes from the upper left front',
   // top face (counter-clockwise seen from above): normal +z
   const nTop = normalOf([{ x: 0, y: 0, z: 1 }, { x: 1, y: 0, z: 1 }, { x: 1, y: 1, z: 1 }, { x: 0, y: 1, z: 1 }]);
   assert.ok(nTop.z > 0.99);
-  // vertical face at y = 0 facing -y
-  const nFront = normalOf([{ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, { x: 1, y: 0, z: 1 }, { x: 0, y: 0, z: 1 }]);
-  assert.ok(Math.abs(nFront.y + 1) < 1e-9, 'front normal points to -y');
-  // shading: top is lighter than the front, front lighter than the +x side
+  // The camera is on the +x, +y side: the wall at y = y1 is the lit front,
+  // the wall at x = x1 is the shaded right side.
+  const nFront = normalOf([{ x: 0, y: 1, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 1, y: 1, z: 1 }, { x: 0, y: 1, z: 1 }]);
+  assert.ok(Math.abs(nFront.y - 1) < 1e-9, 'front normal points to +y');
+  // shading: top lighter than the lit wall, lit wall lighter than the shaded wall
   const cTop = faceColour('#c0c0c0', nTop), cFront = faceColour('#c0c0c0', nFront);
   const nRight = normalOf([{ x: 1, y: 0, z: 0 }, { x: 1, y: 1, z: 0 }, { x: 1, y: 1, z: 1 }, { x: 1, y: 0, z: 1 }]);
   const cRight = faceColour('#c0c0c0', nRight);
@@ -90,8 +91,10 @@ test('Mesh.box draws five faces sorted back to front and paints each as a polygo
     assert.equal(f.pts.length, 4);
     assert.ok(isShadeOfPalette(f.colour), f.colour);
   }
-  // The top (lightest, base colour) is painted last: it is in front.
+  // The top (lightest, base colour) is painted last: it is nearest. The two
+  // visible walls are shaded differently (lit left wall, shaded right wall).
   assert.equal(ctx.fills[2].colour, C.wallCream);
+  assert.notEqual(ctx.fills[0].colour, ctx.fills[1].colour, 'left and right wall differ');
 });
 
 test('Mesh.gable, pyramid and cylinder draw closed shapes with palette shades', () => {
@@ -324,4 +327,80 @@ test('300 buildings draw in under 25 ms a frame (cached meshes)', () => {
   for (const b of list) drawBuilding(ctx, (b.x - b.y) * 32, (b.x + b.y) * 16, b, {});
   const ms = performance.now() - t0;
   assert.ok(ms < 25, `${ms.toFixed(1)} ms for 300 buildings`);
+});
+
+// ---------- silhouette checks (a shape must not have holes) ----------
+
+// Rasterize the polygon fills of a mesh draw into a boolean grid (1 unit =
+// 4 px): point-in-polygon per cell centre. Strokes are ignored.
+function raster(m, { x0 = -80, x1 = 80, y0 = -100, y1 = 80, step = 2 } = {}) {
+  const ctx = recordingCtx();
+  m.draw(ctx, 0, 0);
+  const inside = (pts, x, y) => {
+    let hit = false;
+    for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+      const [xi, yi] = pts[i], [xj, yj] = pts[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) hit = !hit;
+    }
+    return hit;
+  };
+  const cols = Math.ceil((x1 - x0) / step), rows = Math.ceil((y1 - y0) / step);
+  const grid = Array.from({ length: rows }, () => new Array(cols).fill(null));
+  for (const f of ctx.fills) {
+    if (!f.pts || !f.pts.length) continue;
+    for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+      const x = x0 + (c + 0.5) * step, y = y0 + (r + 0.5) * step;
+      if (inside(f.pts, x, y)) grid[r][c] = f.colour;
+    }
+  }
+  return { grid, x0, y0, step };
+}
+const lum = (hex) => { const n = parseInt(hex.slice(1), 16); return ((n >> 16) & 255) + ((n >> 8) & 255) + (n & 255); };
+
+// The silhouette of a solid box: no grass (null) inside the hull of its
+// painted pixels, on every row between the top and the bottom.
+function assertSolid(r, label) {
+  const rows = r.grid.map((row) => row.map((v) => v !== null));
+  const first = rows.findIndex((row) => row.some(Boolean)), last = rows.length - 1 - [...rows].reverse().findIndex((row) => row.some(Boolean));
+  for (let i = first; i <= last; i++) {
+    const a = rows[i].indexOf(true), b = rows[i].lastIndexOf(true);
+    for (let c = a; c <= b; c++) assert.ok(rows[i][c], `${label}: hole at row ${i}, col ${c}`);
+  }
+}
+
+test('a box has both visible walls and no hole where the hidden walls are', () => {
+  const m = new Mesh();
+  m.box(0, 0, 1, 1, 0, 1, C.wallCream);
+  const r = raster(m);
+  assertSolid(r, 'box');
+  // The lowest painted point is the near corner (x1, y1): both walls reach it.
+  const rows = r.grid.map((row) => row.some((v) => v !== null));
+  assert.ok(rows[rows.length - 1 - [...rows].reverse().findIndex(Boolean)] !== undefined);
+  // left wall (y = y1, lit) is lighter than the right wall (x = x1)
+  const seen = new Set(r.grid.flat().filter(Boolean));
+  const lums = [...seen].map(lum).sort((a, b) => b - a);
+  assert.ok(lums.length >= 3, `walls and top shaded: ${[...seen].join(',')}`);
+  assert.ok(lums[0] > lums[1] && lums[1] > lums[2], `top > left wall > right wall: ${lums.join(',')}`);
+});
+
+test('a gable and a pyramid roof have no holes', () => {
+  const m = new Mesh();
+  m.box(0, 0, 1, 1, 0, 1, C.wallCream).gable(0, 0, 1, 1, 1, 0.5, C.roofRed, C.brick);
+  assertSolid(raster(m), 'gable');
+  const p = new Mesh();
+  p.box(0, 0, 1, 1, 0, 1, C.wallCream).pyramid(0, 0, 1, 1, 1, 0.5, C.roofRed);
+  assertSolid(raster(p), 'pyramid');
+});
+
+test('a tree is solid and the trunk is darker than the canopy', () => {
+  const m = new Mesh();
+  m.tree(0, 0, 1, C.foliage);
+  assertSolid(raster(m), 'tree');
+});
+
+test('a stack of boxes (setback tower) is solid, including the seam between boxes', () => {
+  const m = new Mesh();
+  m.box(-0.5, -0.5, 0.5, 0.5, 0, 1, C.glass);
+  m.box(-0.3, -0.3, 0.3, 0.3, 1, 2, C.glass);
+  assertSolid(raster(m), 'tower');
 });

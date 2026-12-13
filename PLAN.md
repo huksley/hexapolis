@@ -68,9 +68,9 @@ setAnimTime, setGridVisible, setDetail, normalizeZone.
 - [x] low poly kit: meshes, projection, face ordering, shading, shadows, palette; unit tests (@queen)
 - [x] scene: smooth camera and continuous zoom replace the pixel backbuffer; night tint and window glow kept (@queen)
 - [x] first slice for review: ground, water, roads, trees and a few buildings in the new look, screenshot for @human (@queen)
-- [ ] terrain: grass variation, forests as tree clusters, sand, rock, animated water, roads with curbs and lanes, pipes, zone strips (@terrapin2)
-- [ ] buildings: era facades (b.era 0..5) as volumes with windows and roofs by density, the six landmarks, night glow, sprite cache (@otterholt3)
-- [ ] vehicles and pedestrians as low poly models on the road grid (@otterholt3)
+- [ ] terrain: grass variation, forests as tree clusters, sand, rock, animated water, roads with curbs and lanes, pipes, zone strips (@nimblebeam4)
+- [ ] buildings: era facades (b.era 0..5) as volumes with windows and roofs by density, the six landmarks, night glow, sprite cache (@litpear9)
+- [ ] vehicles and pedestrians as low poly models on the road grid (@litpear9)
 - [ ] tests: palette-only and "no drawing errors" tests for every tile, building and vehicle; smoke check clean (@queen)
 
 ## Architecture

@@ -42,10 +42,9 @@ function variantOf(b) {
   return hash01(Math.imul((b.x || 0) + 11, 73856093) ^ Math.imul((b.y || 0) + 7, 19349663) ^ (b.era || 0) * 97);
 }
 
-// Add a window grid to a mesh on the facade y = y0 (facing -y, lit) and the
-// facade x = x1 (facing +x, shaded). Windows are flat quads slightly in
-// front of the wall (z-fighting avoided by drawing them after the wall:
-// the mesh sorts faces by depth, so equal-depth faces keep insertion order).
+// Add a window grid to a mesh on the two facades the camera sees: y = y1
+// (lower left, lit) and x = x1 (lower right, shaded). Windows are flat
+// quads pushed slightly out of their wall so they paint over it.
 function addWindows(m, x0, y0, x1, y1, z0, z1, st, lit, seed) {
   const rows = Math.max(1, Math.floor((z1 - z0) / FLOOR));
   const colsX = Math.max(1, Math.floor((x1 - x0) / (st.ww * 2.6)));
@@ -56,7 +55,7 @@ function addWindows(m, x0, y0, x1, y1, z0, z1, st, lit, seed) {
     for (let c = 0; c < colsX; c++) {
       const x = x0 + (c + 0.5) * (x1 - x0) / colsX - st.ww / 2;
       if (lit && hash01(seed + r * 31 + c * 7) < 0.55) continue; // unlit window
-      m.poly([{ x, y: y0 - e, z }, { x: x + st.ww, y: y0 - e, z }, { x: x + st.ww, y: y0 - e, z: z + st.wh }, { x, y: y0 - e, z: z + st.wh }], st.win, { flat: true });
+      m.poly([{ x, y: y1 + e, z }, { x: x + st.ww, y: y1 + e, z }, { x: x + st.ww, y: y1 + e, z: z + st.wh }, { x, y: y1 + e, z: z + st.wh }], st.win, { flat: true });
     }
     for (let c = 0; c < colsY; c++) {
       const y = y0 + (c + 0.5) * (y1 - y0) / colsY - st.ww / 2;
@@ -82,11 +81,13 @@ function zoneMesh(b, st, seed, glow) {
   if (st.pitched && w === 1 && h === 1) {
     // A house: one storey box with a gable roof, ridge along x.
     const z1 = Math.min(floorsZ, FLOOR * 2);
-    m.box(x0, y0, x1, y1, 0, z1, wall);
-    if (!glow) m.gable(x0 - 0.04, y0 - 0.04, x1 + 0.04, y1 + 0.04, z1, 0.3, st.roof, shade(st.wall, 0.9));
-    else {
+    if (!glow) {
+      m.box(x0, y0, x1, y1, 0, z1, wall);
+      addWindows(m, x0, y0, x1, y1, 0, z1, st, false, seed);
+      m.gable(x0 - 0.04, y0 - 0.04, x1 + 0.04, y1 + 0.04, z1, 0.3, st.roof, shade(st.wall, 0.9));
+    } else {
       // Glow pass: windows only.
-      m.poly([{ x: x0 + 0.2, y: y0 - 0.004, z: 0.12 }, { x: x0 + 0.36, y: y0 - 0.004, z: 0.12 }, { x: x0 + 0.36, y: y0 - 0.004, z: 0.34 }, { x: x0 + 0.2, y: y0 - 0.004, z: 0.34 }], win, { flat: true });
+      addWindows(m, x0, y0, x1, y1, 0, z1, { ...st, win }, true, seed);
     }
     return { mesh: m, top: z1 + 0.3 };
   }

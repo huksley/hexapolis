@@ -83,8 +83,7 @@
 // so tests drive it with a fake canvas and synthetic events.
 
 import * as draw from './draw.js';
-import { fillDiamond, ROAD_STEP } from './tiles.js';
-import { C } from './palette.js';
+import { fillDiamond } from './tiles.js';
 import * as cityMod from '../sim/city.js';
 import {
   isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, toolForKey, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
@@ -477,7 +476,7 @@ export class Scene {
         const sx = (tx - ty) * HW, sy = (tx + ty) * HH;
         this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
           Scene._roadNeighbors(road, tx, ty));
-        if (water && water[i]) Scene._drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), road[i]);
+        if (water && water[i] && this._draw.drawPipe) this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty));
       }
     }
   }
@@ -490,27 +489,6 @@ export class Scene {
     if (ty < MAP_H - 1 && water[(ty + 1) * MAP_W + tx]) n |= 4;
     if (tx > 0 && water[ty * MAP_W + tx - 1]) n |= 8;
     return n;
-  }
-
-  // A water pipe: a blue line from the tile centre to each connected
-  // neighbour, with a round junction in the middle. Drawn a little above
-  // the ground so it stays visible on roads.
-  // Water pipe on a tile: a 2:1 stepped line of whole art pixels toward each
-  // connected neighbour (1 art px = 2 world units) and a 3x3 px junction.
-  // Drawn with integer-aligned fillRects only, like the tiles.
-  static _drawPipe(ctx, sx, sy, neighbors, onRoad) {
-    const px = (dx, dy, w, h) => ctx.fillRect(sx + 2 * dx, sy + 2 * dy, 2 * w, 2 * h);
-    ctx.fillStyle = C.waterDeep;
-    for (let b = 1; b < 16; b <<= 1) {
-      if (!(neighbors & b)) continue;
-      const [dx, dy] = ROAD_STEP[b];
-      for (let i = 1; i <= 6; i++) px(dx * i - 1, dy * i, 3, 1);
-    }
-    if (!neighbors) { px(-7, 0, 6, 1); px(1, 0, 6, 1); }
-    ctx.fillStyle = C.curb;
-    px(-2, -1, 4, 3);
-    ctx.fillStyle = C.wave;
-    px(-1, 0, 2, 1);
   }
 
   // Bitmask of neighbouring road tiles for orienting lane markings:

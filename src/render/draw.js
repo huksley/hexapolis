@@ -4,6 +4,7 @@
 //
 //   drawTile(ctx, sx, sy, tile, zone, road, neighbors?)      tiles.js
 //   drawTileShade(ctx, sx, sy, darkness)                      tiles.js
+//   drawPipe(ctx, sx, sy, neighbors)                          tiles.js
 //   setGridVisible(on)  setAnimTime(t)  setDetail(on)         tiles.js
 //   drawBuilding(ctx, sx, sy, b, opts)                        buildings.js
 //   drawBuildingGlow(ctx, sx, sy, b, opts)  lit windows only  buildings.js
@@ -12,7 +13,7 @@
 //
 // Art direction: .agents/skills/lowpoly-iso/SKILL.md
 export {
-  drawTile, drawTileShade, setGridVisible, setAnimTime, setDetail,
+  drawTile, drawTileShade, drawPipe, setGridVisible, setAnimTime, setDetail,
 } from './tiles.js';
 export { drawBuilding, drawBuildingGlow } from './buildings.js';
 export { drawVehicle } from './vehicles.js';
