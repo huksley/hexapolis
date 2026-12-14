@@ -14,7 +14,7 @@
 //
 // Art direction: .agents/skills/lowpoly-iso/SKILL.md
 export {
-  drawTile, drawTileShade, drawPipe, drawRoadMarks, setGridVisible, setAnimTime, setDetail,
+  drawTile, drawTileShade, drawPipe, drawRoadMarks, setGridVisible, setAnimTime, setDetail, setMap, drawNightTint,
 } from './tiles.js';
 export { drawBuilding, drawBuildingGlow } from './buildings.js';
 export { drawVehicle, drawVehicleGlow } from './vehicles.js';

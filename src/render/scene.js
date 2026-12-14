@@ -421,7 +421,7 @@ export class Scene {
 
     // World transform: everything below is drawn in iso world coordinates,
     // smoothly scaled by the camera zoom (anti-aliased).
-    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (vw / 2 - cam.x * z), dpr * (vh / 2 - cam.y * z));
+    this._setWorldTransform();
     if (typeof this._draw.setAnimTime === 'function') this._draw.setAnimTime(this.time / 1000);
     const range = this._visibleRange();
     this._drawTiles(city, range);
@@ -544,6 +544,9 @@ export class Scene {
   _drawTiles(city, range) {
     const ctx = this.ctx; // world space
     const terrain = city.terrain || [], zone = city.zone || [], road = city.road || [];
+    // The tiles read their neighbours from the live map (zone strips once
+    // around a lot, shores toward the water).
+    if (this._draw.setMap) this._draw.setMap(city);
     const water = city.water || null;
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
@@ -626,11 +629,29 @@ export class Scene {
 
   // Tint every visible tile by the night darkness (after sprites, so the
   // whole world darkens uniformly). The cursor stays bright.
+  // The world transform: iso world coordinates, scaled by the camera zoom.
+  _setWorldTransform() {
+    const ctx = this.ctx, dpr = this._dpr, cam = this.camera, z = cam.zoom;
+    ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * (this._vw / 2 - cam.x * z), dpr * (this._vh / 2 - cam.y * z));
+  }
+  _restoreWorldTransform() { this._setWorldTransform(); }
+
   _drawNight(range) {
     const darkness = this.nightAmount();
     this.night = darkness;
-    if (!(darkness > 0) || typeof this._draw.drawTileShade !== 'function') return;
-    const ctx = this.ctx; // world space
+    if (!(darkness > 0)) return;
+    const ctx = this.ctx;
+    if (typeof this._draw.drawNightTint === 'function') {
+      // One layer over the whole view. Tinting tile by tile stacked the
+      // translucent shade along every tile edge, a dark grid at night.
+      const dpr = this._dpr;
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      this._draw.drawNightTint(ctx, 0, 0, this._vw, this._vh, darkness);
+      this._restoreWorldTransform();
+      return;
+    }
+    // Older draw module: tile by tile.
+    if (typeof this._draw.drawTileShade !== 'function') return;
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
     for (let ty = ty0; ty <= ty1; ty++) {
