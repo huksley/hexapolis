@@ -73,6 +73,43 @@ setAnimTime, setGridVisible, setDetail, normalizeZone.
 - [x] vehicles and pedestrians as low poly models on the road grid (@litpear9) — merged ae4ca46; one depth order with buildings and headlights at night dce6bb7; open: the pedestrian's legs merge into one post
 - [ ] tests: palette-only and "no drawing errors" tests for every tile, building and vehicle; smoke check clean (@queen)
 
+## Building rework: ordered facades and multi-tile houses
+
+Why: in play the houses' windows look like a mess. Seen by day at playing zoom,
+windows land at random on the walls (not in rows), they are too small to read,
+some are cut off at wall corners or under the eaves, some sit on the door,
+and every house is one tile, so a street is a row of identical boxes.
+The building kit already has rows per storey (`facade()` in buildings.js) and
+footprints of any size (`b.w`, `b.h`, `city.footprint[]`), so the work is to
+use them properly, not to rewrite the buildings.
+
+Two packages that can be built at the same time (they own different files):
+
+- [ ] A. Facade layout (@facade bee, owns `src/render/buildings.js` and
+  `test/buildings-render.test.js`): windows in true rows, one per storey,
+  on a fixed pitch along the wall; a clear margin at every wall corner;
+  no window over the door or its step; a sill line under each row; a window
+  width that follows the wall (a long wall gets more windows, not the same
+  three spread thin); one glass colour per building by day, with the lit
+  pattern used only at night. Fix the two known defects on the way: ribbon
+  windows light only their own pane at night, and the pedestrian's legs are
+  two separate legs. Save before/after PNGs of one house per era, day and
+  night, at 1x and 3x zoom, in `docs/shots/`.
+- [ ] B. Multi-tile houses (@lots bee, owns `src/sim/city.js` and
+  `test/city.test.js`): a new house on a residential zone may take a
+  footprint of 1x1, 2x1 or 2x2 tiles (more likely on high land value),
+  using only free zoned tiles, recorded in `city.footprint[]` as the
+  catalog buildings already are; capacity grows with the footprint; a
+  bulldoze on any tile of the footprint removes the whole building; a
+  2-wide building keeps its model centred on the footprint (the renderer
+  already takes `w` and `h`). The starter town keeps its look (no forced
+  change of existing houses).
+
+Order: A and B start together. The queen merges A first (it changes looks
+only), then B, then looks at a grown town by day at 1x and 3x and at night
+before calling the rework done. The contract between them is unchanged:
+`drawBuilding(ctx, sx, sy, b)` with `b.w`, `b.h` in tiles.
+
 ## Architecture
 
     index.html -> src/main.js           bootstrap + main loop (queen)
