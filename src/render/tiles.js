@@ -492,6 +492,17 @@ export function drawTileShade(ctx, sx, sy, darkness) {
   flushGround();
 }
 
+// Night tint over a whole rectangle (screen space), the same shade as
+// drawTileShade. One layer over everything: tinting tile by tile stacks the
+// translucent shade along every tile edge, which shows as a dark grid at
+// night now that the lawn is one continuous green.
+export function drawNightTint(ctx, x, y, w, h, darkness) {
+  if (!(darkness > 0) || !(w > 0) || !(h > 0)) return;
+  const q = Math.max(1, Math.min(20, Math.round(darkness * 20)));
+  ctx.fillStyle = SHADE[q];
+  ctx.fillRect(x, y, w, h);
+}
+
 // Zone strips: a low curb along the border of a zoned lot, in the zone colour,
 // with its lit top and shaded side. A tile draws a strip only on the sides
 // that face an unzoned neighbour, so the curb runs once around the lot, not

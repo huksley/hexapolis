@@ -9,7 +9,7 @@ import { TILE, MAP_W, MAP_H, ZONE } from '../src/sim/core.js';
 import { C, PALETTE_COLORS, SHADE } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
-  drawTile, drawTileShade, drawPipe, pipeShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
+  drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
 } from '../src/render/tiles.js';
 
@@ -42,6 +42,7 @@ function recordingCtx(scale = 1) {
     closePath() {},
     fill() { fills.push({ colour: ctx.fillStyle, pts: current.pts, alpha: ctx.globalAlpha }); },
     stroke() { fills.push({ colour: ctx.strokeStyle, pts: current ? current.pts : [], stroke: true, alpha: ctx.globalAlpha }); },
+    fillRect(x, y, w, h) { fills.push({ colour: ctx.fillStyle, rect: [x, y, w, h], alpha: ctx.globalAlpha }); },
     getTransform() { return { a: scale }; },
   };
   return ctx;
@@ -384,6 +385,27 @@ test('the night shade covers exactly one tile, so no pixel is tinted twice', () 
     const inside = Math.abs(nx) / (width / 2) + Math.abs(ny) / (height / 2) <= 1;
     assert.equal(inside, false, `tile ${tx},${ty} is tinted by its neighbour's shade`);
   }
+});
+
+test('the night tint is one flat rectangle over the view, the same shade as the tile shade', () => {
+  // Tinting tile by tile stacked the translucent shade along every tile
+  // edge (a dark grid at night). The scene now tints the whole view once.
+  const ctx = recordingCtx(1);
+  drawNightTint(ctx, 10, 20, 400, 300, 1);
+  const tints = ctx.fills.filter((f) => f.rect);
+  assert.equal(tints.length, 1, 'one rectangle');
+  assert.deepEqual(tints[0].rect, [10, 20, 400, 300]);
+  assert.equal(tints[0].colour, SHADE[20], 'full night is the darkest shade');
+  assert.equal(tints[0].alpha, 1, 'the shade carries its own alpha');
+  // Twilight picks the shade for its darkness; day draws nothing.
+  ctx.fills.length = 0;
+  drawNightTint(ctx, 0, 0, 400, 300, 0.5);
+  assert.equal(ctx.fills[0].colour, SHADE[10]);
+  ctx.fills.length = 0;
+  drawNightTint(ctx, 0, 0, 400, 300, 0);
+  assert.equal(ctx.fills.length, 0, 'no tint by day');
+  drawNightTint(ctx, 0, 0, 0, 0, 1);
+  assert.equal(ctx.fills.length, 0, 'nothing to tint');
 });
 
 test('fillDiamond fills at once with the caller\'s alpha, so tile overlays never merge', () => {

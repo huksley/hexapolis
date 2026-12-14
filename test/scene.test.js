@@ -99,12 +99,13 @@ function countingTiles(scene) {
 // A stand-in for src/render/draw.js that records which tiles, buildings and
 // vehicles the scene hands to the sprite renderer, without drawing anything.
 function countingDraw() {
-  const d = { tiles: [], buildings: [], vehicles: [], order: [], shades: 0, animTime: null };
+  const d = { tiles: [], buildings: [], vehicles: [], order: [], shades: 0, tints: [], animTime: null };
   d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
   // `order` keeps the sequence of buildings and vehicles as the scene draws them.
   d.drawBuilding = (ctx, sx, sy, b, opts) => { d.buildings.push({ sx, sy, b, opts }); d.order.push('b' + b.id); };
   d.drawVehicle = (ctx, sx, sy, a, opts) => { d.vehicles.push({ sx, sy, a, opts }); d.order.push('v' + a.id); };
   d.drawTileShade = () => { d.shades++; };
+  d.drawNightTint = (ctx, x, y, w, h, darkness) => { d.tints.push({ x, y, w, h, darkness }); };
   d.setAnimTime = (time) => { d.animTime = time; };
   return d;
 }
@@ -161,6 +162,7 @@ function tileScreen(scene, tx, ty) {
 }
 
 const count = (ctx, name) => ctx.calls.filter((c) => c[0] === name).length;
+const pick = (obj, keys) => Object.fromEntries(keys.map((k) => [k, obj[k]]));
 // globalAlpha in effect for the n-th fill() call.
 function fillAlpha(ctx, n) {
   return ctx.calls.filter((c) => c[0] === 'fill')[n].alpha;
@@ -653,8 +655,12 @@ test('graphics wiring: road neighbours, day/night shade and window lighting', (t
   assert.equal(tileAt(31, 30).neighbors, 1 | 2 | 8, 'middle: north, east, west');
   assert.equal(tileAt(32, 30).neighbors, 8, 'east end: west only');
   assert.equal(tileAt(34, 34).neighbors, 0, 'grass: none');
-  // Night: every visible tile is shaded once and the building is lit.
-  assert.equal(d.shades, d.tiles.length);
+  // Night: one tint over the whole view (tile by tile stacked the shade
+  // along every tile edge: a dark grid), and the building is lit.
+  assert.equal(d.tints.length, 1, 'one night tint per frame');
+  assert.equal(d.shades, 0, 'no per-tile shade');
+  assert.deepEqual(pick(d.tints[0], ['x', 'y', 'w', 'h']), { x: 0, y: 0, w: 400, h: 300 });
+  assert.equal(d.tints[0].darkness, 1);
   assert.equal(scene.night, 1);
   assert.equal(d.buildings.length, 1);
   assert.equal(d.buildings[0].opts.night, 1);
@@ -663,9 +669,11 @@ test('graphics wiring: road neighbours, day/night shade and window lighting', (t
   // Noon: no shade, windows dark. Twilight is a fraction.
   game.tick = 12; // noon
   d.shades = 0;
+  d.tints.length = 0;
   d.buildings.length = 0;
   scene.render();
   assert.equal(d.shades, 0);
+  assert.equal(d.tints.length, 0, 'no tint at noon');
   assert.equal(d.buildings.length, 1);
   assert.equal(d.buildings[0].opts.night, 0);
   // Ticks are whole hours: 20:00 is still day, 21:00 is night, 5:00 is
@@ -678,9 +686,11 @@ test('graphics wiring: road neighbours, day/night shade and window lighting', (t
   scene.setNightOverride(0.5);
   assert.equal(scene.nightAmount(), 0.5);
   d.shades = 0;
+  d.tints.length = 0;
   d.buildings.length = 0;
   scene.render();
-  assert.ok(d.shades > 0, 'half dark still shades the tiles');
+  assert.equal(d.tints.length, 1, 'half dark still tints the view');
+  assert.equal(d.tints[0].darkness, 0.5);
   assert.equal(d.buildings[0].opts.night, 0.5);
   scene.setNightOverride(null);
   assert.equal(scene.nightAmount(), 0, 'back to the clock (06:00)');
