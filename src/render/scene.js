@@ -190,6 +190,7 @@ export class Scene {
     this.ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
     this.camera = { x: 0, y: 0, zoom: ZOOM_DEFAULT }; // world point at the viewport centre; integer art scale
     this.tool = 'inspect';
+    this.pipeToolActive = false; // the pipe tool is selected: pipes stand out
     this.overlay = 'none';
     this.hover = { x: -1, y: -1 }; // tile under the cursor, (-1,-1) off-map
     this.selected = null; // { x, y } tile picked with the inspect tool
@@ -233,6 +234,7 @@ export class Scene {
     const id = typeof tool === 'string' ? tool : tool && tool.id;
     if (!id || id === this.tool) return;
     this.tool = id;
+    this.pipeToolActive = id === 'pipe';
     this._drag = null;
     this.dragging = false;
     if (id !== 'inspect') this.selected = null;
@@ -509,7 +511,9 @@ export class Scene {
       } else {
         const a = item.vehicle;
         const p = isoToScreen(a.x, a.y);
-        this._draw.drawVehicle(ctx, p.x, p.y, a, { time });
+        const opts = { time };
+        if (a.kind === 'ped') opts.sidewalks = Scene._sidewalkSides(city, a.x, a.y);
+        this._draw.drawVehicle(ctx, p.x, p.y, a, opts);
       }
     }
   }
@@ -560,7 +564,7 @@ export class Scene {
         this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
           Scene._roadNeighbors(road, tx, ty));
         if (water && water[i] && this._draw.drawPipe) {
-          this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i]);
+          this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i], this.pipeToolActive);
           // A pipe under the street shows as a flush cover; the lane markings
           // stay on top of it.
           if (road[i] && this._draw.drawRoadMarks) this._draw.drawRoadMarks(ctx, sx, sy, Scene._roadNeighbors(road, tx, ty));
@@ -577,6 +581,28 @@ export class Scene {
     if (ty < MAP_H - 1 && water[(ty + 1) * MAP_W + tx]) n |= 4;
     if (tx > 0 && water[ty * MAP_W + tx - 1]) n |= 8;
     return n;
+  }
+
+  // Sides of a road tile that carry a sidewalk, in the road bitmask order
+  // (1 north, 2 east, 4 south, 8 west): the sides whose neighbour is a zoned
+  // lot or a building footprint, the same rule the road tiles use to pave
+  // their sidewalks. 0 for anything that is not a road tile.
+  static _sidewalkSides(city, x, y) {
+    const tx = Math.round(x), ty = Math.round(y);
+    if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 0;
+    if (!city?.road || !city.road[ty * MAP_W + tx]) return 0;
+    const zone = city.zone, foot = city.footprint;
+    const lot = (qx, qy) => {
+      if (qx < 0 || qy < 0 || qx >= MAP_W || qy >= MAP_H) return false;
+      const i = qy * MAP_W + qx;
+      return (zone && zone[i] > 0) || (foot && foot[i] > 0);
+    };
+    let m = 0;
+    if (lot(tx, ty - 1)) m |= 1;
+    if (lot(tx + 1, ty)) m |= 2;
+    if (lot(tx, ty + 1)) m |= 4;
+    if (lot(tx - 1, ty)) m |= 8;
+    return m;
   }
 
   // Bitmask of neighbouring road tiles for orienting lane markings:
