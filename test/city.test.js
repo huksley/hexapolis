@@ -322,6 +322,36 @@ test('bulldozing a house removes the whole building and frees all its tiles', ()
   assert.ok(charge >= BULLDOZE_COST * four.w * four.h && charge <= 2 * BULLDOZE_COST * four.w * four.h, `charged ${charge} for the ${four.w * four.h} tiles`);
   assert.equal(city.population, before - residentsOf(four), 'its people left with it');
 
+  // Two more 2x2 buildings on the free row south of the built-up rows,
+  // zoned for them and placed directly: the bulldoze rule is about
+  // footprints, however the building appeared.
+  const fresh = { x: CX - 4, y: CY + 3, w: 6, h: 2 };
+  assert.equal(game.zoneRect(fresh.x, fresh.y, fresh.w, fresh.h, 'residential'), true, 'the free rows south of the block can be zoned');
+  const oneTile = { x: fresh.x, y: fresh.y, w: 2, h: 2 };
+  const clipped = { x: fresh.x + 4, y: fresh.y, w: 2, h: 2 };
+  assert.ok(placeBuilding(city, 'apartment', oneTile.x, oneTile.y), 'apartment at the west of the fresh block');
+  assert.ok(placeBuilding(city, 'apartment', clipped.x, clipped.y), 'apartment at the east of the fresh block');
+  Object.assign(oneTile, { id: city.buildings[city.buildings.length - 2].id });
+  Object.assign(clipped, { id: city.buildings[city.buildings.length - 1].id });
+
+  // A click on one tile of a 2x2 house takes the whole building and pays for
+  // all four tiles.
+  const funds2 = city.funds;
+  assert.equal(game.bulldozeRect(oneTile.x + 1, oneTile.y + 1, 1, 1), true, 'one tile of a 2x2 house');
+  assert.equal(city.buildings.some((b) => b.id === oneTile.id), false, 'the whole house is gone');
+  assert.equal(funds2 - city.funds, BULLDOZE_COST * 4, 'paid for all four tiles');
+  for (let ty = oneTile.y; ty < oneTile.y + 2; ty++) for (let tx = oneTile.x; tx < oneTile.x + 2; tx++) {
+    assert.equal(city.footprint[idx(tx, ty)], 0, `${tx},${ty} is free`);
+  }
+  assertFootprintsSound(city);
+
+  // A drag that only clips a corner of a house takes it as well.
+  const funds3 = city.funds;
+  assert.equal(game.bulldozeRect(clipped.x + 1, clipped.y + 1, 2, 2), true, 'a drag that clips a corner');
+  assert.equal(city.buildings.some((b) => b.id === clipped.id), false, 'the clipped house is gone');
+  assert.ok(funds3 - city.funds >= BULLDOZE_COST * 4, 'paid for the whole house');
+  assertFootprintsSound(city);
+
   // removeBuilding reached through any tile of a 2-tile house frees both
   // tiles (they stay unzoned, as any bulldozed lot: zone them to build again).
   const other = two.w === 2 ? [two.x + 1, two.y] : [two.x, two.y + 1];

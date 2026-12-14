@@ -142,6 +142,24 @@ test('describeTile reports terrain, zone, road and building stats', () => {
   assert.equal(describeTile(c, { x: 0, y: 0 }).road, false);
 });
 
+test('describeTile reports the residents and jobs of the whole building, not of one tile', () => {
+  const c = fakeCity();
+  // A 2x2 house as the growth rules store it: four tile units.
+  c.buildings.push({ id: 3, type: 'house', x: 20, y: 20, w: 2, h: 2, units: 4, density: 1, powered: true, watered: true });
+  c.buildings.push({ id: 4, type: 'office', x: 24, y: 20, w: 2, h: 2, units: 4, density: 2, powered: true, watered: true });
+  for (const [x, y] of [[20, 20], [21, 21]]) {
+    const d = describeTile(c, { x, y });
+    assert.equal(d.population, BUILDINGS.house.population * 4, 'every tile of the house shows its 32 residents');
+    assert.equal(d.jobs, 0);
+  }
+  const office = describeTile(c, { x: 25, y: 21 });
+  assert.equal(office.jobs, BUILDINGS.office.jobs * 4, 'the office shows all its jobs');
+  assert.equal(office.population, 0);
+  // A record without units (older saves) counts as one unit.
+  const plain = describeTile(c, { x: 10, y: 11 });
+  assert.equal(plain.population, BUILDINGS.apartment.population);
+});
+
 test('describeTile shows the era of a zone building and nothing for bare tiles', () => {
   const c = fakeCity();
   const home = c.buildings.find((b) => b.type === 'apartment');

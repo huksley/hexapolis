@@ -382,6 +382,10 @@ export function rectTiles(x, y, w, h) {
   return out;
 }
 
+// A bulldoze drag takes a building when it touches its footprint: the drag
+// rectangle and the footprint overlap. (Containing the whole footprint was
+// the one-tile rule; it made a click on a 2x2 house do nothing.) The whole
+// building goes, and is paid for in full.
 function covers(x, y, w, h, b) {
-  return b.x >= x && b.y >= y && b.x + b.w <= x + w && b.y + b.h <= y + h;
+  return x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h;
 }

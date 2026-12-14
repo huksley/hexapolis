@@ -209,8 +209,11 @@ export function describeTile(info, sel) {
     water: !!info.water[i],
     building: b,
     name: cat?.name || b?.type || null,
-    jobs: cat?.jobs || 0,
-    population: cat?.population || 0,
+    // Residents and jobs of the whole building (the catalog value per tile
+    // unit times its units), the numbers the city's totals are made of: a
+    // 2x2 house shows its 32 residents, not the 8 of one tile.
+    jobs: b ? (cat?.jobs || 0) * cityMod.unitsOf(b) : 0,
+    population: b ? cityMod.residentsOf(b) : 0,
     power: cat?.power || 0,
     upkeep: cat?.upkeep || 0,
     powered: b ? !!b.powered : null,

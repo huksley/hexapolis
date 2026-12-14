@@ -725,17 +725,18 @@ test('commands change state and funds, and report whether they applied', () => {
   assert.equal(game.bulldozeRect(CX - 4, CY - 4, 2, 2), false, 'nothing left to bulldoze');
 
   funds = city.funds;
-  // A partial footprint is left alone; roads and zones go tile by tile.
+  // A drag that touches a building takes the whole building (a click on one
+  // tile of a 2x2 house must work); roads and zones go tile by tile.
   game.placeBuilding('park', CX - 4, CY - 4);
   funds -= BUILDINGS.park.cost;
   game.zoneRect(CX - 2, CY - 4, 1, 2, 'residential');
   funds -= 2 * ZONE_COST[ZONE.RESIDENTIAL];
   assert.equal(game.bulldozeRect(CX - 3, CY - 4, 2, 2), true, 'zoned tiles under the drag are cleared');
-  assert.equal(city.buildings.length, 1, 'park survives a partial drag (1 of 2 columns covered)');
+  assert.equal(city.buildings.length, 0, 'a drag that covers one column of the park takes the whole park');
   assert.equal(sum(city, CX - 2, CY - 4, 1, 2, city.zone), 0);
-  assert.equal(city.funds, funds - 2 * BULLDOZE_COST, 'only the two zoned tiles were charged');
-  assert.equal(game.bulldozeRect(CX - 4, CY - 4, 2, 2), true, 'a full-footprint drag removes the park');
-  assert.equal(city.buildings.length, 0);
+  assert.equal(city.funds, funds - 6 * BULLDOZE_COST, 'the two zoned tiles and the park\'s four tiles were charged');
+  assert.equal(count(city.footprint), 0, 'every tile of the park is free');
+  assert.equal(game.bulldozeRect(CX - 4, CY - 4, 2, 2), false, 'nothing left to bulldoze');
   funds = city.funds;
   assert.equal(game.bulldozeRect(CX - 10, CY, 21, 1), true, 'bulldoze the road');
   assert.equal(count(city.road), 0);
