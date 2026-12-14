@@ -918,10 +918,11 @@ function freeLot(city, x, y, w, h, zone) {
 // when every house was 1x1.
 function houseLot(city, x, y, landValue, sparePower, spareWater) {
   const shares = houseShares(landValue);
+  const perLot = { power: -BUILDINGS.house.power, water: waterDemand(BUILDINGS.house) };
   const fits = { 1: [], 2: [], 4: [] };
   for (const [w, h] of HOUSE_SHAPES) {
     const area = w * h;
-    if (area > sparePower || area > spareWater) continue;
+    if (area * perLot.power > sparePower || area * perLot.water > spareWater) continue;
     if (freeLot(city, x, y, w, h, ZONE_IDS.residential)) fits[area].push([w, h]);
   }
   if (!fits[1].length) return null;
@@ -1050,6 +1051,9 @@ export function growStep(city) {
       // A residential lot may grow a house of 2 or 4 tiles; the shapes that
       // fit here decide the footprint and how often the lot grows (houseLot).
       const lot = z === ZONE_IDS.residential ? houseLot(city, x, y, lv, sparePower, spareWater) : null;
+      // No house shape fits (the tile itself is water or road) or the spare
+      // power and water cannot cover even one household: nothing grows here.
+      if (z === ZONE_IDS.residential && !lot) continue;
       let type = null, s, size = null;
       // New lots start at density 1-2; the tallest buildings only replace
       // existing ones through the upgrade path below (and need high land value).
