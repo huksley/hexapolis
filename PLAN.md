@@ -85,7 +85,7 @@ use them properly, not to rewrite the buildings.
 
 Two packages that can be built at the same time (they own different files):
 
-- [ ] A. Facade layout (@facade bee, owns `src/render/buildings.js` and
+- [x] A. Facade layout (@proudpine3, merged 36129d3; owns `src/render/buildings.js` and
   `test/buildings-render.test.js`): windows in true rows, one per storey,
   on a fixed pitch along the wall; a clear margin at every wall corner;
   no window over the door or its step; a sill line under each row; a window
