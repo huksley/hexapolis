@@ -6,17 +6,27 @@ import { Hud } from './ui/hud.js';
 import { AudioEngine } from './audio/audio.js';
 import { EventBus, TOOLS } from './sim/core.js';
 import { pickMood } from './sim/mood.js';
-import { loadGame, saveGame, AUTOSAVE_DAYS } from './sim/save.js';
+import { loadGame, Autosave } from './sim/save.js';
 import { Menu } from './ui/menu.js';
 import { buildDowntown } from './sim/scenarios.js';
 
 const app = document.getElementById('app');
 const bus = new EventBus();
 
+// Autosave timers (see src/sim/save.js): every AUTOSAVE_DAYS in-game days, at
+// most every AUTOSAVE_MS of wall-clock play, when the page is hidden or
+// closed, and once after a swap. One clock for all of it: the frame
+// timestamp, which is performance.now().
+const autosave = new Autosave({ now: () => performance.now() });
+
 // Boot: restore the saved city when there is one, otherwise start a new
 // game. The menu (Esc) offers Resume, New game, Save now and Load.
-let game = loadGame(bus) || new Game({ seed: 7, bus });
+const saved = loadGame(bus);
+let game = saved || new Game({ seed: 7, bus });
 game.bus = bus;
+// Storage holds a loaded city as it is; a fresh one is written by the first
+// due check or when the page goes away.
+if (saved) autosave.noteSaved(game); else autosave.reset(game);
 const scene = new Scene(
   Object.assign(document.createElement('canvas'), { id: 'scene' }),
   game,
@@ -36,6 +46,9 @@ function swapGame(fresh) {
   hud.setActiveTool(TOOLS[0].id);
   scene.centerOn(game.city.starter.x + game.city.starter.w / 2, game.city.starter.y + game.city.starter.h / 2);
   bus.emit('game', { game });
+  // The new city replaces the saved one now, so a restart does not bring
+  // the previous city back.
+  autosave.saveNow(game);
 }
 const menu = new Menu(app, game, bus, {
   // A new game replaces the city. 'downtown' builds a piece of modern San
@@ -50,6 +63,14 @@ const menu = new Menu(app, game, bus, {
 menu.mount();
 window.citysimMenu = menu; // for headless checks
 scene.setTool(TOOLS[0].id);
+
+// The menu's "Load last save" swaps in the loaded game through this event
+// (its new game already went through onNewGame above); the scene, HUD and
+// menu follow, and the loaded city is written back at once.
+bus.on('game', ({ game: g }) => { if (g && g !== game) swapGame(g); });
+// A save made elsewhere (the menu saves when it opens) counts for the
+// autosave timers: nothing is written again until the game changes.
+bus.on('saved', () => autosave.noteSaved(game));
 
 const audio = new AudioEngine(bus);
 const startAudio = () => audio.ensureStarted();
@@ -76,7 +97,6 @@ function updateMood() {
 
 let last = performance.now();
 let simAccum = 0;
-let nextAutosaveDay = game.totalDays + AUTOSAVE_DAYS;
 const STEP_MS = 250; // fixed simulation step: 4 sim-ticks per second
 
 function loop(now) {
@@ -90,17 +110,26 @@ function loop(now) {
   scene.frame(now);
   hud.update();
   updateMood();
-  // Autosave every AUTOSAVE_DAYS in-game days.
-  if (game.totalDays >= nextAutosaveDay) {
-    saveGame(game);
-    nextAutosaveDay = game.totalDays + AUTOSAVE_DAYS;
-  }
+  // Autosave every AUTOSAVE_DAYS in-game days and at most every AUTOSAVE_MS
+  // of wall-clock play. update() writes nothing when no rule is due or the
+  // game did not change since the last save; a refused write (storage full
+  // or unavailable) is retried at the next due check and never throws.
+  autosave.update(game, now);
   requestAnimationFrame(loop);
 }
 requestAnimationFrame(loop);
 
+// Leaving or hiding the page saves at once, but only when the game changed
+// since the last save, so switching tabs does not write every time.
+// localStorage is synchronous, which pagehide allows.
+function saveOnLeave() { autosave.flush(game); }
+window.addEventListener('pagehide', saveOnLeave);
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') saveOnLeave();
+});
+
 // Exposed for headless smoke checks and tinkering in the console.
-window.citysim = { get game() { return game; }, scene, hud, audio, bus, menu };
+window.citysim = { get game() { return game; }, scene, hud, audio, bus, menu, autosave };
 // Player settings (music, sound, shadows, day/night, grid) reach the audio
 // engine and the scene now that both exist.
 hud.applySettings();
