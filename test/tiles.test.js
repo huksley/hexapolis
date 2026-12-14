@@ -10,7 +10,7 @@ import { C, PALETTE_COLORS, SHADE } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
   drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
-  setAnimTime, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
+  setAnimTime, setPixelRatio, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
 } from '../src/render/tiles.js';
 
 // True when `colour` is a palette colour or a shade() of one (the way the
@@ -76,7 +76,7 @@ function tileCentre(tx, ty) {
 // Undo the projection on the ground plane: screen px -> tile units.
 function unproject(x, y) { return [(x / 32 + y / 16) / 2, (y / 16 - x / 32) / 2]; }
 
-const reset = () => { setDetail(true); setAnimTime(0); setMap(null); };
+const reset = () => { setDetail(true); setAnimTime(0); setPixelRatio(1); setMap(null); };
 
 // ---------- water pipes ----------
 
@@ -350,6 +350,7 @@ test('tufts, meadow patches and flowers show at the high detail level and at a c
   assert.equal(meadowPatchesOf(far, C.grassLight) + meadowPatchesOf(far, C.grassDark), 0, 'zoomed out drops the meadow');
   assert.ok(far.fills.length < fine.fills.length, `zoomed out drops the detail (${far.fills.length} < ${fine.fills.length})`);
   assert.ok(coarse.fills.length < fine.fills.length, `detail off drops it (${coarse.fills.length} < ${fine.fills.length})`);
+
   assert.equal(detailEnabled(), false);
   assert.equal(coarse.fills.length, far.fills.length, 'both reduce the tile to the plain ground');
   assert.equal(coarse.fills.length, 1, 'the plain ground is the one base green');
@@ -367,6 +368,32 @@ test('tufts, meadow patches and flowers show at the high detail level and at a c
   assert.equal(heads(fFar), 0, 'none when zoomed out');
   assert.equal(heads(fOff), 0, 'none at low detail');
   setDetail(true);
+});
+test('the ground level of detail follows the zoom in CSS px, whatever the display pixel ratio', () => {
+  const drawing = (sx, sy, scale) => {
+    setDetail(true); setAnimTime(0); setMap(null);
+    const ctx = recordingCtx(scale);
+    drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
+    return ctx;
+  };
+  const patches = (ctx) => meadowPatchesOf(ctx, C.grassLight) + meadowPatchesOf(ctx, C.grassDark);
+  let sx = 0, sy = 0;
+  for (let t = 0; t < 64 && !sx && !sy; t++) {
+    const [x, y] = tileCentre(t % 8, (t / 8) | 0);
+    if (patches(drawing(x, y, 1)) > 0) { sx = x; sy = y; }
+  }
+  assert.ok(sx || sy, 'a tile with meadow patches');
+  // The transform scale is the zoom times the pixel ratio.
+  assert.ok(patches(drawing(sx, sy, 1)) > 0, 'zoom 1 on a standard display: meadow');
+  assert.equal(patches(drawing(sx, sy, 0.5)), 0, 'zoom 0.5 on a standard display: no meadow');
+  setPixelRatio(2);
+  assert.ok(patches(drawing(sx, sy, 2)) > 0, 'zoom 1 on a Retina display: meadow');
+  assert.ok(patches(drawing(sx, sy, 1.5)) > 0, 'zoom 0.75 on a Retina display (the threshold): meadow');
+  const retinaFar = drawing(sx, sy, 1);
+  assert.equal(patches(retinaFar), 0, 'zoom 0.5 on a Retina display: no meadow, the tile is 16 CSS px wide');
+  assert.ok(retinaFar.fills.length < drawing(sx, sy, 2).fills.length, 'and the rest of the small detail goes with it');
+  setPixelRatio(1);
+  assert.ok(patches(drawing(sx, sy, 1)) > 0, 'back to a standard display: meadow at zoom 1 again');
 });
 
 test('flowers: five heads in the flower palette on five stems inside the tile', () => {

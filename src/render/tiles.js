@@ -290,15 +290,26 @@ function forestNeighbours(tx, ty) {
 
 // ---------- camera scale (level of detail) ----------
 
-// Device px per world px of the current frame's world transform, read once
-// per frame (the scene calls setAnimTime before the tiles of a frame).
+// Scale of the current frame's world transform in CSS px per world px, read
+// once per frame (the scene calls setAnimTime before the tiles of a frame).
 let lodCtx = null, lodTime = NaN, lodScale = 1;
+// The display's pixel ratio (backing-store px per CSS px) for the frame, set
+// by the scene. The level of detail follows the zoom in CSS px, so a Retina
+// display draws the same detail as a standard one at the same zoom.
+let pixelRatio = 1;
+export function setPixelRatio(dpr) {
+  const next = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+  if (next === pixelRatio) return;
+  pixelRatio = next;
+  lodCtx = null; // read the scale again for the next frame
+}
+// CSS px per world px of the current frame's world transform.
 function deviceScale(ctx) {
   if (ctx !== lodCtx || animTime !== lodTime) {
     lodCtx = ctx; lodTime = animTime;
     let s = 1;
     try { if (typeof ctx.getTransform === 'function') s = ctx.getTransform().a || 1; } catch { s = 1; }
-    lodScale = s;
+    lodScale = s / pixelRatio;
   }
   return lodScale;
 }

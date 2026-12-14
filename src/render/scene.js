@@ -425,6 +425,7 @@ export class Scene {
     // smoothly scaled by the camera zoom (anti-aliased).
     this._setWorldTransform();
     if (typeof this._draw.setAnimTime === 'function') this._draw.setAnimTime(this.time / 1000);
+    if (typeof this._draw.setPixelRatio === 'function') this._draw.setPixelRatio(this._dpr);
     const range = this._visibleRange();
     this._drawTiles(city, range);
     if (this.overlay !== 'none') this._drawOverlay(city, range);
