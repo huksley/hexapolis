@@ -99,10 +99,11 @@ function countingTiles(scene) {
 // A stand-in for src/render/draw.js that records which tiles, buildings and
 // vehicles the scene hands to the sprite renderer, without drawing anything.
 function countingDraw() {
-  const d = { tiles: [], buildings: [], vehicles: [], shades: 0, animTime: null };
+  const d = { tiles: [], buildings: [], vehicles: [], order: [], shades: 0, animTime: null };
   d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
-  d.drawBuilding = (ctx, sx, sy, b, opts) => d.buildings.push({ sx, sy, b, opts });
-  d.drawVehicle = (ctx, sx, sy, a, opts) => d.vehicles.push({ sx, sy, a, opts });
+  // `order` keeps the sequence of buildings and vehicles as the scene draws them.
+  d.drawBuilding = (ctx, sx, sy, b, opts) => { d.buildings.push({ sx, sy, b, opts }); d.order.push('b' + b.id); };
+  d.drawVehicle = (ctx, sx, sy, a, opts) => { d.vehicles.push({ sx, sy, a, opts }); d.order.push('v' + a.id); };
   d.drawTileShade = () => { d.shades++; };
   d.setAnimTime = (time) => { d.animTime = time; };
   return d;
@@ -618,6 +619,20 @@ test('traffic agents are drawn at their tile position through drawVehicle', (t) 
   // A traffic system that is missing must not throw either.
   scene.game.traffic = null;
   assert.doesNotThrow(() => scene.render());
+});
+
+test('a vehicle is hidden by a building in front of it and drawn over one behind it', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  // A house at (36,36): its front edge is at depth x + y + h = 73.
+  game.city.buildings.push({ id: 7, type: 'house', x: 36, y: 36, w: 1, h: 1, powered: true });
+  scene.game.traffic = { agents: [
+    { id: 1, x: 35.5, y: 35.5, kind: 'car', dir: 1 },  // behind the house (depth 71)
+    { id: 2, x: 37.2, y: 36.4, kind: 'car', dir: 3 },  // in front of it (depth 73.6)
+  ] };
+  scene.frame(1000);
+  assert.deepEqual(d.order, ['v1', 'b7', 'v2']);
 });
 
 test('graphics wiring: road neighbours, day/night shade and window lighting', (t) => {

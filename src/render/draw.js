@@ -16,5 +16,5 @@ export {
   drawTile, drawTileShade, drawPipe, setGridVisible, setAnimTime, setDetail,
 } from './tiles.js';
 export { drawBuilding, drawBuildingGlow } from './buildings.js';
-export { drawVehicle } from './vehicles.js';
+export { drawVehicle, drawVehicleGlow } from './vehicles.js';
 export { normalizeZone } from './palette.js';

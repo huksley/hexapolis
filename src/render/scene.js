@@ -426,12 +426,60 @@ export class Scene {
     const range = this._visibleRange();
     this._drawTiles(city, range);
     if (this.overlay !== 'none') this._drawOverlay(city, range);
-    this._drawBuildings(city, range);
-    this._drawTraffic(range);
+    this._drawBuildingsAndTraffic(city, range);
     this._drawNight(range);
     this._drawWindowGlow(city, range);
+    this._drawVehicleGlow(range);
     this._drawCursor(range);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  // Buildings and vehicles share one depth order: a car behind a building is
+  // hidden by it, one in front of it is drawn over it.
+  _drawBuildingsAndTraffic(city, range) {
+    const ctx = this.ctx; // world space
+    const time = this.time / 1000;
+    const hx = this.hover.x, hy = this.hover.y;
+    const list = [];
+    const canBuild = typeof this._draw.drawBuilding === 'function';
+    const canTraffic = typeof this._draw.drawVehicle === 'function';
+    if (canBuild) {
+      for (const b of city.buildings || []) {
+        if (!b) continue;
+        const w = b.w || 1, h = b.h || 1;
+        // Closest footprint tile to the viewport centre decides visibility.
+        const px = clamp(range.cx, b.x, b.x + w - 1);
+        const py = clamp(range.cy, b.y, b.y + h - 1);
+        if (!Scene._tileVisible(range, px, py, SPRITE_MARGIN)) continue;
+        // Depth of a building: the front edge of its footprint.
+        list.push({ depth: b.x + b.y + h, building: b });
+      }
+    }
+    const agents = canTraffic ? (this.game && this.game.traffic && this.game.traffic.agents) || [] : [];
+    for (const a of agents) {
+      if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
+      if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
+      list.push({ depth: a.x + a.y, vehicle: a });
+    }
+    // Back to front.
+    list.sort((p, q) => p.depth - q.depth);
+    for (const item of list) {
+      if (item.building) {
+        const b = item.building;
+        const w = b.w || 1, h = b.h || 1;
+        const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
+        const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
+        this._draw.drawBuilding(ctx, p.x, p.y, b, {
+          time, powered: b.powered, zone: b.zone, hovered,
+          night: this.nightAmount(), abandoned: b.abandoned,
+          zoom: this.camera.zoom,
+        });
+      } else {
+        const a = item.vehicle;
+        const p = isoToScreen(a.x, a.y);
+        this._draw.drawVehicle(ctx, p.x, p.y, a, { time });
+      }
+    }
   }
 
   // Which tiles can touch the viewport. In tile space relative to the
@@ -557,37 +605,6 @@ export class Scene {
     }
   }
 
-  _drawBuildings(city, range) {
-    const buildings = city.buildings || [];
-    if (!buildings.length || typeof this._draw.drawBuilding !== 'function') return;
-    const ctx = this.ctx; // world space
-    const hx = this.hover.x, hy = this.hover.y;
-    const list = [];
-    for (const b of buildings) {
-      if (!b) continue;
-      const w = b.w || 1, h = b.h || 1;
-      // Closest footprint tile to the viewport centre decides visibility.
-      const px = clamp(range.cx, b.x, b.x + w - 1);
-      const py = clamp(range.cy, b.y, b.y + h - 1);
-      if (!Scene._tileVisible(range, px, py, SPRITE_MARGIN)) continue;
-      list.push(b);
-    }
-    // Back to front, by the front edge of the footprint (x + y + h; exact
-    // for the square footprints of the catalog, approximate for long ones).
-    list.sort((a, b) => (a.x + a.y + (a.h || 1)) - (b.x + b.y + (b.h || 1)));
-    const time = this.time / 1000;
-    for (const b of list) {
-      const w = b.w || 1, h = b.h || 1;
-      const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
-      const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
-      this._draw.drawBuilding(ctx, p.x, p.y, b, {
-        time, powered: b.powered, zone: b.zone, hovered,
-        night: this.nightAmount(), abandoned: b.abandoned,
-        zoom: this.camera.zoom,
-      });
-    }
-  }
-
   // Lit windows are painted again above the night shade, so the lights of
   // a powered building stay bright while its walls darken.
   _drawWindowGlow(city, range) {
@@ -605,9 +622,13 @@ export class Scene {
     }
   }
 
-  _drawTraffic(range) {
+  // Headlights and taillights are painted again above the night shade, like
+  // the lit windows of buildings.
+  _drawVehicleGlow(range) {
+    const night = this.nightAmount();
+    if (!(night > 0) || typeof this._draw.drawVehicleGlow !== 'function') return;
     const traffic = this.game && this.game.traffic;
-    if (!traffic || typeof this._draw.drawVehicle !== 'function') return;
+    if (!traffic) return;
     const agents = traffic.agents || [];
     if (!agents.length) return;
     const ctx = this.ctx; // world space
@@ -615,7 +636,7 @@ export class Scene {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
       const p = isoToScreen(a.x, a.y);
-      this._draw.drawVehicle(ctx, p.x, p.y, a, { time: this.time / 1000 });
+      this._draw.drawVehicleGlow(ctx, p.x, p.y, a, { time: this.time / 1000, night });
     }
   }
 
