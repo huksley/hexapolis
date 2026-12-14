@@ -12,6 +12,12 @@
 //   landValue[]   0..100 per tile, from parks, waterfront, services, pollution
 //   pollution[]   0..~20 per tile
 //
+// HOUSES (see "Multi-tile houses" below): a grown house may cover 1x1, 2x1
+// (either way round) or 2x2 tiles. Its record has the footprint in w and h
+// (x, y is the top-left tile, as for every building) and `units`, the number
+// of catalog lots it covers: residents, power and water are the catalog
+// values times units, so a zone holds about the same population as before.
+//
 // WATER RULE (keep it simple):
 //   Water travels through pipes, not through air. A building is watered when
 //   its footprint touches a tile in waterLive[] AND there is spare water.
@@ -63,6 +69,26 @@ export const GROWTH = Object.freeze({
   RAZE_AFTER_DAYS: 20,          // abandoned days before the ruin is demolished
 });
 export const WATER_PER_TOWER = 60;     // water units supplied by one water tower
+
+// Multi-tile houses. A new house takes 1x1, 2x1 (either way round) or 2x2
+// zoned tiles; which one is drawn from these shares, interpolated between
+// LOW_VALUE and HIGH_VALUE land value: cheap land gives mostly 1x1 houses,
+// prized land more 2x1 and 2x2 ones. (Above GROWTH.MIN_LAND_VALUE[2] empty
+// lots grow apartments first, so these shares matter up to about there.) A
+// footprint only fits when every one of its tiles is free, zoned residential
+// and buildable, and the city has the power and water for it; the shares of
+// the sizes that fit are scaled up.
+// Because a bigger house fills more tiles at once, a lot grows a house less
+// often, in proportion to the mean footprint (see houseLot), so a zone fills
+// at the same pace as it did with 1x1 houses only.
+export const HOUSE_SIZES = Object.freeze({
+  LOW_VALUE: 20,
+  HIGH_VALUE: 60,
+  LOW: Object.freeze({ 1: 0.85, 2: 0.15, 4: 0 }),     // share by footprint area, in tiles
+  HIGH: Object.freeze({ 1: 0.15, 2: 0.5, 4: 0.35 }),
+});
+// The shapes a house may take, as [w, h]; 2 tiles come in both orientations.
+export const HOUSE_SHAPES = Object.freeze([[1, 1], [2, 1], [1, 2], [2, 2]].map((s) => Object.freeze(s)));
 export const POLLUTION_RADIUS = 8;     // tiles over which pollution lowers land value
 export const TAX_PER_PERSON = 2;       // $ per resident per month
 export const TAX_PER_JOB = 3;          // $ per job per month
@@ -107,7 +133,7 @@ export function buildingValue(b, city) {
   if (!b || b.abandoned || !city) return 0;
   const spec = BUILDINGS[b.type];
   if (!spec || (spec.zone !== ZONE.RESIDENTIAL && spec.zone !== ZONE.COMMERCIAL)) return 0;
-  const worth = spec.zone === ZONE.COMMERCIAL ? (spec.jobs || 0) : (spec.population || 0);
+  const worth = weightOf(b);
   if (!worth || !inBounds(b.x, b.y) || !city.landValue) return 0;
   const lv = city.landValue[b.y * MAP_W + b.x];
   return worth * (Number.isFinite(lv) && lv > 0 ? lv : 0) / 100;
@@ -440,17 +466,57 @@ function clearFootprint(city, b) {
   }
 }
 
-function insertBuilding(city, type, x, y, id, carry) {
+// ---------------------------------------------------------------------------
+// Building records
+//
+// A record carries its footprint (x, y = top-left tile, w x h) and, for a
+// multi-tile house, `units`: how many catalog lots it covers (2 for a 2x1
+// house, 4 for a 2x2 one). Everything the catalog says per building scales
+// with it, so a 2x2 house houses four times as many people, and needs four
+// times the power and water, as a 1x1 one. Records from older saves and every
+// other building have no units: they count as one.
+
+// How many catalog lots a building record covers (1 unless it is a multi-tile house).
+export function unitsOf(b) {
+  return b && Number.isInteger(b.units) && b.units > 0 ? b.units : 1;
+}
+
+// Residents of a building record (the catalog population times its units).
+export function residentsOf(b) {
+  return (BUILDINGS[b?.type]?.population || 0) * unitsOf(b);
+}
+
+// Power a record draws from the grid (0 for plants and parks).
+export function powerNeed(b) {
+  const power = BUILDINGS[b?.type]?.power || 0;
+  return power < 0 ? -power * unitsOf(b) : 0;
+}
+
+function waterDemand(spec) {
+  if (spec.kind !== 'zone' && spec.kind !== 'service') return 0;
+  return Math.ceil((spec.population || 0) / 8) + Math.ceil((spec.jobs || 0) / 10);
+}
+
+// Water units a record draws (zone and service buildings only).
+export function waterNeed(b) {
+  const spec = BUILDINGS[b?.type];
+  return spec ? waterDemand(spec) * unitsOf(b) : 0;
+}
+
+function insertBuilding(city, type, x, y, id, carry, size) {
   const spec = BUILDINGS[type];
+  const w = size?.w || spec.w, h = size?.h || spec.h;
+  const units = (w * h) / (spec.w * spec.h);
   const b = {
     id, type, kind: spec.kind, zone: spec.zone || null,
-    x, y, w: spec.w, h: spec.h, density: spec.density || 0,
+    x, y, w, h, density: spec.density || 0,
     powered: spec.power >= 0,
     watered: waterDemand(spec) === 0,
     age: 0, landValue: 0,
     unpoweredDays: 0, unwateredDays: 0,
     abandoned: false, abandonedDays: 0,
   };
+  if (units > 1) b.units = units;
   // Every new record starts a ledger: `value` is what the building has
   // earned so far and `era` the look it is entitled to (see eraFor). A
   // levelup passes the old building as `carry` so the grown building keeps
@@ -506,10 +572,6 @@ function forEachNear(x, y, w, h, radius, fn) {
 
 function radiusOf(spec) { return spec.radius || POWER_RADIUS; }
 
-function waterDemand(spec) {
-  if (spec.kind !== 'zone' && spec.kind !== 'service') return 0;
-  return Math.ceil((spec.population || 0) / 8) + Math.ceil((spec.jobs || 0) / 10);
-}
 function waterSupplyOf(spec) { return typeof spec.water === 'number' ? spec.water : WATER_PER_TOWER; }
 
 function covered(grid, b) {
@@ -569,7 +631,7 @@ function floodWater(city, tower, radius, live) {
     }
   }
 }
-function weightOf(spec) { return (spec.population || 0) + (spec.jobs || 0); }
+function weightOf(b) { return residentsOf(b) + (BUILDINGS[b.type]?.jobs || 0) * unitsOf(b); }
 
 const NEIGHBOURS = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
 
@@ -597,21 +659,20 @@ export function recompute(city) {
       }
     } else if (spec.power < 0) {
       // Abandoned buildings keep their hook-up so they can be re-occupied.
-      demand += -spec.power;
+      demand += powerNeed(b);
       consumers.push(b);
     }
     if (b.abandoned) continue;
-    population += spec.population || 0;
-    jobs += spec.jobs || 0;
-    const wd = waterDemand(spec);
-    if (wd > 0) waterUsers.push(b);
+    population += residentsOf(b);
+    jobs += (spec.jobs || 0) * unitsOf(b);
+    if (waterNeed(b) > 0) waterUsers.push(b);
   }
 
   // Power is pooled: the oldest buildings in reach of a plant are served first,
   // the rest stay dark until more capacity is built.
   let spare = supply;
   for (const b of consumers) {
-    const need = -BUILDINGS[b.type].power;
+    const need = powerNeed(b);
     if (spare >= need && covered(powerCover, b)) { b.powered = true; spare -= need; }
     else b.powered = false;
   }
@@ -630,10 +691,10 @@ export function recompute(city) {
       floodWater(city, b, radiusOf(spec), live);
     }
   }
-  for (const b of waterUsers) wDemand += waterDemand(BUILDINGS[b.type]);
+  for (const b of waterUsers) wDemand += waterNeed(b);
   let wSpare = wSupply;
   for (const b of waterUsers) {
-    const need = waterDemand(BUILDINGS[b.type]);
+    const need = waterNeed(b);
     if (wSpare >= need && covered(live, b)) { b.watered = true; wSpare -= need; }
     else b.watered = false;
   }
@@ -720,8 +781,8 @@ function computeHappiness(city) {
   for (const b of city.buildings) {
     const spec = BUILDINGS[b.type];
     if (!spec) continue;
-    const w = weightOf(spec);
-    const bw = w || 1;
+    const w = weightOf(b);
+    const bw = w || unitsOf(b);
     allW += bw;
     polSum += bw * city.pollution[b.y * MAP_W + b.x];
     if (b.abandoned) { abandonedW += bw; continue; }
@@ -729,9 +790,10 @@ function computeHappiness(city) {
     if (!b.powered) unpoweredW += w;
     if (!b.watered) unwateredW += w;
     if (city.parkCover[b.y * MAP_W + b.x]) parkW += bw;
-    if (spec.population) {
-      popW += spec.population;
-      for (const k in h) if (city.serviceCover[k][b.y * MAP_W + b.x]) svcW[k] += spec.population;
+    const residents = residentsOf(b);
+    if (residents) {
+      popW += residents;
+      for (const k in h) if (city.serviceCover[k][b.y * MAP_W + b.x]) svcW[k] += residents;
     }
   }
   for (const k in h) h[k] = popW ? svcW[k] / popW : 0;
@@ -818,6 +880,78 @@ function absorbedBy(city, x, y, w, h, zone, self, targetDensity) {
 
 function specZoneName(zone) { return ZONE_NAMES[zone]; }
 
+// The share of new houses of each footprint area (1, 2 or 4 tiles) on land of
+// a given value (see HOUSE_SIZES). The shares add up to 1.
+export function houseShares(landValue) {
+  const lo = HOUSE_SIZES.LOW, hi = HOUSE_SIZES.HIGH;
+  const span = HOUSE_SIZES.HIGH_VALUE - HOUSE_SIZES.LOW_VALUE;
+  const value = Number.isFinite(landValue) ? landValue : 0;
+  if (value <= HOUSE_SIZES.LOW_VALUE) return { ...lo };
+  if (value >= HOUSE_SIZES.HIGH_VALUE) return { ...hi };
+  const t = (value - HOUSE_SIZES.LOW_VALUE) / span;
+  const out = {};
+  for (const area of [1, 2, 4]) out[area] = lo[area] + (hi[area] - lo[area]) * t;
+  return out;
+}
+
+// A house footprint takes only tiles zoned for it: every tile inside the map,
+// free, buildable (no road, no water) and zoned `zone`.
+function freeLot(city, x, y, w, h, zone) {
+  for (let ty = y; ty < y + h; ty++) {
+    for (let tx = x; tx < x + w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return false;
+      const i = ty * MAP_W + tx;
+      if (city.terrain[i] === TILE.WATER || city.road[i] || city.footprint[i] || city.zone[i] !== zone) return false;
+    }
+  }
+  return true;
+}
+
+// The footprints a new house may take with its top-left tile at (x, y): the
+// shapes whose every tile is free, zoned residential and buildable (freeLot)
+// and whose power and water (one unit each per tile for a house) are spare.
+// Returns null when no shape fits, else
+//   { fits: { 1: [[w, h], ...], 2: [...], 4: [...] }, shares, total, scale }
+// `scale` is how much less often than a 1x1 house this lot grows: a bigger
+// house fills more tiles at once, so the lot grows in proportion to the mean
+// footprint of the shapes that fit here, and a zone fills at the pace it did
+// when every house was 1x1.
+function houseLot(city, x, y, landValue, sparePower, spareWater) {
+  const shares = houseShares(landValue);
+  const fits = { 1: [], 2: [], 4: [] };
+  for (const [w, h] of HOUSE_SHAPES) {
+    const area = w * h;
+    if (area > sparePower || area > spareWater) continue;
+    if (freeLot(city, x, y, w, h, ZONE_IDS.residential)) fits[area].push([w, h]);
+  }
+  if (!fits[1].length) return null;
+  let total = 0, mean = 0;
+  for (const area of [1, 2, 4]) {
+    if (!fits[area].length) continue;
+    total += shares[area];
+    mean += shares[area] * area;
+  }
+  return { fits, shares, total, scale: total / mean };
+}
+
+// The footprint of a new house on a lot, drawn from the lot's fitting shapes
+// (houseLot) by the land value shares, with u a uniform 0..1 (the growth
+// draw of the tile); the two orientations of a 2-tile house are equally
+// likely, picked from the city's random stream.
+function pickHouseSize(lot, u, rng) {
+  let r = u * lot.total;
+  for (const area of [4, 2, 1]) {
+    if (!lot.fits[area].length) continue;
+    r -= lot.shares[area];
+    if (r < 0) {
+      const shapes = lot.fits[area];
+      const [w, h] = shapes[Math.floor(rng() * shapes.length)];
+      return { w, h, units: area };
+    }
+  }
+  return { w: 1, h: 1, units: 1 }; // rounding: the smallest shape always fits
+}
+
 function maxDensityFor(landValue) {
   const m = GROWTH.MIN_LAND_VALUE;
   return landValue >= m[3] ? 3 : landValue >= m[2] ? 2 : 1;
@@ -903,29 +1037,47 @@ export function growStep(city) {
       const i = y * MAP_W + x;
       const z = city.zone[i];
       if (!z || city.footprint[i]) continue;
-      if (rng() >= chanceScale * demand[z]) continue;
-      // The lot needs a power plant in reach and water from a connected pipe.
-      if (!city.powerCover[i] || !city.waterLive[i]) continue;
+      // The growth draw, one per free zoned tile per day; a 2-tile house may
+      // draw once more for its orientation (pickHouseSize).
+      const chance = chanceScale * demand[z];
+      const roll = rng();
       const types = ZONE_BUILDINGS[zoneName(z)];
       if (!types) continue;
+      // The lot needs a power plant in reach and water from a connected pipe.
+      if (!city.powerCover[i] || !city.waterLive[i]) continue;
+      if (!roadAccess(city, x, y, 1, 1)) continue;
       const lv = city.landValue[i];
-      let type = null, s;
+      // A residential lot may grow a house of 2 or 4 tiles; the shapes that
+      // fit here decide the footprint and how often the lot grows (houseLot).
+      const lot = z === ZONE_IDS.residential ? houseLot(city, x, y, lv, sparePower, spareWater) : null;
+      let type = null, s, size = null;
       // New lots start at density 1-2; the tallest buildings only replace
       // existing ones through the upgrade path below (and need high land value).
       for (let d = Math.min(2, maxDensityFor(lv)); d >= 1 && !type; d--) {
         s = BUILDINGS[types[d - 1]];
-        if (!s || -s.power > sparePower || waterDemand(s) > spareWater) continue;
+        if (!s) continue;
+        if (d === 1 && lot) {
+          // A house of 1, 2 or 4 tiles: it grows less often the bigger the
+          // footprints that fit here are, so the zone fills as before. The
+          // same draw, scaled to 0..1, picks the footprint.
+          const houseChance = chance * lot.scale;
+          if (roll >= houseChance) continue;
+          size = pickHouseSize(lot, roll / houseChance, rng);
+          type = types[0];
+          continue;
+        }
+        if (roll >= chance) continue;
+        if (-s.power > sparePower || waterDemand(s) > spareWater) continue;
         if (!fitsGrowth(city, x, y, s.w, s.h, z, 0)) continue;
         if (!roadAccess(city, x, y, s.w, s.h)) continue;
         type = types[d - 1];
       }
       if (!type) continue;
-      if (!roadAccess(city, x, y, 1, 1)) continue;
-      const b = placeBuilding(city, type, x, y);
+      const b = size ? insertBuilding(city, type, x, y, city.nextId++, null, size) : placeBuilding(city, type, x, y);
       if (!b) continue;
-      sparePower += s.power; // negative
-      spareWater -= waterDemand(s);
-      grown++;
+      sparePower -= powerNeed(b);
+      spareWater -= waterNeed(b);
+      grown += unitsOf(b); // a 2x2 house fills four lots of the day's budget
       changes.push({ kind: 'grown', b, type, x, y });
     }
   }
@@ -942,7 +1094,9 @@ export function growStep(city) {
     const next = ZONE_BUILDINGS[spec.zone][b.density]; // density is 1-based
     const ns = BUILDINGS[next];
     if (!ns || b.landValue < GROWTH.MIN_LAND_VALUE[ns.density]) continue;
-    if (-ns.power - -spec.power > sparePower) continue;
+    // The grown building needs the power difference (a multi-tile house
+    // draws power for each of its tiles, see powerNeed).
+    if (-ns.power - powerNeed(b) > sparePower) continue;
     // An anchor may also swallow smaller same-zone buildings on the new
     // footprint (a house next door becomes part of the apartment block).
     const anchors = [];
@@ -961,7 +1115,7 @@ export function growStep(city) {
     }
     // The grown building inherits the old one's ledger (value and era).
     const nb = insertBuilding(city, next, ax, ay, b.id, b);
-    sparePower += ns.power - spec.power;
+    sparePower += ns.power + powerNeed(b); // negative: the difference between the two
     upgraded++;
     changes.push({ kind: 'levelup', b: nb, type: next, x: ax, y: ay, from: b.type });
   }
