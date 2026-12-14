@@ -21,9 +21,13 @@ export function buildDowntown(city) {
     if (city.terrain[y * MAP_W + x] === 'water') continue;
     if ((y - cy) % 5 === 0 || (x - cx) % 6 === 0) city.road[y * MAP_W + x] = 1;
   }
-  // Pipes under the main street and the central avenue.
-  for (let x = cx - 9; x <= cx + 9; x++) if (city.terrain[cy * MAP_W + x] !== 'water') city.water[cy * MAP_W + x] = 1;
-  for (let y = cy - 5; y <= cy + 5; y++) if (city.terrain[y * MAP_W + cx] !== 'water') city.water[y * MAP_W + cx] = 1;
+  // Pipes under every street of the grid, as a piece of downtown has them:
+  // a lot gets water only from a pipe next to it, so the lots along every
+  // street can grow. (With pipes on two streets only, most of the land the
+  // player zones next to the others had no water and never grew.)
+  for (let y = cy - 5; y <= cy + 5; y++) for (let x = cx - 9; x <= cx + 9; x++) {
+    if (city.road[y * MAP_W + x]) city.water[y * MAP_W + x] = 1;
+  }
 
   // Landmarks first, so the skyline is complete whatever the terrain: each
   // on its own lot outside the street grid or on a reserved block.
@@ -36,7 +40,11 @@ export function buildDowntown(city) {
 
   // Services outside the grid.
   put('coal', cx - 9, cy + 6);
+  // The water tower stands next to the north-east corner of the street grid,
+  // with its pipe connecting it to the grid (water floods from a tower into
+  // the pipes that touch its lot).
   put('watertower', cx + 8, cy - 8);
+  for (let y = cy - 7; y <= cy - 5; y++) city.water[y * MAP_W + cx + 8] = 1;
   put('fire', cx + 1, cy + 6);
   put('police', cx - 5, cy + 6);
   put('school', cx + 4, cy - 8);
