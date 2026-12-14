@@ -13,6 +13,7 @@ import {
   landmarkUnlocked, lockedReason, landmarkProgress, hasLandmark,
 } from '../src/sim/city.js';
 import { Game, landmarkLockedMessage } from '../src/sim/game.js';
+import { buildDowntown } from '../src/sim/scenarios.js';
 
 // The centre of the map is kept flat and buildable (see generateTerrain).
 const CX = MAP_W / 2, CY = MAP_H / 2;
@@ -1457,3 +1458,45 @@ test('two landmarks that become available on the same day are announced in unloc
   runDays(game, 1);
   assert.deepEqual(unlocked, [{ type: 'transamerica' }, { type: 'coit' }]);
 });
+
+// The San Francisco start (buildDowntown): streets on a grid, pipes under
+// every street and the water tower connected to them, so a lot along any
+// street has water and power and the zones the player paints there grow.
+test('the downtown start carries water to every lot along its streets', () => {
+  const game = new Game({ seed: 7 });
+  const { city } = game;
+  buildDowntown(city);
+  const { x, y, w, h } = city.starter;
+  let streets = 0, piped = 0, lots = 0, served = 0;
+  for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) {
+    const i = idx(tx, ty);
+    if (city.road[i]) { streets++; if (city.water[i]) piped++; }
+    // Lots inside the grid (a road on one side, ground on the other side of
+    // the street): the land a player zones first.
+    if (!city.road[i] && !city.footprint[i] && city.terrain[i] !== TILE.WATER && touchesRoad(city, tx, ty)) {
+      lots++;
+      if (city.waterLive[i] && city.powerCover[i]) served++;
+    }
+  }
+  assert.ok(streets > 40, `the grid has streets (${streets})`);
+  assert.equal(piped, streets, 'a pipe under every street');
+  assert.ok(lots >= 40, `free lots along the streets (${lots})`);
+  // The lots beyond the tower's or the plant's reach (the far columns of the
+  // grid) are dry, as anywhere else in the game: a player who zones there
+  // lays a pipe or a line of power first.
+  assert.ok(served >= lots * 0.85, `nearly every free lot along a street has water and power (${served} of ${lots})`);
+
+  // And the homes grow there: zone every free lot along the streets and run.
+  for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) {
+    const i = idx(tx, ty);
+    if (city.road[i] || city.footprint[i] || city.zone[i] || city.terrain[i] === TILE.WATER) continue;
+    if (touchesRoad(city, tx, ty) && city.waterLive[i] && city.powerCover[i]) game.zoneRect(tx, ty, 1, 1, 'residential');
+  }
+  const before = count(city.footprint);
+  runDays(game, 60);
+  assert.ok(count(city.footprint) > before + 4, `homes grow along the streets (${count(city.footprint) - before} new tiles built in 60 days)`);
+});
+
+function touchesRoad(city, x, y) {
+  return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => inBounds(x + dx, y + dy) && city.road[idx(x + dx, y + dy)]);
+}

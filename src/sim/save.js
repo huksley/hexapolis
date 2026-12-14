@@ -12,13 +12,22 @@
 //   clearSave()                        removes the saved game
 //   SAVE_KEY            'hexapolis.save.v1'
 //
-// The game autosaves every AUTOSAVE_DAYS in-game days (game.totalDays) and
-// whenever the menu is opened; the HUD shows a small "saved" note.
+// The game autosaves every AUTOSAVE_DAYS in-game days (game.totalDays), at
+// most every AUTOSAVE_MS of wall-clock play, when the page is hidden or
+// closed, and whenever the menu is opened; the HUD shows a small "saved"
+// note (bus event 'saved').
+//
+// The timers live in Autosave below, free of DOM so they can be tested: the
+// main loop calls autosave.update(game, now) once per frame, the page
+// handlers call autosave.flush(game), and after a swap (new game, load)
+// autosave.saveNow(game). A save is skipped when nothing changed since the
+// last one (gameSignature), and a write that fails never throws.
 import { Game } from './game.js';
 import { createCity, recompute } from './city.js';
 
 export const SAVE_KEY = 'hexapolis.save.v1';
 export const AUTOSAVE_DAYS = 10;
+export const AUTOSAVE_MS = 20000;
 
 function storage() {
   try { return typeof localStorage !== 'undefined' ? localStorage : null; } catch { return null; }
@@ -114,4 +123,98 @@ export function hasSave() {
 export function clearSave() {
   const st = storage();
   try { st?.removeItem(SAVE_KEY); } catch { /* ignore */ }
+}
+
+// A cheap fingerprint of everything a save would write: the clock (tick,
+// totalDays) plus what the player can change while the clock stands still
+// (funds, buildings, zones, roads, pipes, footprints). Two games with the
+// same signature need no second save. One pass over the tile arrays, a few
+// microseconds, far below the few milliseconds a save costs.
+export function gameSignature(game) {
+  const c = game.city;
+  const { zone, road, water, footprint } = c;
+  let tiles = 0;
+  for (let i = 0; i < zone.length; i++) {
+    tiles += zone[i] + 4 * road[i] + 16 * water[i] + (footprint[i] ? 256 : 0);
+  }
+  return `${game.tick}|${game.totalDays}|${c.funds}|${c.buildings.length}|${c.nextId}|${tiles}`;
+}
+
+// The autosave timers of the main loop. `now` must be one clock for every
+// call (the main loop passes the requestAnimationFrame timestamp, which is
+// performance.now()); `save` is saveGame unless a test counts calls.
+//
+//   new Autosave({ now })
+//     .reset(game)        a new game is in play and storage does not hold it
+//     .noteSaved(game)    storage holds this game as it is now (a load, or a
+//                         save made elsewhere, e.g. the menu's save on open)
+//     .update(game, now)  once per frame; true when it wrote a save
+//     .flush(game, now)   pagehide / hidden tab: writes only when changed
+//     .saveNow(game, now) after a swap: writes even when it looks unchanged
+//
+// update() saves when a rule is due: the day rule (every AUTOSAVE_DAYS
+// in-game days) or the interval rule (AUTOSAVE_MS of wall clock since the
+// last save or skipped check). Every write, and every skipped check,
+// restarts both timers, so the game is never written more often than
+// AUTOSAVE_MS. lastReason tells which happened last: 'day', 'interval',
+// 'leave', 'swap', 'clean' (nothing to write) or 'failed' (the write was
+// refused; the next due check tries again).
+export class Autosave {
+  constructor({ now = () => Date.now(), intervalMs = AUTOSAVE_MS, everyDays = AUTOSAVE_DAYS, save = saveGame } = {}) {
+    this.now = now;
+    this.intervalMs = intervalMs;
+    this.everyDays = everyDays;
+    this.save = save;
+    this.lastSaveAt = 0;        // wall clock of the last write or skipped check
+    this.lastSignature = null;  // gameSignature as last written; null = not saved
+    this.nextDay = 0;           // first in-game day at or after which the day rule saves
+    this.lastReason = null;
+  }
+
+  reset(game, now = this.now()) {
+    this.lastSaveAt = now;
+    this.lastSignature = null;
+    this.nextDay = game.totalDays + this.everyDays;
+  }
+
+  noteSaved(game, now = this.now()) {
+    this.lastSaveAt = now;
+    this.lastSignature = gameSignature(game);
+    this.nextDay = game.totalDays + this.everyDays;
+  }
+
+  // Which rule is due: 'day' | 'interval' | null.
+  due(game, now = this.now()) {
+    if (game.totalDays >= this.nextDay) return 'day';
+    if (now - this.lastSaveAt >= this.intervalMs) return 'interval';
+    return null;
+  }
+
+  update(game, now = this.now()) {
+    const reason = this.due(game, now);
+    if (!reason) return false;
+    return this.write(game, now, reason);
+  }
+
+  flush(game, now = this.now()) { return this.write(game, now, 'leave'); }
+
+  saveNow(game, now = this.now()) { return this.write(game, now, 'swap'); }
+
+  write(game, now, reason) {
+    const sig = gameSignature(game);
+    this.lastSaveAt = now;
+    this.nextDay = game.totalDays + this.everyDays;
+    // Nothing changed since the last save (a paused game, a tab that comes
+    // back): skip the write, the timers restart anyway. After a swap the
+    // new game must replace the stored one even when it looks the same.
+    if (reason !== 'swap' && sig === this.lastSignature) {
+      this.lastReason = 'clean';
+      return false;
+    }
+    let ok = false;
+    try { ok = this.save(game) === true; } catch { ok = false; }
+    this.lastSignature = ok ? sig : null;
+    this.lastReason = ok ? reason : 'failed';
+    return ok;
+  }
 }

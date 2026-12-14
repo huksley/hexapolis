@@ -9,7 +9,7 @@ import { TILE, MAP_W, MAP_H, ZONE } from '../src/sim/core.js';
 import { C, PALETTE_COLORS, SHADE } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
-  drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
+  drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
 } from '../src/render/tiles.js';
 
@@ -48,6 +48,18 @@ function recordingCtx(scale = 1) {
   return ctx;
 }
 const colours = (ctx) => ctx.fills.map((f) => f.colour);
+// A colour, or one of the given colours scaled by the lighting.
+function isShadeOfOne(colour, bases) {
+  if (colour.startsWith('rgba')) return false;
+  const n = parseInt(colour.slice(1), 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return bases.some((hex) => {
+    const m = parseInt(hex.slice(1), 16);
+    const pr = (m >> 16) & 255, pg = (m >> 8) & 255, pb = m & 255;
+    const k = (r + g + b) / (pr + pg + pb);
+    return k > 0 && Math.abs(r - pr * k) <= 14 && Math.abs(g - pg * k) <= 14 && Math.abs(b - pb * k) <= 14;
+  });
+}
 const allPalette = (ctx, what) => {
   for (const c of colours(ctx)) assert.ok(isShadeOfPalette(c) || /^rgba\(20,30,50,0\.\d+\)$/.test(c), `${what}: ${c}`);
 };
@@ -172,6 +184,41 @@ test('drawPipe paints the baked shape of its mask at the tile centre', () => {
   drawPipe(ctx, 200, 160, 0x13);
   drawPipe(ref, 200, 160, 3);
   assert.deepEqual(ctx.fills, ref.fills);
+});
+
+test('with the pipe tool selected the network is outlined, over its covers too', () => {
+  reset();
+  const shapes = pipeHighlightShapes();
+  assert.equal(shapes.length, 16, 'one highlight per neighbour mask');
+  for (let mask = 0; mask < 16; mask++) {
+    // Off by default: the tool highlight changes nothing.
+    const off = recordingCtx(), on = recordingCtx();
+    drawPipe(off, 200, 160, mask);
+    drawPipe(on, 200, 160, mask, false, true);
+    assert.equal(off.fills.length, pipeShapes()[mask].length, `mask ${mask}: no highlight unless asked`);
+    const extra = on.fills.slice(off.fills.length);
+    assert.deepEqual(extra.map((f) => f.colour), shapes[mask].map((f) => f.colour), `mask ${mask}: the highlight is painted after the pipe`);
+    assert.ok(extra.length >= 2, `mask ${mask}: a band and a ring`);
+    // The bands and rings in the two highlight colours; the ring's low wall
+    // is the same colours, shaded by its direction.
+    assert.ok(extra.every((f) => f.colour === C.pipeGlow || f.colour === C.pipeGlowEdge || isShadeOfOne(f.colour, [C.pipeGlow, C.pipeGlowEdge])), `mask ${mask}: the two highlight colours and their shades only`);
+    allPalette(on, `pipe highlight ${mask}`);
+    // Under a road the outline comes after the cover, so it shows through it.
+    const road = recordingCtx();
+    drawPipe(road, 200, 160, mask, true, true);
+    assert.deepEqual(road.fills.slice(-extra.length).map((f) => f.colour), extra.map((f) => f.colour), `mask ${mask}: over the cover too`);
+    // Screen relative: the same mask elsewhere is the same drawing, moved.
+    const other = recordingCtx();
+    drawPipe(other, 240, 144, mask, false, true);
+    const rel = (c, ox, oy) => JSON.stringify(c.fills.map((f) => f.pts.map(([x, y]) => [Math.round(x - ox), Math.round(y - oy)])));
+    assert.equal(rel(on, 200, 160), rel(other, 240, 144));
+  }
+  // The runs reach the tile edges, so neighbouring highlights meet: an
+  // east-west run ends half a tile east and west of the centre, which is
+  // 16 px along the screen x axis (a tile is 64 px wide, corner to corner).
+  const straight = pipeHighlightShapes()[2 | 8]; // east and west
+  const xs = straight.filter((f) => f.colour === C.pipeGlow).flatMap((f) => f.loops.flat().map(([x]) => x));
+  assert.ok(Math.max(...xs) >= 16 && Math.min(...xs) <= -16, `the band runs to both edges of the tile (${Math.min(...xs)}..${Math.max(...xs)})`);
 });
 
 test('the pipe contact shadow comes with the detail level only', () => {

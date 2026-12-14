@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TILE, ZONE, isoToScreen } from '../src/sim/core.js';
 import { C, PALETTE, PALETTE_COLORS, isAllowedColor, ZONE_TINT, normalizeZone, SHADE } from '../src/render/palette.js';
-import { drawTile, drawTileShade, setGridVisible, setAnimTime } from '../src/render/tiles.js';
+import { drawTile, drawTileShade, setGridVisible, setAnimTime, zoneWashColour, ZONE_WASH_ALPHA } from '../src/render/tiles.js';
 import { shade } from '../src/render/lowpoly.js';
 
 // A recording 2D context that notes every fillStyle / strokeStyle used.
@@ -91,6 +91,39 @@ test('zoned tiles draw the zone strip colour along the upper edges', () => {
   }
   assert.equal(normalizeZone(0), null);
   assert.equal(normalizeZone('nope'), null);
+});
+
+test('a zoned lot is washed in a pale tint of its zone colour, the whole tile, under the strip', () => {
+  const washes = new Set();
+  for (const [zone, key] of [[1, ZONE.RESIDENTIAL], [2, ZONE.COMMERCIAL], [3, ZONE.INDUSTRIAL]]) {
+    const ctx = recordingCtx();
+    const order = [];
+    // The recorder notes colours; keep their order too.
+    Object.defineProperty(ctx, 'fillStyle', {
+      set(v) { if (typeof v === 'string') { ctx.colours.add(v); order.push(v); } },
+      get() { return ''; },
+    });
+    drawTile(ctx, 100, 100, TILE.GRASS, zone, false, 0);
+    const wash = zoneWashColour(key);
+    washes.add(wash);
+    assert.ok(ctx.colours.has(wash), `wash for ${zone}`);
+    // Over the lawn, under the strip: a wash under the ground would not show.
+    const washAt = order.indexOf(wash), stripAt = order.indexOf(ZONE_TINT[key]);
+    assert.ok(washAt > 0, `the wash of ${zone} lies over the ground`);
+    assert.ok(stripAt > washAt, `the strip of ${zone} lies over the wash`);
+    // A pale tint of the zone colour, not the zone colour itself: a plain
+    // translucent zone colour would darken the lawn.
+    const [r, g, b, a] = wash.match(/[\d.]+/g).map(Number);
+    const n = parseInt(ZONE_TINT[key].slice(1), 16);
+    assert.ok(r > ((n >> 16) & 255) && g > ((n >> 8) & 255) && b > (n & 255), `lighter than the zone colour for ${zone}`);
+    assert.ok(a > 0.3 && a < 0.6, 'translucent, so the lawn shows through');
+    assert.equal(a, ZONE_WASH_ALPHA);
+  }
+  assert.equal(washes.size, 3, 'each zone has its own wash');
+  // An unzoned tile has no wash.
+  const plain = recordingCtx();
+  drawTile(plain, 100, 100, TILE.GRASS, 0, false, 0);
+  for (const w of washes) assert.ok(!plain.colours.has(w), 'no wash on unzoned ground');
 });
 
 test('water animates: different times give different wave positions', () => {
