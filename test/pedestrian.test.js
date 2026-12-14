@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PED_COLORS } from '../src/render/palette.js';
-import { pedestrianMesh } from '../src/render/vehicles.js';
+import { PED_HEIGHT, pedestrianMesh } from '../src/render/vehicles.js';
 
 const partsOf = (dir, phase, part) => pedestrianMesh(dir, phase, PED_COLORS[0]).parts.filter((p) => p.part === part);
 
@@ -63,12 +63,13 @@ test('pedestrian: the legs stay attached to the torso through the walk swing', (
 });
 
 test('pedestrian: the parts add up to a figure of the documented size', () => {
-  // 0.42 tall says the model's comment; the head takes it to about 0.52.
+  // PED_HEIGHT (0.39) tall: about three quarters of the old 0.52, so a
+  // person reads smaller than a car next to it.
   const mesh = pedestrianMesh(0, 0, PED_COLORS[0]);
   let top = 0, bottom = Infinity;
   for (const f of mesh.faces) for (const p of f.points) { top = Math.max(top, p.z); bottom = Math.min(bottom, p.z); }
   assert.equal(bottom, 0, 'the figure stands on the ground');
-  assert.ok(top > 0.45 && top < 0.6, `the figure is ${top.toFixed(3)} tall`);
+  assert.ok(Math.abs(top - PED_HEIGHT) < 1e-6, `the figure is ${top.toFixed(3)} tall, PED_HEIGHT says ${PED_HEIGHT}`);
   const parts = mesh.parts;
   assert.deepEqual(parts.map((p) => p.part).sort(), ['arm', 'arm', 'leg', 'leg', 'torso'], 'two legs, a torso and two arms');
 });
