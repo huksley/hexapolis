@@ -33,7 +33,7 @@
 // stays fast.
 
 import { TILE_W, TILE_H, TILE, ZONE, MAP_W, MAP_H } from '../sim/core.js';
-import { C, ZONE_TINT, normalizeZone, SHADE } from './palette.js';
+import { C, ZONE_TINT, normalizeZone, SHADE, hexToRgba } from './palette.js';
 import { Mesh, hash01, shade, project, faceColour } from './lowpoly.js';
 
 const HW = TILE_W / 2; // 32
@@ -516,8 +516,23 @@ function zoneBorderMask(tx, ty) {
   for (let s = 0; s < 4; s++) if (!zonedAt(tx + SIDE_DX[s], ty + SIDE_DY[s])) m |= 1 << s;
   return m;
 }
+// The zone wash: the lot's ground tinted in the zone colour, so a zoned
+// area reads as one coloured parcel and not only as a line around it. The
+// tint is the zone colour lightened toward white first (a plain translucent
+// layer of the zone colour would only darken the lawn), then laid over the
+// ground: the lawn's texture stays visible through it.
+export const ZONE_WASH_ALPHA = 0.42;
+export const ZONE_WASH_LIGHTEN = 0.45; // toward white
+export function zoneWashColour(key) {
+  const n = parseInt(ZONE_TINT[key].slice(1), 16);
+  const mix = (shift) => Math.round(((n >> shift) & 255) * (1 - ZONE_WASH_LIGHTEN) + 255 * ZONE_WASH_LIGHTEN);
+  return hexToRgba(`#${((1 << 24) | (mix(16) << 16) | (mix(8) << 8) | mix(0)).toString(16).slice(1)}`, ZONE_WASH_ALPHA);
+}
 function drawZoneStrips(ctx, sx, sy, key, tx, ty) {
   const colour = ZONE_TINT[key];
+  // The wash covers the whole tile: neighbouring zoned tiles meet without a
+  // seam, and the strips at the lot's border are drawn over it.
+  groundQuad(ctx, sx, sy, zoneWashColour(key), -0.5, -0.5, 0.5, 0.5);
   const w = ZONE_CURB, e = 0.5, h = ZONE_CURB_H;
   const border = zoneBorderMask(tx, ty);
   for (let s = 0; s < 4; s++) {
