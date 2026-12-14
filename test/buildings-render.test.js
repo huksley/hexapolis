@@ -192,6 +192,201 @@ test('hover outline draws a closed stroke around the footprint', () => {
   assert.ok(strokes.every((s) => s.pts.length >= 4), 'closed polygon');
 });
 
+// ------------------------------------------------------------ facade layout
+
+// A flat fill is a quad on a south wall (the plane y = at) or an east wall
+// (x = at) when its four points are the projection of a rectangle in that
+// plane. Returns the rectangle in tile units, or null. Projection:
+// sx = (x - y) * 32, sy = (x + y) * 16 - z * 32, so on a south wall
+// x = at + sx / 32 and z = at + sx / 64 - sy / 32; on an east wall
+// y = at - sx / 32 and z = at - sx / 64 - sy / 32.
+function wallRect(f, colour, at, from = 0) {
+  if (f.colour !== colour || f.stroke || !f.pts || f.pts.length < 4 || f.pts.length % 4) return null;
+  const eq = (a, b) => Math.abs(a - b) < 1e-3;
+  const [p0, p1, p2, p3] = f.pts.slice(from, from + 4);
+  // a rectangle in a wall plane: two vertical edges (same sx) joined by two
+  // 2:1 edges; on a south wall those run down-right (+x), on an east wall
+  // down-left (+y)
+  const vert = (a, b) => eq(a[0], b[0]) && !eq(a[1], b[1]);
+  if (!(vert(p0, p3) && vert(p1, p2))) return null;
+  const d = [p1[0] - p0[0], p1[1] - p0[1]];
+  const side = Math.abs(d[1] * 2 - d[0]) < 1e-6 ? 'S' : Math.abs(d[1] * 2 + d[0]) < 1e-6 ? 'E' : null;
+  if (!side) return null;
+  const q = f.pts.slice(from, from + 4).map(([sx, sy]) => (side === 'S'
+    ? { a: at + sx / 32, z: at + sx / 64 - sy / 32 }
+    : { a: at - sx / 32, z: at - sx / 64 - sy / 32 }));
+  const as = q.map((p) => p.a), zs = q.map((p) => p.z);
+  const a0 = Math.min(...as), a1 = Math.max(...as), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  const corners = q.every((p) => (eq(p.a, a0) || eq(p.a, a1)) && (eq(p.z, z0) || eq(p.z, z1)));
+  return corners ? { side, at, a0, a1, z0, z1 } : null;
+}
+
+// Every quad of a fill (consecutive faces of one colour share a path).
+function quads(f, colour, at) {
+  const out = [];
+  for (let i = 0; i + 4 <= f.pts.length; i += 4) { const r = wallRect(f, colour, at, i); if (r) out.push(r); }
+  return out;
+}
+
+// The glass rectangles of a model by wall (both walls of a 1-tile-deep house
+// sit at 0.43), sorted along the wall.
+function windows(ctx, colour, at = 0.43) {
+  const out = { S: [], E: [] };
+  for (const f of ctx.fills) for (const r of quads(f, colour, at)) out[r.side].push(r);
+  for (const side of ['S', 'E']) out[side].sort((p, q) => p.a0 - q.a0 || p.z0 - q.z0);
+  return out;
+}
+
+// The windows of a storey grid: glass of the row height whose bottom sits
+// at the storey pitch (the door and a bay's own glass are not on it).
+function storeyWindows(list, h, base = 0) {
+  return list.filter((x) => Math.abs(x.z1 - x.z0 - h) < 1e-6 && Math.abs(((x.z0 - base) / FLOOR) - Math.round((x.z0 - base) / FLOOR)) < 1e-6 && x.z0 >= base - 1e-6);
+}
+
+// Group a wall's windows into rows by their bottom edge.
+function rows(list) {
+  const out = [];
+  for (const w of list) {
+    const row = out.find((r) => Math.abs(r.z0 - w.z0) < 1e-6 && Math.abs(r.z1 - w.z1) < 1e-6);
+    if (row) row.a.push(w); else out.push({ z0: w.z0, z1: w.z1, a: [w] });
+  }
+  return out.sort((p, q) => p.z0 - q.z0);
+}
+
+const FLOOR = 0.2;
+const house = (era, id = 3, extra = {}) => {
+  const ctx = recordingCtx();
+  drawBuilding(ctx, 0, 0, { id, type: 'house', x: 1, y: 1, w: 1, h: 1, era, density: 1, powered: true, ...extra }, { night: 0, powered: true, zoom: 1 });
+  return ctx;
+};
+
+test('facade: every storey has one row of windows on the same columns', () => {
+  for (const [era, colour, h, base] of [[0, C.windowDark, 0.1, 0.08], [2, C.glassDark, 0.07, 0.09], [3, C.glassDark, 0.085, 0.085]]) {
+    for (const side of ['S', 'E']) {
+      const w = storeyWindows(windows(house(era), colour)[side], h, base);
+      assert.ok(w.length >= 2, `era ${era} ${side}: windows drawn`);
+      const rs = rows(w);
+      // (the east wall of the 1980 house gives its ground storey to the garage)
+      assert.ok(rs.length >= (era === 3 && side === 'E' ? 1 : 2), `era ${era} ${side}: ${rs.length} rows`);
+      // one row per storey, at the storey pitch
+      for (let i = 1; i < rs.length; i++) assert.ok(Math.abs((rs[i].z0 - rs[i - 1].z0) - FLOOR) < 1e-6, `era ${era} ${side}: rows one storey apart`);
+      // every row's windows sit on one column grid for the whole wall: the
+      // centres of all rows' windows, taken together, are a run of columns
+      // one pitch apart (a door or a bay may take a column of a storey, but
+      // no storey gets a column of its own)
+      if (era === 0) {
+        // punched windows: the centres of all rows' windows, taken together,
+        // are a run of columns one pitch apart
+        const centres = [...new Set(w.map((x) => ((x.a0 + x.a1) / 2).toFixed(4)))].map(Number).sort((p, q) => p - q);
+        for (let i = 1; i < centres.length; i++) assert.ok(Math.abs(centres[i] - centres[i - 1] - 0.15) < 1e-3, `${side}: columns ${centres[i - 1]} and ${centres[i]} are not one pitch apart`);
+      } else {
+        // ribbons: every storey shows the same panes as the top storey, less
+        // the ones a door or a bay takes
+        const top = rs[rs.length - 1].a.map((x) => `${x.a0.toFixed(4)}..${x.a1.toFixed(4)}`);
+        for (const r of rs) for (const x of r.a) assert.ok(top.includes(`${x.a0.toFixed(4)}..${x.a1.toFixed(4)}`), `era ${era} ${side}: pane ${x.a0.toFixed(3)} of row ${r.z0.toFixed(2)} is not in the top row`);
+      }
+    }
+  }
+});
+
+test('facade: a clear margin at every wall corner', () => {
+  // the walls of a 1x1 house run from -0.43 to 0.43
+  for (const [era, colour, h, base] of [[0, C.windowDark, 0.1, 0.08], [2, C.glassDark, 0.07, 0.09], [3, C.glassDark, 0.085, 0.085]]) {
+    const all = windows(house(era), colour);
+    const w = { S: storeyWindows(all.S, h, base), E: storeyWindows(all.E, h, base) };
+    for (const [side, list] of Object.entries(w)) {
+      assert.ok(list.length, `${side}: windows`);
+      const a0 = Math.min(...list.map((x) => x.a0)), a1 = Math.max(...list.map((x) => x.a1));
+      assert.ok(a0 >= -0.43 + 0.05 - 1e-6, `era ${era} ${side}: left margin ${a0 + 0.43}`);
+      assert.ok(a1 <= 0.43 - 0.05 + 1e-6, `era ${era} ${side}: right margin ${0.43 - a1}`);
+    }
+  }
+});
+
+test('facade: no window over the door or its step', () => {
+  // era 0: door at x -0.35..-0.25, step to -0.37..-0.23, ground storey z 0..0.2
+  for (const era of [0, 1, 2, 3]) {
+    const ctx = house(era);
+    const colour = era <= 1 ? C.windowDark : C.glassDark;
+    const door = ctx.fills.flatMap((f) => [...quads(f, C.windowDark, 0.43), ...quads(f, C.glassDark, 0.43)]).find((r) => r && r.side === 'S' && Math.abs(r.z0) < 1e-6 && r.z1 < 0.2);
+    assert.ok(door, `era ${era}: door drawn`);
+    const w = windows(ctx, colour).S.filter((x) => x.z0 < 0.2 && x.z0 > 0);
+    assert.ok(w.length, `era ${era}: a ground-storey window`);
+    for (const x of w) assert.ok(x.a1 <= door.a0 || x.a0 >= door.a1, `era ${era}: window ${x.a0.toFixed(3)}..${x.a1.toFixed(3)} over the door ${door.a0.toFixed(3)}..${door.a1.toFixed(3)}`);
+  }
+});
+
+test('facade: a sill line under every row', () => {
+  for (const era of [0, 1]) {
+    const ctx = house(era);
+    const all = windows(ctx, C.windowDark);
+    const w = { S: storeyWindows(all.S, 0.1, 0.08), E: storeyWindows(all.E, 0.1, 0.08) };
+    for (const side of ['S', 'E']) {
+      const sills = ctx.fills.flatMap((f) => quads(f, C.wallWhite, 0.43)).filter((r) => r && r.side === side && r.z1 - r.z0 < 0.02);
+      for (const r of rows(w[side])) {
+        // the sill is a thin light band whose top sits just under the glass,
+        // from the first window to the last
+        const under = sills.find((s) => s.z1 <= r.z0 + 1e-6 && s.z1 > r.z0 - 0.016 && s.a0 <= r.a[0].a0 + 1e-6 && s.a1 >= r.a[r.a.length - 1].a1 - 1e-6);
+        assert.ok(under, `era ${era} ${side}: sill under the row at ${r.z0}`);
+      }
+    }
+  }
+});
+
+test('facade: a longer wall gets more windows, not wider gaps', () => {
+  const count = (b) => { const ctx = recordingCtx(); drawBuilding(ctx, 0, 0, b, { night: 0, powered: true, zoom: 1 }); return windows(ctx, C.windowDark).S; };
+  const one = storeyWindows(count({ id: 3, type: 'house', x: 1, y: 1, w: 1, h: 1, era: 0, density: 1 }), 0.1, 0.08);
+  const two = storeyWindows(count({ id: 3, type: 'house', x: 1, y: 1, w: 2, h: 1, era: 0, density: 1 }), 0.1, 0.08);
+  const width = (list) => list[0].a1 - list[0].a0;
+  assert.ok(two.length > one.length, `2-wide house has more windows (${two.length} > ${one.length})`);
+  assert.ok(Math.abs(width(two) - width(one)) < 1e-6, 'window width stays the same');
+  // the pitch (centre to centre) stays the same too
+  const r1 = rows(one)[rows(one).length - 1].a, r2 = rows(two)[rows(two).length - 1].a;
+  assert.ok(Math.abs((r2[1].a0 - r2[0].a0) - (r1[1].a0 - r1[0].a0)) < 1e-6, 'pitch stays the same');
+});
+
+test('facade: one glass colour per building by day', () => {
+  for (const era of [0, 1, 2, 3, 4, 5]) {
+    for (const type of ['house', 'apartment', 'tower', 'office', 'shop', 'mall', 'warehouse', 'factory', 'refinery', 'school', 'hospital', 'fire', 'police']) {
+      const def = BUILDINGS[type];
+      const ctx = recordingCtx();
+      drawBuilding(ctx, 0, 0, { id: 3, type, x: 1, y: 1, w: def.w, h: def.h, era, density: 2, powered: true }, { night: 0, powered: true, zoom: 1 });
+      // the window glass of a building (punched windows, ribbons, the dark
+      // spandrel bands of a curtain wall, a shopfront, a door) is one
+      // colour; the light curtain panels (C.glass) and the glass wall
+      // colours of the 2000/2026 styles are not window glass
+      const kinds = [...new Set(ctx.fills.map((f) => f.colour).filter((c) => c === C.windowDark || c === C.glassDark))];
+      assert.ok(kinds.length <= 1, `${type} era ${era}: window glass in ${kinds.length} colours: ${kinds}`);
+    }
+  }
+});
+
+test('facade: ribbon windows light one pane at a time at night', () => {
+  for (const era of [2, 3]) {
+    const b = { id: 3, type: 'house', x: 1, y: 1, w: 1, h: 1, era, density: 1, powered: true };
+    const day = recordingCtx();
+    drawBuilding(day, 0, 0, b, { night: 0, powered: true, zoom: 1 });
+    const panes = windows(day, C.glassDark);
+    const paneH0 = era === 2 ? 0.07 : 0.085;
+    for (const side of ['S', 'E']) panes[side] = panes[side].filter((x) => Math.abs(x.z1 - x.z0 - paneH0) < 1e-6);
+    const lit = recordingCtx();
+    drawBuildingGlow(lit, 0, 0, b, { night: 1, zoom: 1 });
+    const litRects = { S: [], E: [] };
+    for (const f of lit.fills) for (const r of quads(f, C.windowLit, 0.43)) litRects[r.side].push(r);
+    const total = panes.S.length + panes.E.length, on = litRects.S.length + litRects.E.length;
+    assert.ok(on > 0 && on < total, `era ${era}: ${on} of ${total} panes lit`);
+    // every lit pane is one pane: its width is one pane's, not the row's
+    for (const side of ['S', 'E']) for (const l of litRects[side]) {
+      if (Math.abs(l.z1 - l.z0 - paneH0) > 1e-6) continue; // a lit door or porch light
+      const row = rows(panes[side]).find((r) => Math.abs(r.z0 - l.z0) < 1e-6);
+      assert.ok(row, `era ${era} ${side}: lit pane is on a row`);
+      const pane = row.a.find((p) => Math.abs(p.a0 - l.a0) < 1e-6 && Math.abs(p.a1 - l.a1) < 1e-6);
+      assert.ok(pane, `era ${era} ${side}: lit ${l.a0.toFixed(3)}..${l.a1.toFixed(3)} is one pane`);
+    }
+  }
+});
+
+
 // ---------------------------------------------------------------- vehicles
 
 const DIRS = [0, 1, 2, 3];

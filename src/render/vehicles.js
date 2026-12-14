@@ -207,14 +207,19 @@ function pedModel(dir, colour, phase, glow) {
   const b = new B(glow);
   const swing = phase ? 0.045 : -0.045;
   if (!glow) {
-    // legs: two thin boxes, one forward one back
-    b.lbox(dir, swing, -0.035, 0.03, 0.025, 0, 0.2, C.steelDark);
-    b.lbox(dir, -swing, 0.035, 0.03, 0.025, 0, 0.2, C.steelDark);
-    // torso
+    // Legs: two slim boxes side by side with a clear gap between them (a
+    // gap at least a third of a leg's width, so they never merge into one
+    // post at playing zoom), one forward one back with the walk swing. Each
+    // leg reaches up into the torso, so the swing never detaches it.
+    // The parts in the model's own frame (x along the walking direction,
+    // y across it): { cx, cy, hx, hy, z0, z1 }, recorded for the tests.
+    const parts = (b.m.parts = []);
+    const leg = (cx, cy) => { parts.push({ part: 'leg', cx, cy, hx: 0.026, hy: 0.02, z0: 0, z1: 0.24 }); return b.lbox(dir, cx, cy, 0.026, 0.02, 0, 0.24, C.steelDark); };
+    const arm = (cx, cy) => { parts.push({ part: 'arm', cx, cy, hx: 0.022, hy: 0.016, z0: 0.21, z1: 0.34 }); return b.lbox(dir, cx, cy, 0.022, 0.016, 0.21, 0.34, shade(colour, 0.9)); };
+    parts.push({ part: 'torso', cx: 0, cy: 0, hx: 0.05, hy: 0.08, z0: 0.2, z1: 0.36 });
+    leg(swing, -0.038); leg(-swing, 0.038);
     b.lbox(dir, 0, 0, 0.05, 0.08, 0.2, 0.36, colour);
-    // arms: thin boxes at the sides swinging opposite to the legs
-    b.lbox(dir, -swing, -0.1, 0.025, 0.02, 0.22, 0.34, colour);
-    b.lbox(dir, swing, 0.1, 0.025, 0.02, 0.22, 0.34, colour);
+    arm(-swing, -0.094); arm(swing, 0.094);
     // head: a small faceted cylinder (skin) with hair on top
     // head: a small faceted cylinder (skin) with a hair cap, shaded like
     // the rest of the models (tone), visible facets only
@@ -223,6 +228,12 @@ function pedModel(dir, colour, phase, glow) {
     return b.m;
   }
   return b.m;
+}
+
+// The pedestrian's mesh for a direction and walk phase (tests and the
+// specimen tools): the legs, torso, arms and head as 3D faces.
+export function pedestrianMesh(dir = 0, phase = 0, colour = PED_COLORS[0]) {
+  return pedModel(((dir | 0) % 4 + 4) % 4, colour, phase, false);
 }
 
 // ---------------------------------------------------------------- cache
