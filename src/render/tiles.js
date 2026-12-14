@@ -470,7 +470,9 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
 export function drawTileShade(ctx, sx, sy, darkness) {
   if (!(darkness > 0)) return;
   const q = Math.max(1, Math.min(20, Math.round(darkness * 20)));
-  fillDiamond(ctx, sx, sy, SHADE[q], 1);
+  // Exactly one tile, grown by a hair so the diamonds meet without seams; the
+  // ground under a tile is flat colour, so no detail is lost at the seams.
+  fillDiamond(ctx, sx, sy, SHADE[q], 0.02);
   flushGround();
 }
 

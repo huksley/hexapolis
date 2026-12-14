@@ -6,10 +6,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { TILE, MAP_W, MAP_H, ZONE } from '../src/sim/core.js';
-import { C, PALETTE_COLORS } from '../src/render/palette.js';
+import { C, PALETTE_COLORS, SHADE } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
-  drawTile, drawPipe, pipeShapes, fillDiamond, flushGround, setDetail, detailEnabled,
+  drawTile, drawTileShade, drawPipe, pipeShapes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setMap, hasMap, ROAD_STEP,
 } from '../src/render/tiles.js';
 
@@ -294,6 +294,30 @@ test('same-colour ground polygons of one tile batch into one fill', () => {
   const straight = recordingCtx(1);
   drawTile(straight, 200, 160, TILE.GRASS, 0, true, 5);
   assert.equal(straight.fills.filter((f) => f.colour === C.lane).length, 1, 'lane dashes batched');
+});
+
+// The night tint of a tile must cover that tile only. It used to be grown by a
+// whole tile (three tiles wide), so every pixel lay under up to nine layers of
+// tint and the whole map collapsed to one flat navy at night.
+test('the night shade covers exactly one tile, so no pixel is tinted twice', () => {
+  reset();
+  const ctx = recordingCtx(1);
+  drawTileShade(ctx, 0, 0, 1);
+  const shadeFills = ctx.fills.filter((f) => SHADE.includes(f.colour));
+  assert.equal(shadeFills.length, 1, 'one shade layer for the tile');
+  const xs = shadeFills[0].pts.map((p) => p[0]), ys = shadeFills[0].pts.map((p) => p[1]);
+  const width = Math.max(...xs) - Math.min(...xs), height = Math.max(...ys) - Math.min(...ys);
+  // One tile plus the hairline overlap (0.02 tile = 1.3px per side), never the
+  // three-tile span of the old bug.
+  assert.ok(width <= 68, `shade diamond ${width}px wide; a tile is 64px`);
+  assert.ok(height <= 34, `shade diamond ${height}px high; a tile is 32px`);
+  // The centre of each neighbouring tile lies outside this tile's tint. A
+  // diamond, not its bounding box: |x|/hw + |y|/hh <= 1 is inside.
+  for (const [tx, ty] of [[1, 0], [0, 1], [-1, 0], [0, -1]]) {
+    const [nx, ny] = tileCentre(tx, ty);
+    const inside = Math.abs(nx) / (width / 2) + Math.abs(ny) / (height / 2) <= 1;
+    assert.equal(inside, false, `tile ${tx},${ty} is tinted by its neighbour's shade`);
+  }
 });
 
 test('fillDiamond fills at once with the caller\'s alpha, so tile overlays never merge', () => {
