@@ -95,7 +95,7 @@ Two packages that can be built at the same time (they own different files):
   windows light only their own pane at night, and the pedestrian's legs are
   two separate legs. Save before/after PNGs of one house per era, day and
   night, at 1x and 3x zoom, in `docs/shots/`.
-- [ ] B. Multi-tile houses (@lots bee, owns `src/sim/city.js` and
+- [x] B. Multi-tile houses (@sunnyplum3, merged; owns `src/sim/city.js` and
   `test/city.test.js`): a new house on a residential zone may take a
   footprint of 1x1, 2x1 or 2x2 tiles (more likely on high land value),
   using only free zoned tiles, recorded in `city.footprint[]` as the
