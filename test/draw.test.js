@@ -137,15 +137,20 @@ test('every TILE value draws a tile without throwing', () => {
   }
 });
 
-test('grass varies per tile but stays in the green family', () => {
-  const tones = new Set();
+test('grass is one green on every tile, with light and dark meadow patches', () => {
+  // The lawn no longer steps through greens tile by tile (that read as a
+  // checkerboard): every tile has the same base, and variety comes from
+  // meadow patches that straddle tile edges.
+  const bases = new Set(), colours = new Set();
   for (let i = 0; i < 20; i++) {
     const ctx = recordingCtx();
     drawTile(ctx, (i * 2 - 7) * 32, (i * 2 - 7 + 3) * 16, TILE.GRASS, 0, false, 0);
-    tones.add(ctx.fills[0].colour);
+    bases.add(ctx.fills[0].colour);
+    for (const f of ctx.fills) colours.add(f.colour);
   }
-  assert.ok(tones.size >= 2, 'more than one grass tone');
-  for (const t of tones) assert.ok(/^#(7|8|9)[0-9a-f](b|c|d)/.test(t), t);
+  assert.deepEqual([...bases], [C.grass], 'one base green for the whole lawn');
+  assert.ok(colours.has(C.grassLight) && colours.has(C.grassDark), 'light and dark meadow patches');
+  for (const t of colours) assert.ok(t === C.grass || isShadeOfPalette(t), t);
 });
 
 test('a forest tile draws trees with trunks and foliage', () => {
