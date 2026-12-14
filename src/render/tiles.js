@@ -543,7 +543,14 @@ export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
     const ys = s === 0 ? [-0.5, -0.5 + CURB] : [0.5 - CURB, 0.5];
     groundQuad(ctx, sx, sy, C.curb, xs[0], ys[0], xs[1], ys[1]);
   }
-  // Lane dashes from the centre toward each connected neighbour.
+  drawRoadMarks(ctx, sx, sy, neighbors);
+}
+
+// Lane markings of a road tile: the centre dash of a dead end, the dashes
+// toward each connected neighbour and the crosswalks of a junction. Drawn
+// apart from the asphalt so they can be repainted above a pipe cover.
+export function drawRoadMarks(ctx, sx, sy, neighbors = 0) {
+  neighbors &= 15;
   if (!neighbors) {
     groundQuad(ctx, sx, sy, C.lane, -0.14, -LANE_W, 0.14, LANE_W, 0.004);
     return;
@@ -575,6 +582,7 @@ export function drawRoad(ctx, sx, sy, neighbors = 0, sidewalks = 0) {
       default: groundQuad(ctx, sx, sy, C.lane, -a1, -LANE_W, -a0, LANE_W, 0.004); break;
     }
   }
+  flushGround();
 }
 
 // ---------- water pipes ----------
@@ -621,10 +629,19 @@ function addPipeJunction(m) {
 }
 
 const PIPES = [];
+// The same sixteen shapes for a pipe under a road: a flush steel strip along
+// the run and a round manhole cover at the junction, flat on the asphalt, so
+// the street reads as a street and the lane markings stay visible.
+const COVERS = [];
+// The unbaked meshes of the covers, for the tests (a cover must be flat).
+let COVER_MESHES = [];
 function rebuildPipes() {
   PIPES.length = 0;
+  COVERS.length = 0;
+  COVER_MESHES = [];
   for (let mask = 0; mask < 16; mask++) {
     const m = new Mesh();
+    const c = new Mesh();
     const dirs = [];
     for (let b = 1; b < 16; b <<= 1) if (mask & b) { const [dx, dy] = ROAD_STEP[b]; dirs.push([dx, dy]); }
     if (detailOn) {
@@ -634,23 +651,55 @@ function rebuildPipes() {
     if (!dirs.length) {
       // An isolated pipe: a short stub across the tile with capped ends.
       addPipeRun(m, 1, 0, 0.3); addPipeRun(m, -1, 0, 0.3);
+      addCoverRun(c, 1, 0, 0.3); addCoverRun(c, -1, 0, 0.3);
     } else {
       dirs.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]));
-      for (const [dx, dy] of dirs) addPipeRun(m, dx, dy, 0.5);
+      for (const [dx, dy] of dirs) { addPipeRun(m, dx, dy, 0.5); addCoverRun(c, dx, dy, 0.5); }
     }
     addPipeJunction(m);
+    addCoverJunction(c);
     PIPES.push(bakeMesh(m));
+    COVERS.push(bakeMesh(c));
+    COVER_MESHES.push(c);
   }
 }
 
 // Paint the water pipe of a tile: neighbors is the bitmask of connected
-// pipe tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx). Called after drawTile so
-// the conduit sits above the lane markings of a road.
-export function drawPipe(ctx, sx, sy, neighbors = 0) {
-  drawBaked(ctx, PIPES[neighbors & 15], sx, sy);
+// pipe tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx). Called after drawTile.
+// On a road the pipe runs under the street and shows as a flush cover.
+export function drawPipe(ctx, sx, sy, neighbors = 0, underRoad = false) {
+  drawBaked(ctx, (underRoad ? COVERS : PIPES)[neighbors & 15], sx, sy);
 }
-// The 16 baked pipe shapes (tests and the specimen tools).
-export function pipeShapes() { return PIPES; }
+// The 16 baked pipe shapes, and the 16 flush covers for pipes under roads
+// (tests and the specimen tools).
+export function pipeShapes(underRoad = false) { return underRoad ? COVERS : PIPES; }
+// The 3D meshes behind the covers (tests): every face lies on the ground.
+export function pipeCoverMeshes() { return COVER_MESHES; }
+
+// ---------- pipe covers (a pipe under a road) ----------
+
+// A flat strip from the tile centre toward a neighbour, a little narrower
+// than the conduit and a shade darker than the asphalt, with a pale rim on
+// each side so it reads as a seam in the street.
+function addCoverRun(m, dx, dy, length) {
+  const px = -dy, py = dx;
+  const w = PIPE_R * 0.8, rim = 0.012, z = 0.002;
+  const quad = (across0, across1, colour) => m.face([
+    { x: dx * 0 + px * across0, y: dy * 0 + py * across0, z }, { x: dx * length + px * across0, y: dy * length + py * across0, z },
+    { x: dx * length + px * across1, y: dy * length + py * across1, z }, { x: dx * 0 + px * across1, y: dy * 0 + py * across1, z },
+  ], colour, UP, { flat: true });
+  quad(w + rim, w, C.steelDark);
+  quad(-w, -(w + rim), C.steelDark);
+  quad(-w, w, shade(C.road, 1.16));
+}
+
+// Junction: a round manhole cover, flat, with a steel ring and a plate one
+// step lighter than the asphalt.
+function addCoverJunction(m) {
+  const r = PIPE_R * 1.5;
+  m.cylinder(0, 0, r, 0, r, 0.003, 10, C.steelDark, C.steelDark);
+  m.cylinder(0, 0, r * 0.82, 0.003, r * 0.82, 0.004, 10, shade(C.road, 1.16), shade(C.road, 1.3));
+}
 
 // ---------- low poly plants and rocks ----------
 

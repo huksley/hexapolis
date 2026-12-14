@@ -9,7 +9,7 @@ import { TILE, MAP_W, MAP_H, ZONE } from '../src/sim/core.js';
 import { C, PALETTE_COLORS, SHADE } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
-  drawTile, drawTileShade, drawPipe, pipeShapes, fillDiamond, flushGround, setDetail, detailEnabled,
+  drawTile, drawTileShade, drawPipe, pipeShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setMap, hasMap, ROAD_STEP,
 } from '../src/render/tiles.js';
 
@@ -125,6 +125,30 @@ test('every pipe shape has a conduit body, a pale rim and the round valve plate'
     assert.ok(c.some((x) => isShadeOf(x, C.steel) || isShadeOf(x, C.steelDark)), `mask ${mask}: centre bolt`);
     assert.ok(c.some((x) => [C.waterDark, C.water].some((b) => isShadeOf(x, b))), `mask ${mask}: conduit (${c})`);
   }
+});
+
+// A pipe under a road is a flush cover, not a raised blue conduit: the
+// street must read as a street, with its lane markings on top.
+test('a pipe under a road is drawn as a flat cover in the grey of the asphalt', () => {
+  reset();
+  const covers = pipeShapes(true);
+  const pipes = pipeShapes(false);
+  for (let mask = 0; mask < 16; mask++) {
+    assert.notDeepEqual(covers[mask].map((f) => f.colour), pipes[mask].map((f) => f.colour), `mask ${mask}: cover differs from the open-ground pipe`);
+    const ctx = recordingCtx();
+    drawPipe(ctx, 200, 160, mask, true);
+    assert.deepEqual(colours(ctx), covers[mask].map((f) => f.colour), `mask ${mask}: the cover is drawn`);
+    // Nothing of the pipe blue family and no translucent shadow on a road.
+    for (const c of colours(ctx)) {
+      assert.ok(![C.water, C.waterDark, C.waterDeep].includes(c), `mask ${mask}: ${c} is a pipe colour`);
+      assert.ok(!c.startsWith('rgba'), `mask ${mask}: a cover casts no shadow (${c})`);
+    }
+  }
+  // The cover is flush: every point of every face lies within a hair of the
+  // ground (the raised conduit reaches 0.145 tile units).
+  let high = 0;
+  for (const mesh of pipeCoverMeshes()) for (const f of mesh.faces) for (const p of f.points) high = Math.max(high, p.z);
+  assert.ok(high <= 0.006, `the cover rises ${high.toFixed(3)} tile units above the ground`);
 });
 
 test('drawPipe paints the baked shape of its mask at the tile centre', () => {

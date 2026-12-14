@@ -524,7 +524,12 @@ export class Scene {
         const sx = (tx - ty) * HW, sy = (tx + ty) * HH;
         this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
           Scene._roadNeighbors(road, tx, ty));
-        if (water && water[i] && this._draw.drawPipe) this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty));
+        if (water && water[i] && this._draw.drawPipe) {
+          this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i]);
+          // A pipe under the street shows as a flush cover; the lane markings
+          // stay on top of it.
+          if (road[i] && this._draw.drawRoadMarks) this._draw.drawRoadMarks(ctx, sx, sy, Scene._roadNeighbors(road, tx, ty));
+        }
       }
     }
   }
