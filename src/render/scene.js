@@ -436,6 +436,37 @@ export class Scene {
 
   // Buildings and vehicles share one depth order: a car behind a building is
   // hidden by it, one in front of it is drawn over it.
+  // Sides of a house that touch another house wall to wall (a bit mask: 1
+  // north, 2 west, 4 east, 8 south). Two grown houses can end up side by
+  // side with no gap; their roofs then read as one wide roof unless the
+  // model marks the party wall between them. Density 1 only: a house beside
+  // an apartment keeps its own outline.
+  joinedSides(city, b) {
+    let mask = 0;
+    const w = b.w || 1, h = b.h || 1;
+    const fp = city && city.footprint;
+    if (!fp) return 0;
+    const byId = new Map((city.buildings || []).map((x) => [x.id, x]));
+    const outside = (x, y) => (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H ? 0 : fp[y * MAP_W + x]);
+    // A side is joined when every tile just outside it belongs to a house.
+    const joined = (bit, tiles) => {
+      for (const [x, y] of tiles) {
+        const o = outside(x, y);
+        const n = o && byId.get(o);
+        if (!n || n.type !== 'house') return;
+      }
+      mask |= bit;
+    };
+    const north = [], south = [], west = [], east = [];
+    for (let x = b.x; x < b.x + w; x++) { north.push([x, b.y - 1]); south.push([x, b.y + h]); }
+    for (let y = b.y; y < b.y + h; y++) { west.push([b.x - 1, y]); east.push([b.x + w, y]); }
+    joined(1, north);
+    joined(2, west);
+    joined(4, east);
+    joined(8, south);
+    return mask;
+  }
+
   _drawBuildingsAndTraffic(city, range) {
     const ctx = this.ctx; // world space
     const time = this.time / 1000;
@@ -469,10 +500,11 @@ export class Scene {
         const w = b.w || 1, h = b.h || 1;
         const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
         const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
+        const joined = b.type === 'house' ? this.joinedSides(city, b) : 0;
         this._draw.drawBuilding(ctx, p.x, p.y, b, {
           time, powered: b.powered, zone: b.zone, hovered,
           night: this.nightAmount(), abandoned: b.abandoned,
-          zoom: this.camera.zoom,
+          zoom: this.camera.zoom, joined,
         });
       } else {
         const a = item.vehicle;

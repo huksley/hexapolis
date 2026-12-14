@@ -58,7 +58,7 @@ function norm(x, y, z) { const l = Math.hypot(x, y, z) || 1; return { x: x / l, 
 // volumes, shaded by tone(), in the order they must be painted.
 export class V {
   // glow: add only the windows that are lit at night (in windowLit).
-  constructor(o = {}) { this.m = new Mesh(); this.glow = !!o.glow; this.detail = o.detail === undefined ? 1 : o.detail; this.winIndex = 0; this.lit = o.lit || (() => true); this.seed = o.seed || 0; }
+  constructor(o = {}) { this.m = new Mesh(); this.glow = !!o.glow; this.detail = o.detail === undefined ? 1 : o.detail; this.winIndex = 0; this.lit = o.lit || (() => true); this.seed = o.seed || 0; this.joined = o.joined | 0; }
   // A window: dark by day, windowLit at night when lit(index). Returns whether
   // the window is lit (so callers may add a frame around it).
   winS(x0, x1, y, z0, z1, colour = C.windowDark) {
@@ -481,7 +481,11 @@ function residential(v, era, d, w, h, wall, roof, vr) {
       door(v, dx, dx + 0.1, y1, 0, 0.13);
       v.box(dx - 0.02, y1, dx + 0.12, y1 + 0.07, 0, 0.018, C.pavement);
       ledge(v, x0, y0, x1, y1, z, 0.03, C.wallCream, 0.03);
-      const rx0 = x0 - 0.04, rx1 = x1 + 0.04, ry0 = y0 - 0.04, ry1 = y1 + 0.05;
+      // Roof overhang: none on a side that touches another house, so two
+      // roofs in a row do not share an eave and read as one roof. The gap
+      // between the walls (2 x INSET) then shows as the party wall.
+      const rx0 = x0 - (v.joined & 2 ? 0 : 0.04), rx1 = x1 + (v.joined & 4 ? 0 : 0.04);
+      const ry0 = y0 - (v.joined & 1 ? 0 : 0.04), ry1 = y1 + (v.joined & 8 ? 0 : 0.05);
       if (old) {
         if (vr % 2) v.gableY(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, wall);
         else v.gableX(rx0, ry0, rx1, ry1, z + 0.03, 0.19, roof, wall);
@@ -494,8 +498,10 @@ function residential(v, era, d, w, h, wall, roof, vr) {
         top = z + 0.24;
         chimney(v, x0 + 0.16, (y0 + y1) / 2, z + 0.03, top - z + 0.02, C.brickDark);
         // garden wall along the street
-        v.box(x0 - 0.04, y1 + 0.11, x1 + 0.04, y1 + 0.14, 0, 0.045, C.pavement);
-        v.box(dx - 0.03, y1 + 0.1, dx + 0.13, y1 + 0.15, 0, 0.03, C.pavement);
+        if (!(v.joined & 8)) {
+          v.box(x0 - 0.04, y1 + 0.11, x1 + 0.04, y1 + 0.14, 0, 0.045, C.pavement);
+          v.box(dx - 0.03, y1 + 0.1, dx + 0.13, y1 + 0.15, 0, 0.03, C.pavement);
+        }
       }
     } else if (era === 2) {
       // 1940 streamline: white, flat roof, a corner window.
@@ -751,7 +757,7 @@ function buildModel(b, o) {
   // keep more lights on.
   const rate = [0.42, 0.45, 0.48, 0.5, 0.55, 0.58][era];
   const lit = (index, z) => hash01(Math.imul(index + 1, 73856093) ^ Math.imul(litSeed + 3, 19349663) ^ (z * 97 | 0)) < rate;
-  const v = new V({ glow: o.glow, detail: o.detail, lit, seed: litSeed });
+  const v = new V({ glow: o.glow, detail: o.detail, lit, seed: litSeed, joined: o.joined });
   const wall = WALLS[era][variant % WALLS[era].length];
   const roof = ROOFS[era][variant % ROOFS[era].length];
   let top = 0.5;
@@ -772,7 +778,7 @@ const cache = new Map();
 const MAX_CACHE = 4000;
 
 function modelFor(b, o) {
-  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail].join('|');
+  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail, o.joined | 0].join('|');
   let m = cache.get(key);
   if (!m) {
     if (cache.size >= MAX_CACHE) cache.clear();
@@ -839,7 +845,7 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   if (!b) return 0;
   const def = BUILDINGS[b.type] || {};
   const w = Math.max(1, b.w || def.w || 1), h = Math.max(1, b.h || def.h || 1);
-  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0 };
   const m = modelFor(b, o);
   if (b.id === -1 || opts.preview) ctx.globalAlpha = 0.6;
   footprintShadow(ctx, sx, sy, w, h, opts.abandoned || b.abandoned ? 0.6 : 1);
@@ -858,7 +864,7 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
 export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
   if (!b || opts.abandoned || b.abandoned || opts.powered === false || b.powered === false) return;
   if (!((opts.night || 0) > 0.4)) return;
-  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0 };
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0 };
   const m = modelFor(b, o);
   const g = glowFor(b, o, m);
   if (!g.length) return;

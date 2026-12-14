@@ -468,3 +468,32 @@ test('vehicle colours spread over the palette lists', () => {
   assert.ok(cars.size >= 5, `car colours: ${[...cars]}`);
   assert.ok(peds.size >= 4, `ped colours: ${[...peds]}`);
 });
+
+// Party walls between houses that touch (Scene.joinedSides sets `joined`):
+// the roof has no overhang on a joined side, so two roofs in a row do not
+// share an eave and read as one wide roof.
+test('houses: the roof overhangs a free side and stops at the wall on a joined side', () => {
+  const draw = (joined) => {
+    const ctx = recordingCtx();
+    drawBuilding(ctx, 0, 0, { id: 5, type: 'house', x: 1, y: 1, w: 2, h: 1, era: 0, density: 1, powered: true }, { night: 0, powered: true, zoom: 1, joined });
+    return ctx.fills.map((f) => ({ colour: f.colour, pts: f.pts ? f.pts.map((p) => p.map((v) => +v.toFixed(3))) : null }));
+  };
+  const changed = (a, b) => a.filter((f, i) => JSON.stringify(f) !== JSON.stringify(b[i])).length;
+  const free = draw(0);
+  // one joined side changes the roof slopes that reach it, and nothing else
+  for (const [mask, name] of [[8, 'south'], [1, 'north'], [4, 'east'], [2, 'west']]) {
+    const joined = draw(mask);
+    assert.equal(joined.length, free.length, `joined ${name}: the same faces`);
+    assert.ok(changed(free, joined) >= 1, `joined ${name}: the roof reaches the wall on that side`);
+  }
+  // a free house has its eave on every side: four different joins change
+  // four different sets of faces
+  const all = [8, 1, 4, 2].map((m) => changed(free, draw(m)));
+  assert.ok(new Set(all).size >= 2, 'each side is trimmed on its own');
+  // other buildings never change with the mask
+  const plain = recordingCtx();
+  drawBuilding(plain, 0, 0, { id: 6, type: 'apartment', x: 1, y: 1, w: 2, h: 2, era: 0, density: 2, powered: true }, { night: 0, powered: true, zoom: 1 });
+  const masked = recordingCtx();
+  drawBuilding(masked, 0, 0, { id: 6, type: 'apartment', x: 1, y: 1, w: 2, h: 2, era: 0, density: 2, powered: true }, { night: 0, powered: true, zoom: 1, joined: 15 });
+  assert.deepEqual(masked.fills.map((f) => f.pts), plain.fills.map((f) => f.pts), 'an apartment ignores the joined mask');
+});
