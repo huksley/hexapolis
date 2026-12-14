@@ -661,6 +661,24 @@ function addPipeRun(m, dx, dy, length) {
   }
 }
 
+// The tool highlight of one run: a flat band a little wider than the conduit
+// top, lying on it (and on its cover), pale with a white core.
+function addHighlightRun(m, dx, dy, length) {
+  const px = -dy, py = dx, w = PIPE_R * 0.9, z = PIPE_Z + 0.012, zc = PIPE_Z + 0.016;
+  const at = (along, across, zz) => ({ x: dx * along + px * across, y: dy * along + py * across, z: zz });
+  m.face([at(0, -w, z), at(length, -w, z), at(length, w, z), at(0, w, z)], PIPE_GLOW, UP, { flat: true });
+  m.face([at(0, -w * 0.45, zc), at(length, -w * 0.45, zc), at(length, w * 0.45, zc), at(0, w * 0.45, zc)], PIPE_GLOW_EDGE, UP, { flat: true });
+}
+
+// The tool highlight at a junction: a pale disc with a white ring.
+function addHighlightJunction(m) {
+  // Slightly wider than the valve plate: a ring, not a disc, so the plate
+  // and the cover under it stay visible.
+  const r = PIPE_R * 1.95, z = PIPE_Z + 0.03;
+  m.cylinder(0, 0, r, z, r, z + 0.004, 10, PIPE_GLOW, PIPE_GLOW);
+  m.cylinder(0, 0, r * 0.7, z + 0.004, r * 0.7, z + 0.008, 10, PIPE_GLOW_EDGE, PIPE_GLOW_EDGE);
+}
+
 // Junction: a faceted round valve plate, a little wider than the conduits,
 // with a pale top and a darker centre bolt.
 function addPipeJunction(m) {
@@ -674,15 +692,23 @@ const PIPES = [];
 // the run and a round manhole cover at the junction, flat on the asphalt, so
 // the street reads as a street and the lane markings stay visible.
 const COVERS = [];
+// The pipe tool's highlight: the same sixteen shapes as a flat bright band
+// along every run and a ring at the junction, drawn over the pipe and over
+// its cover while the pipe tool is selected, so the whole network reads as
+// one connected line, including the parts under the streets.
+const HIGHLIGHT = [];
+const PIPE_GLOW = C.pipeGlow, PIPE_GLOW_EDGE = C.pipeGlowEdge;
 // The unbaked meshes of the covers, for the tests (a cover must be flat).
 let COVER_MESHES = [];
 function rebuildPipes() {
   PIPES.length = 0;
   COVERS.length = 0;
+  HIGHLIGHT.length = 0;
   COVER_MESHES = [];
   for (let mask = 0; mask < 16; mask++) {
     const m = new Mesh();
     const c = new Mesh();
+    const h = new Mesh();
     const dirs = [];
     for (let b = 1; b < 16; b <<= 1) if (mask & b) { const [dx, dy] = ROAD_STEP[b]; dirs.push([dx, dy]); }
     if (detailOn) {
@@ -693,14 +719,17 @@ function rebuildPipes() {
       // An isolated pipe: a short stub across the tile with capped ends.
       addPipeRun(m, 1, 0, 0.3); addPipeRun(m, -1, 0, 0.3);
       addCoverRun(c, 1, 0, 0.3); addCoverRun(c, -1, 0, 0.3);
+      addHighlightRun(h, 1, 0, 0.3); addHighlightRun(h, -1, 0, 0.3);
     } else {
       dirs.sort((a, b) => (a[0] + a[1]) - (b[0] + b[1]));
-      for (const [dx, dy] of dirs) { addPipeRun(m, dx, dy, 0.5); addCoverRun(c, dx, dy, 0.5); }
+      for (const [dx, dy] of dirs) { addPipeRun(m, dx, dy, 0.5); addCoverRun(c, dx, dy, 0.5); addHighlightRun(h, dx, dy, 0.5); }
     }
     addPipeJunction(m);
     addCoverJunction(c);
+    addHighlightJunction(h);
     PIPES.push(bakeMesh(m));
     COVERS.push(bakeMesh(c));
+    HIGHLIGHT.push(bakeMesh(h));
     COVER_MESHES.push(c);
   }
 }
@@ -708,9 +737,14 @@ function rebuildPipes() {
 // Paint the water pipe of a tile: neighbors is the bitmask of connected
 // pipe tiles (1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx). Called after drawTile.
 // On a road the pipe runs under the street and shows as a flush cover.
-export function drawPipe(ctx, sx, sy, neighbors = 0, underRoad = false) {
+export function drawPipe(ctx, sx, sy, neighbors = 0, underRoad = false, highlight = false) {
   drawBaked(ctx, (underRoad ? COVERS : PIPES)[neighbors & 15], sx, sy);
+  // While the pipe tool is selected the network is outlined, so a pipe under
+  // a street shows through its cover.
+  if (highlight) drawBaked(ctx, HIGHLIGHT[neighbors & 15], sx, sy);
 }
+// The sixteen highlight shapes (tests, the specimen tools).
+export function pipeHighlightShapes() { return HIGHLIGHT; }
 // The 16 baked pipe shapes, and the 16 flush covers for pipes under roads
 // (tests and the specimen tools).
 export function pipeShapes(underRoad = false) { return underRoad ? COVERS : PIPES; }
