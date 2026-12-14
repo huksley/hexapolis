@@ -19,7 +19,7 @@
 // Models are cached per (kind, colour, dir, phase, glow).
 
 import { CAR_COLORS, PED_COLORS, C } from './palette.js';
-import { Mesh, contactShadow, shade } from './lowpoly.js';
+import { Mesh, contactShadow, shade, TILE_W, TILE_H } from './lowpoly.js';
 import { tone } from './buildings.js';
 
 const SOUTH = { x: 0, y: 1, z: 0 }, EAST = { x: 1, y: 0, z: 0 }, UP = { x: 0, y: 0, z: 1 };
@@ -27,6 +27,9 @@ const P = (x, y, z) => ({ x, y, z });
 
 // Local forward axis for each dir: 0 = -y, 1 = +x, 2 = +y, 3 = -x.
 const FWD = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+
+// Facets around a wheel: enough that the rim reads round at playing zoom.
+export const WHEEL_FACETS = 12;
 
 // Map a local point (forward along +x, left along +y) to world for dir.
 function toWorld(dir, x, y) {
@@ -108,37 +111,53 @@ class B {
     return this;
   }
   // Faceted wheel: a short cylinder with its axis along the local left/right
-  // axis (world x or y depending on dir), standing on the ground.
+  // axis (world x or y depending on dir), standing on the ground. WHEEL_FACETS
+  // facets around, so the rim reads as a round wheel rather than a diamond;
+  // the facets that face away from the camera are culled. A hub cap (dark
+  // steel, darker centre) closes the end toward the camera.
   wheel(dir, cx, cy, r, half, colour) {
     const [wx, wy] = toWorld(dir, cx, cy);
     const alongX = !FWD[dir][0]; // dir along y: the axle runs along x
-    const n = 6;
-    // Visible facets of a cylinder seen from the camera (+x, +y, up).
+    const n = WHEEL_FACETS;
+    const p = (a, h) => {
+      const t = Math.cos(a) * r, z = r + Math.sin(a) * r;
+      const [ax, ay] = alongX ? [wx + h, wy + t] : [wx + t, wy + h];
+      return P(ax, ay, z);
+    };
+    // +h is the end of the axle toward the camera (+x or +y in world), so
+    // the hub cap goes there; the rim points are kept for the cap. Only the
+    // facets facing the camera (+x, +y, up) are drawn.
+    const rim = [];
     for (let i = 0; i < n; i++) {
       const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2, am = (a0 + a1) / 2;
       // facet normal (perpendicular to the axle): in the plane (axle-perp, z)
       const nz = Math.sin(am), nt = Math.cos(am);
       // Keep facets whose normal faces the camera: dot with VIEW-ish (1,1,1)
       const nx = alongX ? 0 : nt, ny = alongX ? nt : 0;
+      rim.push([a0, p(a0, half)]);
       if (nx + ny + nz * 1.2 <= 0.05) continue;
-      const p = (a, h) => {
-        const t = Math.cos(a) * r, z = r + Math.sin(a) * r;
-        const [ax, ay] = alongX ? [wx + h, wy + t] : [wx + t, wy + h];
-        return P(ax, ay, z);
-      };
-      const h0 = alongX ? -half : -half, h1 = half;
-      const q = [p(a0, h0), p(a1, h0), p(a1, h1), p(a0, h1)];
+      const q = [p(a0, -half), p(a1, -half), p(a1, half), p(a0, half)];
       // the facet's outward normal for shading
       const nrm = alongX ? { x: 0, y: nt, z: nz } : { x: nt, y: 0, z: nz };
       this.face(q, colour, nrm);
-      // hub cap: the end face toward the camera (only on the camera side)
-      if (i === 0 || i === n - 1) {
-        const end = alongX ? (h1) : (h1);
-        const cap = [p(a0, end), p(a1, end), P(alongX ? wx + end : wx, alongX ? wy : wy + end, r)];
-        const cn = alongX ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
-        this.face(cap, C.steel, cn);
-      }
     }
+    // Hub cap: a faceted disc closing the camera-side end of the cylinder,
+    // shaded like the end face (normal along the axle), with a small dark
+    // centre so it reads as a hub. Drawn after the rim (it is in front).
+    const h = half;
+    const cap = [];
+    for (const [a] of rim) cap.push(p(a, h));
+    // Fan around the axle centre; the polygon is convex on screen (a circle
+    // seen obliquely), so one face is enough.
+    const cn = alongX ? { x: 1, y: 0, z: 0 } : { x: 0, y: 1, z: 0 };
+    this.face(cap, C.steelDark, cn);
+    // Hub: a smaller, darker disc slightly proud of the cap.
+    const hub = rim.map(([a]) => {
+      const t = Math.cos(a) * r * 0.45, z = r + Math.sin(a) * r * 0.45;
+      const hh = h + 0.004;
+      return alongX ? P(wx + hh, wy + t, z) : P(wx + t, wy + hh, z);
+    });
+    this.face(hub, C.windowDark, cn);
     return this;
   }
 }
@@ -202,7 +221,12 @@ function truckModel(dir, colour, glow) {
 }
 
 // Pedestrian: a torso box (shirt colour), a head, two legs with a walk
-// swing, and a darker hair cap. 0.42 tall.
+// swing, and a darker hair cap. PED_HEIGHT tall: about three quarters of a
+// car's height, so a person reads as a person next to a car.
+export const PED_HEIGHT = 0.39;
+// The model is designed 0.5 tall (the hair cap's top) and scaled by
+// PED_SCALE to PED_HEIGHT.
+const PED_SCALE = PED_HEIGHT / 0.5;
 function pedModel(dir, colour, phase, glow) {
   const b = new B(glow);
   const swing = phase ? 0.045 : -0.045;
@@ -214,17 +238,21 @@ function pedModel(dir, colour, phase, glow) {
     // The parts in the model's own frame (x along the walking direction,
     // y across it): { cx, cy, hx, hy, z0, z1 }, recorded for the tests.
     const parts = (b.m.parts = []);
-    const leg = (cx, cy) => { parts.push({ part: 'leg', cx, cy, hx: 0.026, hy: 0.02, z0: 0, z1: 0.24 }); return b.lbox(dir, cx, cy, 0.026, 0.02, 0, 0.24, C.steelDark); };
-    const arm = (cx, cy) => { parts.push({ part: 'arm', cx, cy, hx: 0.022, hy: 0.016, z0: 0.21, z1: 0.34 }); return b.lbox(dir, cx, cy, 0.022, 0.016, 0.21, 0.34, shade(colour, 0.9)); };
-    parts.push({ part: 'torso', cx: 0, cy: 0, hx: 0.05, hy: 0.08, z0: 0.2, z1: 0.36 });
-    leg(swing, -0.038); leg(-swing, 0.038);
-    b.lbox(dir, 0, 0, 0.05, 0.08, 0.2, 0.36, colour);
+    const k = PED_SCALE;
+    // The near leg (the one on the camera side of the body) keeps the trouser
+    // colour, the far leg is shaded darker, so the two read as a pair of legs
+    // rather than one post.
+    const leg = (cx, cy, dark) => { parts.push({ part: 'leg', cx: cx * k, cy: cy * k, hx: 0.028 * k, hy: 0.022 * k, z0: 0, z1: 0.24 * k }); return b.lbox(dir, cx * k, cy * k, 0.028 * k, 0.022 * k, 0, 0.24 * k, dark ? shade(C.windowDark, 0.8) : C.windowDark); };
+    const arm = (cx, cy) => { parts.push({ part: 'arm', cx: cx * k, cy: cy * k, hx: 0.022 * k, hy: 0.016 * k, z0: 0.21 * k, z1: 0.34 * k }); return b.lbox(dir, cx * k, cy * k, 0.022 * k, 0.016 * k, 0.21 * k, 0.34 * k, shade(colour, 0.82)); };
+    parts.push({ part: 'torso', cx: 0, cy: 0, hx: 0.05 * k, hy: 0.08 * k, z0: 0.2 * k, z1: 0.36 * k });
+    leg(swing, -0.04, true); leg(-swing, 0.04, false);
+    b.lbox(dir, 0, 0, 0.05 * k, 0.08 * k, 0.2 * k, 0.36 * k, colour);
     arm(-swing, -0.094); arm(swing, 0.094);
-    // head: a small faceted cylinder (skin) with hair on top
     // head: a small faceted cylinder (skin) with a hair cap, shaded like
-    // the rest of the models (tone), visible facets only
-    b.dome(0, 0, 0.062, 0.37, 0.058, 0.49, C.wallCream);
-    b.dome(0, 0, 0.06, 0.49, 0.035, 0.52, C.brickDark);
+    // the rest of the models (tone), visible facets only. Narrower than the
+    // shoulders, so the figure reads as a head on a body, not a post.
+    b.dome(0, 0, 0.046 * k, 0.36 * k, 0.044 * k, 0.45 * k, C.wallCream);
+    b.dome(0, 0, 0.047 * k, 0.45 * k, 0.03 * k, 0.5 * k, C.brickDark);
     return b.m;
   }
   return b.m;
@@ -234,6 +262,54 @@ function pedModel(dir, colour, phase, glow) {
 // specimen tools): the legs, torso, arms and head as 3D faces.
 export function pedestrianMesh(dir = 0, phase = 0, colour = PED_COLORS[0]) {
   return pedModel(((dir | 0) % 4 + 4) % 4, colour, phase, false);
+}
+
+// ---------------------------------------------------------------- sidewalk
+
+// Sides of the agent's road tile that carry a sidewalk (road bitmask order:
+// 1 north, 2 east, 4 south, 8 west). The walkable centre of a sidewalk is
+// WALK_OFFSET tile units in from the tile edge (tiles.js: a 0.2 band with a
+// 0.05 curb inside it).
+export const WALK_OFFSET = 0.35;
+// Without a sidewalk the pedestrian keeps to the edge of the road: the same
+// distance from the tile centre, so it never walks down the middle of a lane.
+const EDGE_OFFSET = WALK_OFFSET;
+
+// The side a pedestrian keeps to, as a sidewalk bit (1, 2, 4 or 8): a stable
+// choice from the agent's id and direction, preferring a side that has a
+// sidewalk. Walking on the right (relative to travel) is the default, like
+// the traffic; ids flip it, so two pedestrians on one street pass each other.
+//   dir 0 (-y): right = west (8), left = east (2)
+//   dir 1 (+x): right = south (4), left = north (1)
+//   dir 2 (+y): right = east (2), left = west (8)
+//   dir 3 (-x): right = north (1), left = south (4)
+const RIGHT = [8, 4, 2, 1];
+const LEFT = [2, 1, 8, 4];
+// World step (dx, dy) from the tile centre toward a sidewalk side.
+const SIDE_STEP = { 1: [0, -1], 2: [1, 0], 4: [0, 1], 8: [-1, 0] };
+
+export function pedestrianSide(agent) {
+  const dir = ((agent.dir | 0) % 4 + 4) % 4;
+  const id = typeof agent.id === 'number' ? agent.id : String(agent.id || '').length;
+  const sidewalks = (agent.sidewalks | 0) & 15;
+  const right = RIGHT[dir], left = LEFT[dir];
+  // Prefer the side that has a sidewalk; with both or neither, odd ids keep
+  // right and even ids keep left.
+  const hasR = !!(sidewalks & right), hasL = !!(sidewalks & left);
+  if (hasR && !hasL) return right;
+  if (hasL && !hasR) return left;
+  return (id & 1) ? right : left;
+}
+
+// Offset (dx, dy) in tile units to add to the agent's position before the
+// iso projection: toward the chosen sidewalk side, or toward the road edge
+// when the street has no sidewalk. Null for anything but a pedestrian.
+export function pedestrianOffset(agent) {
+  if (!agent || agent.kind !== 'ped') return null;
+  const side = pedestrianSide(agent);
+  const [sx, sy] = SIDE_STEP[side];
+  const d = ((agent.sidewalks | 0) & side) ? WALK_OFFSET : EDGE_OFFSET;
+  return { dx: sx * d, dy: sy * d, side };
 }
 
 // ---------------------------------------------------------------- cache
@@ -266,6 +342,12 @@ export function drawVehicle(ctx, sx, sy, agent, opts = {}) {
   const m = modelFor(agent, opts, false);
   const kind = agent.kind === 'truck' || agent.kind === 'ped' ? agent.kind : 'car';
   const dir = ((agent.dir | 0) % 4 + 4) % 4;
+  // A pedestrian stands on the sidewalk of its road tile (or near the edge
+  // of a road without one), not in the middle of the lane: the offset is in
+  // world tile units, across the road, before the iso projection. The depth
+  // sort (a.x + a.y) stays the agent's own.
+  const off = kind === 'ped' ? pedestrianOffset({ ...agent, sidewalks: opts.sidewalks }) : null;
+  if (off) { sx += (off.dx - off.dy) * TILE_W / 2; sy += (off.dx + off.dy) * TILE_H / 2; }
   if (opts.shadow === false) return m.draw(ctx, sx, sy, { dim: 0 });
   const s = SHADOW[kind];
   const [ax, ay] = toWorld(dir, s[0], s[1]), [bx, by] = toWorld(dir, s[2], s[3]);
