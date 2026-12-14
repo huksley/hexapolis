@@ -12,7 +12,7 @@
 //   setGridVisible(on)                         faint tile outlines
 //   drawPipe(ctx, sx, sy, neighbors)            water pipe toward each connected
 //          neighbour (same bitmask as roads: 1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx)
-//   setDetail(on)                              ground detail (tufts, mottling,
+//   setDetail(on)                              ground detail (meadow patches, tufts,
 //          flowers, sand speckles) and contact shadows
 //   setMap(city)                               optional live view of the city
 //          grid (terrain, zone, footprint) so a tile knows its neighbours:
@@ -23,11 +23,11 @@
 // the kit (lowpoly.js), culled against the fixed camera and stored as
 // screen-relative polygons with their final shaded colours (bakeMesh), so a
 // tile costs one path fill per visible face and no per-frame projection,
-// normal or sorting work. Flat ground detail (grass mottling, tufts, shore
+// normal or sorting work. Flat ground detail (grass meadow, tufts, shore
 // bands, curbs, lane dashes, waves) is a handful of small polygons per tile.
 // Per-tile variation comes from a deterministic hash of the tile position.
 //
-// Small ground detail (tufts, flowers, speckles, mottling, extra waves) is
+// Small ground detail (meadow patches, tufts, flowers, speckles, extra waves) is
 // drawn at the high detail level only and when the camera scale is at least
 // 0.75 device px per world px, so a zoomed-out map stays a clean diorama and
 // stays fast.
@@ -46,7 +46,7 @@ let gridVisible = false;
 export function setGridVisible(on) { gridVisible = !!on; }
 
 // Detail level ("shadows and highlights" of the player settings): ground
-// detail (tufts, mottling, flowers, speckles) and the contact shadows of the
+// detail (meadow patches, tufts, flowers, speckles) and the contact shadows of the
 // baked shapes. Off keeps the baked shapes without their shadows.
 let detailOn = true;
 export function setDetail(on) {
@@ -302,36 +302,53 @@ function deviceScale(ctx) {
   }
   return lodScale;
 }
-// Small ground detail (tufts, mottling, flowers, speckles) shows at this
+// Small ground detail (meadow patches, tufts, flowers, speckles) shows at this
 // scale and above, and only while the detail level is on.
 const FINE_SCALE = 0.75;
 function fineDetail(ctx) { return detailOn && deviceScale(ctx) >= FINE_SCALE; }
 
 // ---------- ground: grass, flowers, sand ----------
 
-// Per-tile grass tone: two close greens most of the time, a lighter or darker
-// one now and then, all from the tile hash (no visible pattern).
-function grassTone(tx, ty) {
-  const h = hash01(seedOf(tx, ty));
-  if (h < 0.1) return C.grassLight;
-  if (h > 0.9) return C.grassDark;
-  return h < 0.5 ? C.grass : C.grassAlt;
+// The lawn is one green. Its variation comes from a smooth noise field over
+// world coordinates, sampled on a lattice that does not line up with the tile
+// edges, so light and dark patches straddle tile borders and the eye never
+// reads a tile-sized checker. (A per-tile tone made every diamond one flat
+// colour, and neighbouring diamonds a full step apart.)
+const MEADOW_STEP = 0.125; // lattice spacing, tile units
+export const MEADOW_LIGHT = 0.66, MEADOW_DARK = 0.34; // field thresholds (~20% each way)
+
+// Smooth value noise over the plane, in [0, 1]: a lattice of hashed corners,
+// interpolated with a smoothstep. Low frequency (one bump per ~3 tiles).
+function meadowNoise(x, y) {
+  const x0 = Math.floor(x), y0 = Math.floor(y);
+  const fx = x - x0, fy = y - y0;
+  const sx = fx * fx * (3 - 2 * fx), sy = fy * fy * (3 - 2 * fy);
+  const corner = (i, j) => hash01(seedOf(i, j)) ;
+  const a = corner(x0, y0), b = corner(x0 + 1, y0), c = corner(x0, y0 + 1), d = corner(x0 + 1, y0 + 1);
+  return (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+}
+// Two octaves: broad patches with a little break-up inside them.
+export function meadowField(x, y) {
+  return 0.68 * meadowNoise(x / 3.1 + 11.3, y / 3.1 + 7.7) + 0.32 * meadowNoise(x / 1.3 + 3.7, y / 1.3 + 19.1);
 }
 
-// A soft irregular patch of a neighbouring tone, so the lawn is never flat.
-function mottling(ctx, sx, sy, seed, tone) {
-  const light = tone === C.grassDark || tone === C.grassAlt;
-  const colour = light ? C.grassLight : C.grassDark;
-  const h = hash01(seed + 21);
-  const cx = (hash01(seed + 22) - 0.5) * 0.4, cy = (hash01(seed + 23) - 0.5) * 0.4;
-  const r = 0.08 + hash01(seed + 24) * 0.08;
-  const pts = [];
-  for (let k = 0; k < 5; k++) {
-    const a = (k / 5) * Math.PI * 2 + h * 1.5;
-    const rr = r * (0.7 + 0.5 * hash01(seed + 25 + k));
-    pts.push([cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, 0.002]);
+// Light and dark patches of the meadow inside one tile, as squares of the
+// lattice clipped to the tile. Neighbouring tiles sample the same field, so
+// the patches continue across the border.
+function meadowPatches(ctx, sx, sy, tx, ty) {
+  const e = 0.5;
+  const lo = Math.floor((tx - e) / MEADOW_STEP), hi = Math.ceil((tx + e) / MEADOW_STEP);
+  const loY = Math.floor((ty - e) / MEADOW_STEP), hiY = Math.ceil((ty + e) / MEADOW_STEP);
+  for (let i = lo; i < hi; i++) {
+    for (let j = loY; j < hiY; j++) {
+      const x0 = Math.max(i * MEADOW_STEP, tx - e), x1 = Math.min((i + 1) * MEADOW_STEP, tx + e);
+      const y0 = Math.max(j * MEADOW_STEP, ty - e), y1 = Math.min((j + 1) * MEADOW_STEP, ty + e);
+      if (x1 <= x0 || y1 <= y0) continue;
+      const v = meadowField(i * MEADOW_STEP, j * MEADOW_STEP);
+      if (v >= MEADOW_LIGHT) groundQuad(ctx, sx, sy, C.grassLight, x0 - tx, y0 - ty, x1 - tx, y1 - ty);
+      else if (v <= MEADOW_DARK) groundQuad(ctx, sx, sy, C.grassDark, x0 - tx, y0 - ty, x1 - tx, y1 - ty);
+    }
   }
-  groundPoly(ctx, sx, sy, colour, pts);
 }
 
 // Three blades of grass, a few pixels tall.
@@ -366,10 +383,9 @@ function sandRim(ctx, sx, sy, mask) {
 
 function drawGrass(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
-  const tone = grassTone(tx, ty);
-  fillDiamond(ctx, sx, sy, tone);
+  fillDiamond(ctx, sx, sy, C.grass);
   const fine = fineDetail(ctx);
-  if (fine && hash01(seed + 20) < 0.45) mottling(ctx, sx, sy, seed, tone);
+  if (fine) meadowPatches(ctx, sx, sy, tx, ty);
   // Tufts on about a third of the tiles, kept off the tile edges and the
   // centre so roads, zones and pipes drawn later stay clean.
   if (fine && hash01(seed + 26) < 0.34) {
@@ -456,7 +472,7 @@ export function drawTile(ctx, sx, sy, tile, zone, road, neighbors) {
     }
   }
   const z = normalizeZone(zone);
-  if (z) drawZoneStrips(ctx, sx, sy, z);
+  if (z) drawZoneStrips(ctx, sx, sy, z, tx, ty);
   flushGround();
   if (gridVisible) {
     ctx.strokeStyle = C.grid;
@@ -474,19 +490,33 @@ export function drawTileShade(ctx, sx, sy, darkness) {
   flushGround();
 }
 
-// Zone strips: low flat strips along the two upper edges of a zoned lot, in
-// the zone colour, with their lit front and shaded side.
-function drawZoneStrips(ctx, sx, sy, key) {
+// Zone strips: a low curb along the border of a zoned lot, in the zone colour,
+// with its lit top and shaded side. A tile draws a strip only on the sides
+// that face an unzoned neighbour, so the curb runs once around the lot, not
+// along every tile: an empty lot reads as one marked parcel. Without a live
+// map (no neighbour information) every zoned tile gets the two upper edges.
+export const ZONE_CURB = 0.14; // strip width, tile units
+const ZONE_CURB_H = 0.07; // strip height, tile heights
+function zoneBorderMask(tx, ty) {
+  if (!mapZone) return 3; // N and W edges
+  let m = 0;
+  for (let s = 0; s < 4; s++) if (!zonedAt(tx + SIDE_DX[s], ty + SIDE_DY[s])) m |= 1 << s;
+  return m;
+}
+function drawZoneStrips(ctx, sx, sy, key, tx, ty) {
   const colour = ZONE_TINT[key];
-  const w = 0.08, e = 0.5;
-  const h = 0.04;
-  // Top faces.
-  groundQuad(ctx, sx, sy, colour, -e, -e, -e + w, e);
-  groundQuad(ctx, sx, sy, colour, -e + w, -e, e, -e + w);
-  // West strip's visible side (toward +x).
-  groundPoly(ctx, sx, sy, shade(colour, 0.72), [[-e + w, -e, 0], [-e + w, e, 0], [-e + w, e, h], [-e + w, -e, h]]);
-  // North strip's visible side (toward -y).
-  groundPoly(ctx, sx, sy, shade(colour, 0.9), [[-e, -e, 0], [e, -e, 0], [e, -e, h], [-e, -e, h]]);
+  const w = ZONE_CURB, e = 0.5, h = ZONE_CURB_H;
+  const border = zoneBorderMask(tx, ty);
+  for (let s = 0; s < 4; s++) {
+    if (!(border & (1 << s))) continue;
+    // Top of the strip, inside this tile's edge.
+    edgeBand(ctx, sx, sy, colour, s, 0, w);
+    // The side face the camera sees: the N strip shows its +y face, the W
+    // strip its +x face (both toward the camera, lit and shaded by the kit's
+    // rule); the S and E strips are hidden behind the neighbouring tile.
+    if (s === 0) groundPoly(ctx, sx, sy, shade(colour, 0.9), [[-e, -e + w, 0], [e, -e + w, 0], [e, -e + w, h], [-e, -e + w, h]]);
+    if (s === 3) groundPoly(ctx, sx, sy, shade(colour, 0.72), [[-e + w, -e, 0], [-e + w, e, 0], [-e + w, e, h], [-e + w, -e, h]]);
+  }
 }
 
 // ---------- roads ----------
@@ -825,7 +855,8 @@ function drawForest(ctx, sx, sy, tx, ty) {
 
 function drawRock(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);
-  fillDiamond(ctx, sx, sy, grassTone(tx, ty));
+  fillDiamond(ctx, sx, sy, C.grass);
+  if (fineDetail(ctx)) meadowPatches(ctx, sx, sy, tx, ty);
   const a = hash01(seed + 3), b = hash01(seed + 4);
   // Bare rock plates on the ground around the boulders.
   groundPoly(ctx, sx, sy, C.rockDark, [

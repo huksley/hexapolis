@@ -10,7 +10,7 @@ import { C, PALETTE_COLORS } from '../src/render/palette.js';
 import { shade } from '../src/render/lowpoly.js';
 import {
   drawTile, drawPipe, pipeShapes, fillDiamond, flushGround, setDetail, detailEnabled,
-  setAnimTime, setMap, hasMap, ROAD_STEP,
+  setAnimTime, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
 } from '../src/render/tiles.js';
 
 // True when `colour` is a palette colour or a shade() of one (the way the
@@ -208,37 +208,79 @@ test('about a third of the grass tiles carry tufts: three blades in foliage and 
   assert.deepEqual([...bladeColours].sort(), [C.foliage, C.grassDark].sort());
 });
 
-test('mottling patches tone the lawn on some tiles in a neighbouring grass tone', () => {
+// Flat meadow patches in a recording: one colour batched, four points per patch.
+const meadowPatchesOf = (ctx, colour) => {
+  const f = ctx.fills.filter((x) => x.colour === colour);
+  return f.reduce((n, x) => n + x.pts.length / 4, 0);
+};
+
+test('the lawn is one green with light and dark meadow patches on many tiles', () => {
   reset();
-  let mottled = 0;
+  let patched = 0;
   for (let ty = 0; ty < 16; ty++) {
     for (let tx = 0; tx < 16; tx++) {
       const [sx, sy] = tileCentre(tx, ty);
       const ctx = recordingCtx(1);
       drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
-      // The mottling is a flat five-gon on the ground (all points on z = 0.002,
-      // so its screen height is that of the ground diamond's slope).
-      const patch = ctx.fills.find((f) => f.pts.length === 5 && [C.grassLight, C.grassDark].includes(f.colour));
-      if (patch) { mottled++; assert.notEqual(patch.colour, ctx.fills[0].colour, 'a different tone than the lawn'); }
+      // One base tone for every tile: no tile-sized steps between neighbours.
+      assert.equal(ctx.fills[0].colour, C.grass, `base of ${tx},${ty}`);
+      assert.ok(ctx.fills.slice(1).every((f) => [C.grassLight, C.grassDark, C.foliage].includes(f.colour)), 'patches and blades only in the neighbouring tones');
+      const n = meadowPatchesOf(ctx, C.grassLight) + meadowPatchesOf(ctx, C.grassDark);
+      if (n) patched++;
     }
   }
-  assert.ok(mottled > 30 && mottled < 200, `some tiles: ${mottled}`);
+  assert.ok(patched > 150, `most tiles carry a patch: ${patched} of 256`);
 });
 
-test('tufts, mottling and flowers show at the high detail level and at a close camera scale only', () => {
-  const [sx, sy] = tileCentre(3, 3);
-  const drawing = (detail, scale) => {
+test('meadow patches straddle tile edges: the field continues into the neighbour', () => {
+  reset();
+  // The same world-space field is sampled from both sides of an edge, so the
+  // tone right at the edge matches on both tiles. Check the east edge of every
+  // tile against the west edge of its neighbour, at several points along it.
+  const edgeTone = (tx, ty, side, t) => {
+    // Tone of the field on the tile's edge, at fraction t along the edge.
+    const e = 0.5;
+    const x = tx + (side === 'E' ? e : -e), y = ty - e + t;
+    const v = meadowField(x, y);
+    return v >= MEADOW_LIGHT ? C.grassLight : v <= MEADOW_DARK ? C.grassDark : C.grass;
+  };
+  let compared = 0, mismatches = 0;
+  for (let ty = 1; ty < 15; ty++) {
+    for (let tx = 0; tx < 15; tx++) {
+      for (let k = 0; k < 8; k++) {
+        const t = (k + 0.5) / 8;
+        const a = edgeTone(tx, ty, 'E', t), b = edgeTone(tx + 1, ty, 'W', t);
+        compared++;
+        if (a !== b) mismatches++;
+      }
+    }
+  }
+  assert.equal(mismatches, 0, `${compared} edge points agree from both sides`);
+});
+
+test('tufts, meadow patches and flowers show at the high detail level and at a close camera scale only', () => {
+  const drawing = (sx, sy, detail, scale) => {
     setDetail(detail); setAnimTime(0); setMap(null);
     const ctx = recordingCtx(scale);
     drawTile(ctx, sx, sy, TILE.GRASS, 0, false, 0);
     return ctx;
   };
-  const fine = drawing(true, 1), far = drawing(true, 0.5), coarse = drawing(false, 1);
-  assert.ok(fine.calls >= 2, 'ground and detail at scale 1');
-  assert.ok(far.calls < fine.calls, `zoomed out drops the detail (${far.calls} < ${fine.calls})`);
-  assert.ok(coarse.calls < fine.calls, `detail off drops it (${coarse.calls} < ${fine.calls})`);
+  // A tile with patches (the field is spatial, so a given tile may be plain).
+  let sx = 0, sy = 0, fine = null;
+  for (let t = 0; t < 64 && !fine; t++) {
+    const [x, y] = tileCentre(t % 8, (t / 8) | 0);
+    const ctx = drawing(x, y, true, 1);
+    if (meadowPatchesOf(ctx, C.grassLight) + meadowPatchesOf(ctx, C.grassDark) > 0) { sx = x; sy = y; fine = ctx; }
+  }
+  assert.ok(fine, 'a tile with meadow patches');
+  const far = drawing(sx, sy, true, 0.5), coarse = drawing(sx, sy, false, 1);
+  assert.ok(meadowPatchesOf(fine, C.grassLight) + meadowPatchesOf(fine, C.grassDark) > 0, 'ground and patches at scale 1');
+  assert.equal(meadowPatchesOf(far, C.grassLight) + meadowPatchesOf(far, C.grassDark), 0, 'zoomed out drops the meadow');
+  assert.ok(far.fills.length < fine.fills.length, `zoomed out drops the detail (${far.fills.length} < ${fine.fills.length})`);
+  assert.ok(coarse.fills.length < fine.fills.length, `detail off drops it (${coarse.fills.length} < ${fine.fills.length})`);
   assert.equal(detailEnabled(), false);
-  assert.equal(coarse.calls, far.calls, 'both reduce the tile to the plain ground');
+  assert.equal(coarse.fills.length, far.fills.length, 'both reduce the tile to the plain ground');
+  assert.equal(coarse.fills.length, 1, 'the plain ground is the one base green');
 
   const [fx, fy] = tileCentre(2, 2);
   const flowersAt = (detail, scale) => {
