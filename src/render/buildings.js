@@ -231,11 +231,17 @@ const ROOFS = [
 
 // Window layout of a storey per era: punched windows (1890, 1922), ribbons
 // (1940, 1980) or a curtain wall (2000, 2026). Sizes in tile units.
+//   pitch   centre-to-centre distance of the windows along the wall; a wall
+//           gets round(span / pitch) windows, so a long wall has more of them
+//   w, h    glass width and height
+//   sill    a light sill line under the row, this far below the glass
+//   spandrel, base   wall below the glass in the top storey / the ground one
+//   margin  wall kept free outside the outermost window (plus the caller's)
 const FACADE = [
-  { colour: C.windowDark, w: 0.07, h: 0.1, perTile: 3.2, spandrel: 0.075, base: 0.045 },
-  { colour: C.windowDark, w: 0.072, h: 0.095, perTile: 3.2, pair: true, spandrel: 0.08, base: 0.045 },
-  { colour: C.glassDark, ribbon: true, h: 0.075, spandrel: 0.09, base: 0.045, margin: 0.08 },
-  { colour: C.glassDark, ribbon: true, h: 0.1, spandrel: 0.07, base: 0.04, margin: 0.05 },
+  { colour: C.windowDark, w: 0.075, h: 0.1, pitch: 0.15, sill: 0.014, spandrel: 0.07, base: 0.05 },
+  { colour: C.windowDark, w: 0.08, h: 0.095, pitch: 0.15, pair: true, sill: 0.014, spandrel: 0.075, base: 0.05 },
+  { colour: C.glassDark, ribbon: true, h: 0.07, pitch: 0.16, mullion: 0.03, spandrel: 0.09, base: 0.05 },
+  { colour: C.glassDark, ribbon: true, h: 0.085, pitch: 0.16, mullion: 0.034, spandrel: 0.075, base: 0.045 },
   { curtain: true, wall: C.glassDim, band: C.glassDark },
   { curtain: true, wall: C.glass, band: C.wallWhiteMid, slab: C.wallWhite },
 ];
@@ -290,71 +296,127 @@ function mast(v, x, y, z, height) {
   if (v.detail) v.box(x - 0.05, y - 0.01, x + 0.05, y + 0.01, z + height * 0.72, z + height * 0.72 + 0.02, C.steel);
 }
 
+// Centre positions of the windows of one row along the wall from a0 to a1:
+// the row is centred on the wall and the windows sit on a fixed pitch, so
+// every storey of a wall has the same columns and a longer wall gets more
+// windows instead of wider gaps. Whatever is left over is the margin at
+// the wall corners; it is never smaller than `margin`.
+function windowCols(a0, a1, pitch, w, margin) {
+  const span = a1 - a0;
+  const fit = Math.floor((span - 2 * margin + 1e-9) / pitch);
+  if (fit < 1) return span >= w + 2 * margin ? { cols: [(a0 + a1) / 2], w, pitch } : null;
+  const cols = [];
+  const start = (a0 + a1) / 2 - ((fit - 1) * pitch) / 2;
+  for (let c = 0; c < fit; c++) cols.push(start + c * pitch);
+  return { cols, w, pitch };
+}
+
+// Sill line under a row of windows: a thin light band from the first to the
+// last window, a little wider than the glass.
+function sillLine(v, side, at, p0, p1, z, colour) {
+  if (side === 'S') v.quadS(p0 - 0.006, p1 + 0.006, at, z, z + 0.012, colour);
+  else v.quadE(p0 - 0.006, p1 + 0.006, at, z, z + 0.012, colour);
+}
+
 // Windows of `floors` storeys above z0 along a wall. side 'S': the wall is
 // the plane y = at and the windows run from a0 to a1 along x; side 'E': the
-// plane x = at, from a0 to a1 along y.
-function facade(v, side, at, a0, a1, z0, floors, spec) {
+// plane x = at, from a0 to a1 along y. Every storey has one row of windows
+// on the same columns. `block` is a list of [from, to] spans along the wall
+// that the ground storey keeps free (a door with its step); `open` is a span
+// the upper storeys keep free (a bay window or a balcony door).
+function facade(v, side, at, a0, a1, z0, floors, spec, block = null, open = null) {
   if (floors < 1 || a1 - a0 < 0.08) return;
-  const span = a1 - a0;
-  const perTile = (spec.perTile || 3) * (v.detail ? 1 : 0.55);
-  const cols = Math.max(1, Math.round(span * perTile));
-  const pitch = span / cols;
-  const w = Math.min(spec.w || 0.1, pitch * 0.6), h = spec.h || 0.1;
+  const win = windowCols(a0, a1, spec.pitch || 0.15, spec.w || 0.08, spec.margin === undefined ? 0.05 : spec.margin);
+  if (!win) return;
+  const h = spec.h || 0.1, w = win.w, pitch = win.pitch;
   const sp = spec.spandrel === undefined ? 0.07 : spec.spandrel, base = spec.base || 0;
+  const free = (spans, p0, p1) => spans && spans.some(([b0, b1]) => p0 < b1 && p1 > b0);
+  const place = (p0, p1, zb, zt, r) => {
+    if (side === 'S') v.winS(p0, p1, at, zb, zt, spec.colour);
+    else v.winE(p0, p1, at, zb, zt, spec.colour);
+  };
   for (let r = 0; r < floors; r++) {
     const zt = z0 + r * FLOOR + base + FLOOR - sp, zb = zt - h;
-    for (let c = 0; c < cols; c++) {
-      const mid = a0 + (c + 0.5) * pitch;
-      let p0 = mid - w / 2, p1 = mid + w / 2;
-      if (spec.ribbon) {
-        p0 = a0 + (c === 0 ? spec.margin || 0.06 : 0);
-        p1 = a1 - (c === cols - 1 ? spec.margin || 0.06 : 0);
-      } else if (spec.pair && v.detail) {
-        if (c % 2 === 0) p1 = mid + pitch / 2 - 0.012; else p0 = mid - pitch / 2 + 0.012;
+    const row = [];
+    if (spec.ribbon) {
+      // one strip of glass from the first to the last column, split into
+      // panes by mullions on the columns' edges, so each pane is lit on
+      // its own at night
+      const first = win.cols[0] - pitch / 2;
+      const skip = (p0, p1) => (r === 0 && free(block, p0, p1)) || (r > 0 && free(open, p0, p1));
+      const m = spec.mullion || 0.02;
+      for (let c = 0; c < win.cols.length; c++) {
+        const p0 = first + c * pitch + (c === 0 ? 0 : m / 2), p1 = first + (c + 1) * pitch - (c === win.cols.length - 1 ? 0 : m / 2);
+        if (skip(p0, p1)) continue;
+        row.push([p0, p1]);
+        place(p0, p1, zb, zt, r);
       }
-      if (side === 'S') v.winS(p0, p1, at, zb, zt, spec.colour);
-      else v.winE(p0, p1, at, zb, zt, spec.colour);
+    } else {
+      for (const mid of win.cols) {
+        let p0 = mid - w / 2, p1 = mid + w / 2;
+        if (spec.pair && win.cols.length > 1) {
+          // paired casements: a window meets its neighbour halfway with a
+          // slim mullion between them, like a wider double window
+          const k = win.cols.indexOf(mid);
+          if (k % 2 === 0 && k + 1 < win.cols.length) p1 = mid + pitch / 2 - 0.008;
+          else if (k % 2 === 1) p0 = mid - pitch / 2 + 0.008;
+        }
+        if ((r === 0 && free(block, p0, p1)) || (r > 0 && free(open, p0, p1))) continue;
+        row.push([p0, p1]);
+        place(p0, p1, zb, zt, r);
+      }
     }
+    if (spec.sill && row.length && v.detail) sillLine(v, side, at, row[0][0], row[row.length - 1][1], zb - spec.sill, spec.sillColour || C.wallWhite);
   }
 }
 
-// Curtain wall: a dark spandrel band on every floor line and glass panels
-// between; some panels are a shade darker by day and lit at night.
-function curtain(v, side, at, a0, a1, z0, floors, spec) {
+// Curtain wall: a spandrel band on every floor line and glass panels
+// between, one glass colour by day; the lit panes are drawn by the glow
+// pass only. Panels are as wide as the punched windows' pitch.
+function curtain(v, side, at, a0, a1, z0, floors, spec, block = null) {
   if (floors < 1 || a1 - a0 < 0.08) return;
-  const span = a1 - a0;
-  const cols = Math.max(2, Math.round(span * (v.detail ? 5 : 3)));
-  const pitch = span / cols;
   const band = spec.band, gap = v.detail ? 0.008 : 0.004;
+  const win = windowCols(a0, a1, spec.pitch || 0.15, 0.1, 0);
+  if (!win) return;
   for (let r = 0; r < floors; r++) {
     const zb = z0 + r * FLOOR, zt = zb + FLOOR;
     if (side === 'S') v.quadS(a0, a1, at, zb, zb + 0.04, band);
     else v.quadE(a0, a1, at, zb, zb + 0.04, band);
-    for (let c = 0; c < cols; c++) {
-      const p0 = a0 + c * pitch + gap, p1 = a0 + (c + 1) * pitch - gap;
-      if (side === 'S') v.winS(p0, p1, at, zb + 0.045, zt - 0.006, ((r * 7 + c * 3) % 5) === 0 ? C.glassDark : C.glass);
-      else v.winE(p0, p1, at, zb + 0.045, zt - 0.006, ((r * 5 + c * 7) % 5) === 0 ? C.glassDark : C.glass);
+    for (let c = 0; c < win.cols.length; c++) {
+      const p0 = win.cols[c] - win.pitch / 2 + gap, p1 = win.cols[c] + win.pitch / 2 - gap;
+      if (r === 0 && block && block.some(([b0, b1]) => p0 < b1 && p1 > b0)) continue;
+      if (side === 'S') v.winS(p0, p1, at, zb + 0.045, zt - 0.006, C.glass);
+      else v.winE(p0, p1, at, zb + 0.045, zt - 0.006, C.glass);
     }
   }
 }
 
-// Windows on both visible walls of a box from z0 up.
-function facades(v, x0, y0, x1, y1, z0, floors, spec, skipGroundS = 0) {
+// Windows on both visible walls of a box from z0 up. `skipGroundS` leaves
+// the south wall's ground storey to the caller (a shopfront, a garage).
+// `block` is passed to both walls' ground storey (the door and its step),
+// `openS` to the south wall's upper storeys (a bay window).
+function facades(v, x0, y0, x1, y1, z0, floors, spec, skipGroundS = 0, block = null, openS = null) {
+  const e0 = y0 + 0.03, e1 = y1 - 0.03, s0 = x0 + 0.03, s1 = x1 - 0.03;
   if (spec.curtain) {
-    curtain(v, 'S', y1, x0 + 0.03, x1 - 0.03, z0, floors, spec);
-    curtain(v, 'E', x1, y0 + 0.03, y1 - 0.03, z0, floors, spec);
+    curtain(v, 'S', y1, s0, s1, z0, floors, spec);
+    curtain(v, 'E', x1, e0, e1, z0, floors, spec);
     return;
   }
-  facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z0 + skipGroundS * FLOOR, floors - skipGroundS, spec);
-  facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, z0, floors, spec);
+  facade(v, 'S', y1, s0, s1, z0 + skipGroundS * FLOOR, floors - skipGroundS, spec, block, openS);
+  facade(v, 'E', x1, e0, e1, z0, floors, spec, block);
 }
 
+// The span a door and its step occupy along the south wall at x, so the
+// facade can keep the ground storey free there.
+function doorSpan(xa, xb) { return [[xa - 0.03, xb + 0.03]]; }
+
 // Shop front on the south wall: a wide window, a door and a sign band.
-function shopfront(v, x0, x1, y, z, sign = C.gold, canopy = null) {
+// `glass` is the facade's glass colour, so a building keeps one glass colour.
+function shopfront(v, x0, x1, y, z, sign = C.gold, canopy = null, glass = C.glassDark) {
   const w = x1 - x0;
   const doorW = Math.min(0.11, w * 0.22);
-  v.quadS(x0 + w * 0.08, x1 - doorW - w * 0.1, y, z + 0.03, z + 0.15, C.glassDark);
-  v.quadS(x1 - doorW - w * 0.06, x1 - w * 0.06, y, z, z + 0.15, C.windowDark);
+  v.quadS(x0 + w * 0.08, x1 - doorW - w * 0.1, y, z + 0.03, z + 0.15, glass);
+  v.quadS(x1 - doorW - w * 0.06, x1 - w * 0.06, y, z, z + 0.15, glass);
   v.quadS(x0 + w * 0.04, x1 - w * 0.04, y, z + 0.165, z + 0.2, sign);
   if (canopy) {
     // sloped awning over the window
@@ -411,8 +473,11 @@ function residential(v, era, d, w, h, wall, roof, vr) {
       // 1890 Victorian / Italianate, 1922 Spanish bungalow.
       const old = era === 0;
       v.box(x0, y0, x1, y1, 0, z, wall);
-      facades(v, x0, y0, x1, y1, 0, floors, spec);
       const dx = old ? x0 + 0.08 : x0 + 0.12;
+      const hasBay = old && vr >= 3 && w >= 1;
+      // the ground storey keeps the door and its step free, the upper ones
+      // the bay window's place on the wall
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 0, doorSpan(dx, dx + 0.1), hasBay ? [[x1 - 0.44, x1 - 0.08]] : null);
       door(v, dx, dx + 0.1, y1, 0, 0.13);
       v.box(dx - 0.02, y1, dx + 0.12, y1 + 0.07, 0, 0.018, C.pavement);
       ledge(v, x0, y0, x1, y1, z, 0.03, C.wallCream, 0.03);
@@ -423,7 +488,7 @@ function residential(v, era, d, w, h, wall, roof, vr) {
         top = z + 0.23;
         // the chimney sits on the ridge (so its base is inside the roof)
         if (vr % 3) chimney(v, (vr % 2 ? (rx0 + rx1) / 2 + 0.12 : x1 - 0.16), (vr % 2 ? y0 + 0.18 : (ry0 + ry1) / 2), z + 0.03, top - z + 0.02, C.brickDark);
-        if (vr >= 3 && w >= 1) bay(v, x1 - 0.42, x1 - 0.1, y1, 0.2, z, wall, spec, floors - 1);
+        if (hasBay) bay(v, x1 - 0.42, x1 - 0.1, y1, 0.2, z, wall, spec, floors - 1);
       } else {
         v.hip(rx0, ry0, rx1, ry1, z + 0.03, 0.2, roof, 0.2);
         top = z + 0.24;
@@ -438,7 +503,7 @@ function residential(v, era, d, w, h, wall, roof, vr) {
       chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
       chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
       flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.035);
-      facade(v, 'S', y1, x0 + 0.03, x1 - c - 0.02, 0, floors, spec);
+      facade(v, 'S', y1, x0 + 0.03, x1 - c - 0.02, 0, floors, spec, doorSpan(x0 + 0.1, x0 + 0.2));
       facade(v, 'E', x1, y0 + 0.03, y1 - c - 0.02, 0, floors, spec);
       v.face([P(x1 - c, y1, 0.2), P(x1, y1 - c, 0.2), P(x1, y1 - c, 0.3), P(x1 - c, y1, 0.3)], C.glassDark, norm(1, 1, 0));
       door(v, x0 + 0.1, x0 + 0.2, y1, 0, 0.13, C.glassDark);
@@ -447,7 +512,10 @@ function residential(v, era, d, w, h, wall, roof, vr) {
     } else if (era === 3) {
       // 1980: stucco box, fascia band, garage on the east side.
       v.box(x0, y0, x1, y1, 0, z, wall);
-      facades(v, x0, y0, x1, y1, 0, floors, spec);
+      // the garage door takes the east wall's ground storey, the entrance
+      // the south wall's
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, floors, spec, doorSpan(x1 - 0.3, x1 - 0.2));
+      facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, FLOOR, floors - 1, spec);
       v.quadE(y0 + 0.12, y1 - 0.1, x1, 0, 0.14, C.wallWhiteMid);
       for (let i = 1; i < 3; i++) v.quadE(y0 + 0.12, y1 - 0.1, x1, 0.14 * i / 3, 0.14 * i / 3 + 0.008, C.pavementDark);
       door(v, x1 - 0.3, x1 - 0.2, y1, 0, 0.13);
@@ -458,7 +526,8 @@ function residential(v, era, d, w, h, wall, roof, vr) {
       // 2000 infill: glass upper storey set back over a solid base.
       const zb = 2 * FLOOR;
       v.box(x0, y0, x1, y1, 0, zb, C.wallCreamMid);
-      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, 2, FACADE[2]);
+      // the shopfront takes the ground storey of the south wall
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, FLOOR, 1, FACADE[2]);
       facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, 2, FACADE[2]);
       shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.steelDark, null);
       ledge(v, x0, y0, x1, y1, zb, 0.03, C.wallWhite, 0.02);
@@ -471,12 +540,14 @@ function residential(v, era, d, w, h, wall, roof, vr) {
     } else {
       // 2026: slender glass box with white slab balconies and a penthouse.
       v.box(x0 + 0.04, y0, x1 - 0.04, y1 - 0.06, 0, z, FACADE[5].wall);
-      curtain(v, 'S', y1 - 0.06, x0 + 0.07, x1 - 0.07, 0, floors, FACADE[5]);
+      // the entrance hall keeps the ground storey's south wall free
+      curtain(v, 'S', y1 - 0.06, x0 + 0.07, x1 - 0.07, 0, floors, FACADE[5], doorSpan(-0.1, 0.1));
       curtain(v, 'E', x1 - 0.04, y0 + 0.03, y1 - 0.09, 0, floors, FACADE[5]);
-      for (let r = 1; r < floors; r++) ledge(v, x0 + 0.04, y0, x1 - 0.04, y1 - 0.06, r * FLOOR, 0.018, C.wallWhite, 0.04);
+      door(v, -0.1, 0.1, y1 - 0.06, 0, 0.14, C.glassDark);
+      for (let r = 2; r < floors; r += 2) ledge(v, x0 + 0.04, y0, x1 - 0.04, y1 - 0.06, r * FLOOR, 0.016, C.wallWhite, 0.04);
       const px0 = x0 + 0.22, py0 = y0 + 0.14, px1 = x1 - 0.22, py1 = y1 - 0.3;
       v.box(px0, py0, px1, py1, z, z + 0.18, C.wallWhite);
-      facade(v, 'S', py1, px0 + 0.03, px1 - 0.03, z, 1, FACADE[2]);
+      curtain(v, 'S', py1, px0 + 0.03, px1 - 0.03, z, 1, { ...FACADE[2], band: C.wallWhiteMid });
       flatRoof(v, px0, py0, px1, py1, z + 0.18, C.pavementDark, null);
       top = z + 0.2;
     }
@@ -488,9 +559,10 @@ function residential(v, era, d, w, h, wall, roof, vr) {
     if (era === 0) {
       // 1890 brick block: bay windows, a heavy cornice, a parapet.
       v.box(x0, y0, x1, y1, 0, z, wall);
-      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, 1, spec);
       const bw = 0.36;
+      // two bays on the upper storeys, the door between them on the ground
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1, doorSpan(-0.07, 0.07), [[x0 + 0.1, x0 + 0.12 + bw + 0.02], [x1 - 0.12 - bw - 0.02, x1 - 0.1]]);
+      facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, 0, 1, spec, doorSpan(-0.07, 0.07));
       bay(v, x0 + 0.12, x0 + 0.12 + bw, y1, 0.2, z, wall, spec, floors - 1);
       bay(v, x1 - 0.12 - bw, x1 - 0.12, y1, 0.2, z, wall, spec, floors - 1);
       door(v, -0.07, 0.07, y1, 0, 0.14);
@@ -501,8 +573,8 @@ function residential(v, era, d, w, h, wall, roof, vr) {
     } else if (era === 1) {
       // 1922 stucco block: paired windows, balconies, a hip tile roof.
       v.box(x0, y0, x1, y1, 0, z, wall);
-      facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-      facade(v, 'S', y1, x0 + 0.24, x1 - 0.24, 0, 1, spec);
+      facades(v, x0, y0, x1, y1, 0, floors, spec, 1, doorSpan(-0.08, 0.08));
+      facade(v, 'S', y1, x0 + 0.24, x1 - 0.24, 0, 1, spec, doorSpan(-0.08, 0.08));
       door(v, -0.08, 0.08, y1, 0, 0.15);
       // arched entry: a lighter surround with a dark arch top
       v.face([P(-0.11, y1, 0.15), P(0.11, y1, 0.15), P(0.08, y1, 0.2), P(-0.08, y1, 0.2)], C.wallWhite, SOUTH);
@@ -520,7 +592,7 @@ function residential(v, era, d, w, h, wall, roof, vr) {
       chamferWalls(v, x0, y0, x1, y1, 0, z, c, wall);
       chamferTop(v, x0, y0, x1, y1, z, c, C.pavementDark);
       flatRoof(v, x0, y0, x1, y1, z, C.pavementDark, C.wallWhiteMid, 0.04);
-      facade(v, 'S', y1, x0 + 0.04, x1 - c - 0.03, 0, floors, spec);
+      facade(v, 'S', y1, x0 + 0.04, x1 - c - 0.03, 0, floors, spec, doorSpan(-0.08, 0.08));
       facade(v, 'E', x1, y0 + 0.04, y1 - c - 0.03, 0, floors, spec);
       // corner windows stack
       for (let r = 1; r < floors; r++) v.face([P(x1 - c, y1, r * FLOOR + 0.05), P(x1, y1 - c, r * FLOOR + 0.05), P(x1, y1 - c, r * FLOOR + 0.13), P(x1 - c, y1, r * FLOOR + 0.13)], C.glassDark, norm(1, 1, 0));
@@ -574,8 +646,8 @@ function residential(v, era, d, w, h, wall, roof, vr) {
   if (era === 0) {
     // 1890 hotel: brick block, corner turret, heavy cornice.
     v.box(x0, y0, x1, y1, 0, z, wall);
-    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1, doorSpan(-0.08, 0.08));
+    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec, doorSpan(-0.08, 0.08));
     door(v, -0.08, 0.08, y1, 0, 0.15);
     v.box(-0.12, y1, 0.12, y1 + 0.1, 0.15, 0.17, C.wallCream);
     ledge(v, x0, y0, x1, y1, z, 0.05, C.wallCream, 0.045);
@@ -589,8 +661,8 @@ function residential(v, era, d, w, h, wall, roof, vr) {
   } else if (era === 1) {
     // 1922 hotel: plaster, paired windows, a copper hip roof.
     v.box(x0, y0, x1, y1, 0, z, wall);
-    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-    facade(v, 'S', y1, x0 + 0.26, x1 - 0.26, 0, 1, spec);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1, doorSpan(-0.09, 0.09));
+    facade(v, 'S', y1, x0 + 0.26, x1 - 0.26, 0, 1, spec, doorSpan(-0.09, 0.09));
     door(v, -0.09, 0.09, y1, 0, 0.16);
     v.face([P(-0.13, y1, 0.16), P(0.13, y1, 0.16), P(0.09, y1, 0.22), P(-0.09, y1, 0.22)], C.wallWhite, SOUTH);
     ledge(v, x0, y0, x1, y1, z, 0.045, C.wallWhite, 0.04);
@@ -605,18 +677,19 @@ function residential(v, era, d, w, h, wall, roof, vr) {
     for (const [f0, n, ax0, ay0, ax1, ay1] of tiers) {
       const zb = f0 * FLOOR;
       v.box(ax0, ay0, ax1, ay1, zb, zb + n * FLOOR, wall);
-      facades(v, ax0, ay0, ax1, ay1, zb, n, spec);
+      facades(v, ax0, ay0, ax1, ay1, zb, n, spec, 0, f0 === 0 ? doorSpan(-0.09, 0.09) : null);
       ledge(v, ax0, ay0, ax1, ay1, zb + n * FLOOR, 0.025, C.wallWhite, 0.03);
+      if (f0 === 0) door(v, -0.09, 0.09, y1, 0, 0.15, C.glassDark);
     }
-    door(v, -0.09, 0.09, y1, 0, 0.15, C.glassDark);
     const tz = floors * FLOOR + 0.025;
     v.box(-0.05, -0.05, 0.05, 0.05, tz, tz + 0.2, C.steel);
     top = tz + 0.2;
   } else if (era === 3) {
     // 1980 office tower: concrete frame, dark glass, rooftop plant.
     v.box(x0, y0, x1, y1, 0, z, wall);
-    facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec);
+    facades(v, x0, y0, x1, y1, 0, floors, spec, 1, doorSpan(-0.09, 0.09));
+    facade(v, 'S', y1, x0 + 0.2, x1 - 0.2, 0, 1, spec, doorSpan(-0.09, 0.09));
+    door(v, -0.09, 0.09, y1, 0, 0.15, C.glassDark);
     ledge(v, x0, y0, x1, y1, z, 0.04, C.steelDark, 0.03);
     flatRoof(v, x0, y0, x1, y1, z + 0.04, C.pavementDark, null);
     plant(v, x0 + 0.2, y0 + 0.2, x1 - 0.4, y1 - 0.6, z + 0.04, 0.16);
@@ -814,7 +887,7 @@ function commercial(v, era, d, w, h, wall, roof, vr) {
     if (era === 0) {
       // 1890 store: brick, an awning over the shop window, a cornice.
       v.box(x0, y0, x1, y1, 0, z, wall);
-      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold, vr % 2 ? C.roofRed : C.copper);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold, vr % 2 ? C.roofRed : C.copper, C.windowDark);
       facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
       facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, spec);
       ledge(v, x0, y0, x1, y1, z, 0.035, C.wallCream, 0.035);
@@ -823,7 +896,7 @@ function commercial(v, era, d, w, h, wall, roof, vr) {
     } else if (era === 1) {
       // 1922 corner store: plaster under a hip tile roof.
       v.box(x0, y0, x1, y1, 0, z, wall);
-      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold);
+      shopfront(v, x0 + 0.02, x1 - 0.02, y1, 0, C.gold, null, C.windowDark);
       facade(v, 'S', y1, x0 + 0.03, x1 - 0.03, z - FLOOR, 1, spec);
       facade(v, 'E', x1, y0 + 0.03, y1 - 0.03, 0, floors, spec);
       ledge(v, x0, y0, x1, y1, z, 0.03, C.wallWhite, 0.03);
@@ -882,7 +955,7 @@ function commercial(v, era, d, w, h, wall, roof, vr) {
       // 1890 office block: brick, arched heads, a heavy cornice.
       v.box(x0, y0, x1, y1, 0, z, wall);
       facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-      shopfront(v, x0 + 0.1, x1 - 0.1, y1, 0, C.wallCream);
+      shopfront(v, x0 + 0.1, x1 - 0.1, y1, 0, C.wallCream, null, C.windowDark);
       ledge(v, x0, y0, x1, y1, z, 0.05, C.wallCream, 0.045);
       ledge(v, x0, y0, x1, y1, z - FLOOR - 0.01, 0.02, C.wallCream, 0.03);
       flatRoof(v, x0, y0, x1, y1, z + 0.05, C.pavementDark, C.wallCream, 0.07);
@@ -891,7 +964,7 @@ function commercial(v, era, d, w, h, wall, roof, vr) {
       // 1922 Art Deco office: plaster, vertical piers, a stepped crown.
       v.box(x0, y0, x1, y1, 0, z, wall);
       facades(v, x0, y0, x1, y1, 0, floors, spec, 1);
-      shopfront(v, x0 + 0.12, x1 - 0.12, y1, 0, C.gold);
+      shopfront(v, x0 + 0.12, x1 - 0.12, y1, 0, C.gold, null, C.windowDark);
       // piers between the window bays
       const bays = 4, pitch = (x1 - x0 - 0.06) / bays;
       for (let i = 0; i <= bays; i++) {
@@ -957,8 +1030,8 @@ function commercial(v, era, d, w, h, wall, roof, vr) {
       ledge(v, tx0, ty0, tx1, ty1, z, 0.03, C.wallWhite, 0.05);
       const cz = z + 0.03;
       v.box(tx0 + 0.2, ty0 + 0.2, tx1 - 0.2, ty1 - 0.2, cz, cz + 0.1, C.steelDark);
-      v.quadS(tx0 + 0.22, tx1 - 0.22, ty1 - 0.19, cz + 0.02, cz + 0.08, C.windowDark);
-      v.quadE(ty0 + 0.22, ty1 - 0.22, tx1 - 0.19, cz + 0.02, cz + 0.08, C.windowDark);
+      v.quadS(tx0 + 0.22, tx1 - 0.22, ty1 - 0.19, cz + 0.02, cz + 0.08, C.glassDark);
+      v.quadE(ty0 + 0.22, ty1 - 0.22, tx1 - 0.19, cz + 0.02, cz + 0.08, C.glassDark);
       top = cz + 0.1;
     }
     return top;
@@ -1310,7 +1383,7 @@ function civic(v, type, w, h, wall, roof, vr, time) {
       flatRoof(v, x0, y0, x1, y1, z + 0.035, C.pavementDark, C.wallCream, 0.05);
       // hose drying tower at the back corner
       v.box(x0 + 0.14, y0 + 0.14, x0 + 0.44, y0 + 0.44, z + 0.035, z + 0.42, C.brick);
-      v.quadS(x0 + 0.22, x0 + 0.36, y0 + 0.44, z + 0.2, z + 0.32, C.windowDark);
+      v.quadS(x0 + 0.22, x0 + 0.36, y0 + 0.44, z + 0.2, z + 0.32, C.glassDark);
       v.box(x0 + 0.12, y0 + 0.12, x0 + 0.46, y0 + 0.46, z + 0.42, z + 0.45, C.wallCream);
       return z + 0.45;
     }
