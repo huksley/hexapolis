@@ -281,6 +281,14 @@ test('drawBuilding hands shore and parity on to the shore models', () => {
       if (JSON.stringify(built) !== JSON.stringify(previewBuilt)) {
         assert.notEqual(JSON.stringify(painted), JSON.stringify(preview), `${type} shore=${shore} parity=${parity}: differs from the preview`);
       }
+      // The night glow takes the same route (the scene's glow pass): lit
+      // faces as the glow mesh built for exactly these values, or none.
+      const ctx = recordingCtx();
+      drawBuildingGlow(ctx, 0, 0, b, { night: 1, time: 0, zoom: 2, detail: true, shore, parity });
+      const glowBuilt = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, glow: true, shore, parity }).mesh);
+      const lit = (faces) => faces.filter((f) => f.colour === '#ffd98a').length;
+      const paintedLit = ctx.fills.filter((f) => f[0] === '#ffd98a').length;
+      assert.equal(paintedLit > 0, lit(glowBuilt) > 0, `${type} shore=${shore} parity=${parity}: lamps light exactly when the glow mesh has them`);
     }
   }
 });

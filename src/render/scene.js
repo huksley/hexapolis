@@ -757,7 +757,11 @@ export class Scene {
       const py = clamp(range.cy, b.y, b.y + h - 1);
       if (!Scene._tileVisible(range, px, py, SPRITE_MARGIN)) continue;
       const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
-      this._draw.drawBuildingGlow(ctx, p.x, p.y, b, { time: this.time / 1000, night: this.nightAmount(), powered: true, abandoned: false, zoom: this.camera.zoom });
+      // The promenade and the pier need the same shore mask and parity as
+      // the day draw, or their lamps would never light (the glow mesh is
+      // built for the preview values).
+      const shore = BUILDINGS[b.type]?.shore ? Scene._waterSides(city, b.x, b.y) : 0;
+      this._draw.drawBuildingGlow(ctx, p.x, p.y, b, { time: this.time / 1000, night: this.nightAmount(), powered: true, abandoned: false, zoom: this.camera.zoom, shore, parity: (b.x + b.y) & 1 });
     }
   }
 
