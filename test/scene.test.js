@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
-import { EventBus, MAP_W, MAP_H, TOOLS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
+import { EventBus, MAP_W, MAP_H, TOOLS, TILE, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
 import { C as PALETTE_C } from '../src/render/palette.js';
 
 // ---------- fake DOM ----------
@@ -882,4 +882,42 @@ test('a road dragged over water previews the tiles in the bridge colour', (t) =>
   assert.equal(colours.filter((c) => c === C.bridgeWall).length, 4, 'water tiles in the bridge colour: ' + JSON.stringify(colours));
   assert.ok(colours.some((c) => c !== C.bridgeWall), 'the land tile keeps the tool colour');
   pointer(canvas, win, 'pointerup', x1, y1, { buttons: 0 });
+});
+
+// ---------- waterfront: the shore mask ----------
+
+// _waterSides: bits 1 N, 2 E, 4 S, 8 W for water beside the tile; bit 16
+// for a pier joining on the W/E axis, 32 on the N/S axis (the promenade
+// leaves a gap in its railing at the pier's stair).
+test('_waterSides: water sides, then pier neighbours', () => {
+  const city = {
+    terrain: new Array(MAP_W * MAP_H).fill(TILE.GRASS),
+    footprint: new Array(MAP_W * MAP_H).fill(0),
+    buildings: [],
+  };
+  const at = (x, y) => y * MAP_W + x;
+  city.terrain[at(31, 30)] = TILE.WATER;
+  city.terrain[at(32, 31)] = TILE.WATER;
+  city.terrain[at(31, 32)] = TILE.WATER;
+  city.terrain[at(30, 31)] = TILE.WATER;
+  assert.equal(Scene._waterSides(city, 31, 31), 1 | 2 | 4 | 8, 'water on all four sides');
+  city.terrain.fill(TILE.GRASS);
+  assert.equal(Scene._waterSides(city, 31, 31), 0, 'no water, no pier: 0');
+  // a pier joins on the W/E axis (either side)
+  const pier = { id: 7, type: 'pier', x: 30, y: 31, w: 1, h: 1 };
+  city.buildings.push(pier);
+  city.footprint[at(30, 31)] = 7;
+  assert.equal(Scene._waterSides(city, 31, 31), 16, 'pier to the west');
+  city.footprint[at(30, 31)] = 0; city.footprint[at(32, 31)] = 7;
+  assert.equal(Scene._waterSides(city, 31, 31), 16, 'pier to the east');
+  // a pier joins on the N/S axis
+  city.footprint[at(32, 31)] = 0; city.footprint[at(31, 32)] = 7;
+  assert.equal(Scene._waterSides(city, 31, 31), 32, 'pier to the south');
+  city.footprint[at(31, 32)] = 0; city.footprint[at(31, 30)] = 7;
+  assert.equal(Scene._waterSides(city, 31, 31), 32, 'pier to the north');
+  // another building type next door does not count
+  pier.type = 'promenade';
+  assert.equal(Scene._waterSides(city, 31, 31), 0, 'a promenade next door is not a pier');
+  // off the map: no throw, no bit
+  assert.equal(Scene._waterSides(city, 0, 0) & ~0xF, 0, 'map edge is safe');
 });
