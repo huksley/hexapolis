@@ -8,7 +8,7 @@
 //   music      boolean  generative town theme on/off
 //   sfx        boolean  build/demolish/level-up/alert/month sounds on/off
 //   gear       boolean  detailed shadows and highlights (off on slow computers)
-//   dayNight   boolean  day/night cycle: false = always daytime
+//   dayNight   boolean  day/night cycle (off by default): false = always daytime
 //   showGrid   boolean  faint lines between tiles
 
 export const SETTINGS_KEY = 'hexapolis.settings.v1';
@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   music: true,
   sfx: true,
   gear: true,
-  dayNight: true,
+  dayNight: false,
   showGrid: false,
 });
 
@@ -29,7 +29,7 @@ export const SETTINGS_META = Object.freeze([
     label: 'Detailed shadows and highlights',
     hint: 'Switch off on a slow computer',
   },
-  { id: 'dayNight', label: 'Day/night cycle', hint: 'Switch off for always daytime' },
+  { id: 'dayNight', label: 'Day/night cycle', hint: 'Off by default. Switch on for night to fall' },
   { id: 'showGrid', label: 'Tile grid', hint: 'Faint lines between tiles' },
 ]);
 

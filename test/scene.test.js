@@ -724,6 +724,8 @@ test('graphics wiring: road neighbours, day/night shade and window lighting', (t
   game.city.road[30 * MAP_W + 32] = 1;
   game.city.road[29 * MAP_W + 31] = 1; // and one to the north of the middle
   game.city.buildings.push({ id: 1, type: 'house', x: 36, y: 36, w: 1, h: 1, powered: true });
+  // The cycle is off by default (always daytime); the player switches it on.
+  scene.setDayNight(true);
   game.tick = 22; // hour of day 22:00 -> full night
   scene.render();
   const tileAt = (tx, ty) => d.tiles.find((q) => q.sx === (tx - ty) * TILE_W / 2 && q.sy === (tx + ty) * TILE_H / 2);
@@ -770,6 +772,17 @@ test('graphics wiring: road neighbours, day/night shade and window lighting', (t
   assert.equal(d.buildings[0].opts.night, 0.5);
   scene.setNightOverride(null);
   assert.equal(scene.nightAmount(), 0, 'back to the clock (06:00)');
+  // Switched off again, the clock no longer darkens the view.
+  scene.setDayNight(false);
+  game.tick = 22;
+  assert.equal(scene.nightAmount(), 0, 'the cycle off: 22:00 is still daytime');
+  scene.setDayNight(true);
+  assert.equal(scene.nightAmount(), 1, 'the cycle on: 22:00 is night');
+  // A fresh scene starts with the cycle off: night falls only once the
+  // player switches it on (the default in src/ui/settings.js).
+  const fresh = new Scene(fakeCanvas(200, 150), game, new EventBus());
+  game.tick = 22;
+  assert.equal(fresh.nightAmount(), 0, 'a new scene is in daytime at 22:00');
   assert.equal(d.buildings[0].sx, isoToScreen(36, 36).x, 'sprite anchored at the footprint centre');
 });
 

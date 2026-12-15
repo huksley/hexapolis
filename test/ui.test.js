@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import {
   MONTHS, HUD_TOOLS, toolGroups, groupOfTool, keyForTool, keyForIndex,
   formatMoney, formatSigned, formatPercent, formatDate, terrainLabel, zoneLabel,
@@ -10,6 +11,7 @@ import {
 import { OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
 import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS } from '../src/sim/core.js';
 import * as cityMod from '../src/sim/city.js';
+import { DEFAULT_SETTINGS, loadSettings, SETTINGS_KEY } from '../src/ui/settings.js';
 
 test('formatMoney uses $, thousands separators and a red-worthy minus sign', () => {
   assert.equal(formatMoney(0), '$0');
@@ -314,4 +316,40 @@ test('describeTile reports the building era and its label (old records count as 
   assert.equal(old.era, 0);
   assert.equal(old.eraLabel, '1890');
   assert.equal(describeTile(c, { x: 5, y: 5 }).eraLabel, '1890', 'empty tile: default label');
+});
+
+test('the menu panel is nearly opaque and carries its own colours (it is mounted beside the HUD, not inside it)', () => {
+  // The menu's root is a sibling of the HUD, so the HUD's --hud-* variables
+  // do not reach it: a panel styled with var(--hud-bg) alone has no
+  // background at all, and the live city shows through the buttons.
+  const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  const block = (selector) => {
+    const i = css.indexOf('\n' + selector + ' {');
+    assert.ok(i >= 0, `${selector} is styled`);
+    return css.slice(i, css.indexOf('}', i));
+  };
+  const menu = block('.menu');
+  const bg = menu.match(/--hud-bg:\s*rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)/);
+  assert.ok(bg, '.menu defines --hud-bg');
+  const alpha = Number(bg[4]);
+  assert.ok(alpha >= 0.9, `.menu's background is nearly opaque (alpha ${alpha})`);
+  for (const v of ['--hud-accent', '--hud-fg']) assert.ok(menu.includes(v + ':'), `.menu defines ${v}`);
+  const panel = block('.menu-panel');
+  assert.ok(panel.includes('background: var(--hud-bg)'), '.menu-panel uses --hud-bg');
+  // The HUD's own panels stay translucent: the menu does not raise them.
+  const hud = block('.hud');
+  const hudAlpha = Number(hud.match(/--hud-bg:\s*rgba\([^)]*,\s*([\d.]+)\)/)[1]);
+  assert.ok(hudAlpha < alpha, `HUD panels (${hudAlpha}) stay more translucent than the menu (${alpha})`);
+});
+
+test('the day/night cycle is off by default, and a stored choice wins', () => {
+  assert.equal(DEFAULT_SETTINGS.dayNight, false, 'a new player starts in daytime');
+  assert.equal(loadSettings({ getItem: () => null }).dayNight, false, 'nothing stored: off');
+  const store = { getItem: () => JSON.stringify({ dayNight: true, sfx: false, bogus: 1 }) };
+  const s = loadSettings(store);
+  assert.equal(s.dayNight, true, 'a player who switched it on keeps it on');
+  assert.equal(s.sfx, false, 'other stored settings still apply');
+  assert.equal(s.music, true, 'unstored settings fall back to their defaults');
+  assert.equal('bogus' in s, false, 'unknown keys are dropped');
+  assert.equal(loadSettings({ getItem: () => '{not json' }).dayNight, false, 'a broken record falls back');
 });

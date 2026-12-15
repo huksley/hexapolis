@@ -59,7 +59,8 @@ Controls:
 - Space: pause. The speed buttons set 1x, 2x or 3x.
 - Settings (the gear button at the top right): music, sound effects,
   detailed shadows, the day/night cycle and the tile grid. Choices are
-  remembered between visits.
+  remembered between visits. The day/night cycle is off by default
+  (always daytime); switch it on for night to fall.
 - Inspect (key 1): click a tile to see its details in the bottom-right panel.
 - Every tool shows its key on its toolbar button.
 - Data views (buttons at the bottom-left): power, water, land value,

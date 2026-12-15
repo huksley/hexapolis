@@ -201,6 +201,7 @@ export class Scene {
     this.selected = null; // { x, y } tile picked with the inspect tool
     this.night = 0; // current darkness 0..1 (see nightAmount)
     this.nightOverride = null; // set with setNightOverride for tests/previews
+    this.dayNight = false; // the day/night cycle is off until the player switches it on
     this.frameCount = 0;
     // Sprite/tile renderer (src/render/draw.js). Tests may replace it with
     // a counting adapter; the scene only relies on the functions existing.

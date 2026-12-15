@@ -617,6 +617,14 @@ body.low-detail .hud-settings { box-shadow: none; backdrop-filter: none; -webkit
 /* Start / pause menu (Esc) */
 .menu[hidden] { display: none; }
 .menu {
+  /* The menu is mounted beside the HUD, not inside it, so it carries the
+     HUD's colour variables itself. Its panel is nearly solid: a dialog
+     over the live city has to be read at a glance, where the HUD's small
+     panels can stay translucent. */
+  --hud-bg: rgba(13, 22, 33, 0.94);
+  --hud-bg-solid: #131e2b;
+  --hud-accent: #4fa3e3;
+  --hud-fg: #eef2f6;
   position: absolute; inset: 0; z-index: 20;
   display: grid; place-items: center;
   pointer-events: auto;
