@@ -1,5 +1,7 @@
 # Hexapolis
 
+![Hexapolis: a town with a bridge over the water](docs/img/citysim.jpg)
+
 A city simulator that runs in the browser, built by a hive of AI agents.
 Isometric map, zoning that grows into a town, power, water, services,
 budget, traffic, day and night, and generative music. No dependencies:
@@ -13,6 +15,18 @@ npm start
 
 Open http://localhost:8080/ and click the page once so the music can start.
 (Node 18 or newer is the only requirement.)
+
+## Static build
+
+```
+npm run build
+```
+
+Writes a self-contained copy of the game to `dist/`: one script, one
+stylesheet and the page, all with relative paths. Serve the folder from
+anywhere (GitHub Pages, nginx, `python3 -m http.server -d dist`) or open
+`dist/index.html` directly. `npm run smoke:build` builds it and runs the
+headless check on the built copy.
 
 ## Play
 
@@ -59,9 +73,10 @@ Controls:
 ## Checks
 
 ```
-npm test           # unit tests
-npm run smoke      # boots the game in headless Chrome, drags roads and
-                   # zones, runs 100 in-game days; fails on JS errors
+npm test             # unit tests
+npm run smoke        # boots the game in headless Chrome, drags roads and
+                     # zones, runs 100 in-game days; fails on JS errors
+npm run smoke:build  # the same check on the built copy in dist/
 ```
 
 `npm run smoke` needs the game served (`npm start` in another terminal)

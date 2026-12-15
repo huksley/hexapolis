@@ -1,0 +1,241 @@
+// Builds the static version of the game into dist/.
+// Usage: node tools/build.js        (npm run build)
+//
+// Zero dependencies. The game is plain ES modules with relative imports, so
+// the build does three things:
+//   1. Bundles src/main.js and every module it imports into one classic
+//      script, dist/app.js: no import/export left, so it also runs from
+//      file:// and from hosts that do not send a JavaScript MIME type for
+//      .js files. Modules keep their own scope (private helpers with the
+//      same name in two files stay separate) and their evaluation order.
+//   2. Writes dist/index.html: the same page, pointing at the bundle with a
+//      relative path.
+//   3. Copies styles/main.css. Nothing else is needed: sprites and audio are
+//      generated in code, and the page loads nothing from outside.
+// Every path in dist/ is relative, so the folder can be served from any
+// directory, or opened directly (file://dist/index.html).
+import { readFile, writeFile, mkdir, rm, readdir, stat } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const dist = join(root, 'dist');
+const ENTRY = 'src/main.js';
+
+const IMPORT_RE = /^[ \t]*import\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
+const REEXPORT_RE = /^[ \t]*export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
+const EXPORT_LIST_RE = /^[ \t]*export\s*\{([\s\S]*?)\}\s*;?[ \t]*$/gm;
+
+function fail(msg) {
+  console.error('build: ' + msg);
+  process.exit(1);
+}
+
+// Parse one module: its dependencies, the names it imports from each, the
+// names it exports and the code with import/export syntax taken out.
+function parse(id, source) {
+  const imports = []; // { from, names: [{ imported, local }] }
+  const reexports = []; // { from, names: [{ imported, local }] }
+  const exports = new Map(); // exported name -> local name
+  const deps = new Set();
+  let code = source;
+
+  code = code.replace(IMPORT_RE, (all, clause, spec) => {
+    const names = [];
+    let namespace = null; // import * as name
+    if (clause) {
+      const ns = clause.match(/^\*\s+as\s+([A-Za-z_$][\w$]*)$/);
+      if (ns) namespace = ns[1];
+    }
+    if (clause && !namespace) {
+      const m = clause.match(/^\{([\s\S]*)\}$/);
+      if (!m) fail(`${id}: unsupported import form: ${all.trim()}`);
+      for (const part of m[1].split(',')) {
+        const t = part.trim();
+        if (!t) continue;
+        const as = t.split(/\s+as\s+/);
+        if (as.length === 2) names.push({ imported: as[0].trim(), local: as[1].trim() });
+        else names.push({ imported: t, local: t });
+      }
+    }
+    imports.push({ from: spec, names, namespace });
+    deps.add(spec);
+    return '';
+  });
+  code = code.replace(REEXPORT_RE, (all, list, spec) => {
+    const names = list.split(',').map((s) => s.trim()).filter(Boolean).map((t) => {
+      const as = t.split(/\s+as\s+/);
+      return as.length === 2 ? { imported: as[0].trim(), local: as[1].trim() } : { imported: t, local: t };
+    });
+    reexports.push({ from: spec, names });
+    deps.add(spec);
+    return '';
+  });
+  code = code.replace(EXPORT_LIST_RE, (all, list) => {
+    for (const part of list.split(',')) {
+      const t = part.trim();
+      if (!t) continue;
+      const as = t.split(/\s+as\s+/);
+      // export { local as exported }
+      if (as.length === 2) exports.set(as[1].trim(), as[0].trim());
+      else exports.set(t, t);
+    }
+    return '';
+  });
+  // export const/let/var/function/class/async function: drop the keyword,
+  // remember the declared names (a declaration can bind several names).
+  code = code.replace(/^[ \t]*export[ \t]+((?:async[ \t]+)?(?:function\*?|class|const|let|var)\b)/gm, (all, kw) => {
+    return kw;
+  });
+  // Collect declared names from the original source, where `export` is still
+  // in front, so that only exported declarations are recorded.
+  const decl = /^[ \t]*export[ \t]+(?:async[ \t]+)?(?:function\*?|class)\s+([A-Za-z_$][\w$]*)/gm;
+  for (const m of source.matchAll(decl)) exports.set(m[1], m[1]);
+  const listDecl = /^[ \t]*export[ \t]+(?:const|let|var)[ \t]+([^=;\n]+?)[ \t]*(?:=|;|$)/gm;
+  for (const m of source.matchAll(listDecl)) {
+    // Only simple identifiers are supported (no destructuring).
+    for (const name of m[1].split(',')) {
+      const n = name.trim();
+      if (!/^[A-Za-z_$][\w$]*$/.test(n)) fail(`${id}: unsupported declaration form: export ${m[0].trim()}`);
+      exports.set(n, n);
+    }
+  }
+  if (/^[ \t]*(?:import|export)\b/m.test(code)) fail(`${id}: leftover import/export syntax`);
+  return { id, imports, reexports, exports, deps, code };
+}
+
+// Absolute path of `spec` imported from the module at `fromFile`.
+export function resolveImport(fromFile, spec) {
+  if (!spec.startsWith('.')) fail(`only relative imports are supported, got ${spec}`);
+  return resolve(dirname(fromFile), spec);
+}
+
+export async function bundle(entryRel = ENTRY) {
+  const entry = join(root, entryRel);
+  const modules = new Map(); // absolute path -> parsed module
+  const order = []; // evaluation order (dependencies first)
+  const seen = new Set();
+
+  async function load(file) {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = await readFile(file, 'utf8');
+    const mod = parse(relative(root, file).split(sep).join('/'), source);
+    modules.set(file, mod);
+    for (const spec of mod.deps) {
+      await load(resolveImport(file, spec));
+    }
+    order.push(file);
+  }
+  await load(entry);
+
+  // Each module becomes a function returning its exports. Dependents read
+  // them through the registry object at call time (live bindings: a const
+  // declared later in the bundle is seen with its final value when used).
+  const parts = [];
+  for (const file of order) {
+    const mod = modules.get(file);
+    const out = [];
+    out.push(`// ---- ${mod.id} ----`);
+    out.push(`__defs[${JSON.stringify(modKey(file))}] = function () {`);
+    for (const imp of mod.imports) {
+      const from = resolve(dirname(file), imp.from);
+      const target = modules.get(from);
+      if (imp.namespace) {
+        out.push(`const ${imp.namespace} = __req(${JSON.stringify(modKey(from))});`);
+      }
+      for (const { imported, local } of imp.names) {
+        if (!target.exports.has(imported)) fail(`${mod.id}: ${imp.from} does not export ${imported}`);
+        out.push(`const ${local} = __req(${JSON.stringify(modKey(from))}).${target.exports.get(imported)};`);
+      }
+    }
+    out.push(mod.code);
+    const exp = [];
+    for (const [exported, local] of mod.exports) {
+      exp.push(`${JSON.stringify(exported)}: ${local}`);
+    }
+    for (const re of mod.reexports) {
+      const from = resolve(dirname(file), re.from);
+      const target = modules.get(from);
+      for (const { imported, local } of re.names) {
+        if (!target.exports.has(imported)) fail(`${mod.id}: ${re.from} does not export ${imported}`);
+        exp.push(`${JSON.stringify(local)}: __req(${JSON.stringify(modKey(from))}).${target.exports.get(imported)}`);
+      }
+    }
+    out.push(`return { ${exp.join(', ')} };`);
+    out.push('};');
+    parts.push(out.join('\n'));
+  }
+
+  return { code: parts.join('\n'), order, modules };
+}
+
+function modKey(file) {
+  return relative(root, file).split(sep).join('/');
+}
+
+function shortId(id) {
+  return id.replace(/^src\//, '').replace(/\.js$/, '').replace(/[^A-Za-z0-9]+/g, '_');
+}
+
+
+async function walk(dir) {
+  const out = [];
+  for (const e of await readdir(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) out.push(...(await walk(p)));
+    else out.push(p);
+  }
+return out;
+}
+
+async function main() {
+  const { code, order } = await bundle();
+  await rm(dist, { recursive: true, force: true });
+  await mkdir(dist, { recursive: true });
+
+  const files = order.map((file) => modKey(file));
+  const final = `// Hexapolis — built ${new Date().toISOString().slice(0, 10)} from src/ by tools/build.js. Do not edit.
+// One classic script: every ES module of the game, each in its own scope,
+// evaluated once and in dependency order (dependencies first).
+(function () {
+'use strict';
+const __defs = Object.create(null);
+const __cache = Object.create(null);
+// Returns a module's exports, running the module the first time it is asked for.
+function __req(key) {
+  if (__cache[key]) return __cache[key];
+  const exports = {};
+  __cache[key] = exports; // a module asked for again while it runs gets this
+  const made = __defs[key]();
+  if (made) Object.assign(exports, made);
+  return exports;
+}
+${code}
+__req(${JSON.stringify(modKey(join(root, ENTRY)))});
+})();
+`;
+  await writeFile(join(dist, 'app.js'), final);
+
+  // The page: the same document, pointing at the bundle.
+  let html = await readFile(join(root, 'index.html'), 'utf8');
+  const tag = /<script type="module" src="src\/main\.js"><\/script>/;
+  if (!tag.test(html)) fail('index.html: module script tag not found');
+  html = html.replace(tag, '<script src="app.js" defer></script>');
+  if (/src="src\//.test(html) || /href="(?!data:)/.test(html.replace(/href="styles\/main.css"/, ''))) fail('index.html: unexpected external reference');
+  await writeFile(join(dist, 'index.html'), html);
+
+  // The stylesheet.
+  await mkdir(join(dist, 'styles'), { recursive: true });
+  await writeFile(join(dist, 'styles', 'main.css'), await readFile(join(root, 'styles', 'main.css')));
+
+  const kb = (n) => (n / 1024).toFixed(0) + ' KB';
+  const sizes = await Promise.all(['index.html', 'app.js', 'styles/main.css'].map(async (f) => [f, (await stat(join(dist, f))).size]));
+  console.log(`build: ${order.length} modules -> dist/ (${sizes.map(([f, n]) => `${f} ${kb(n)}`).join(', ')})`);
+  console.log('serve it:  npx serve dist   or   python3 -m http.server -d dist   or   open dist/index.html');
+}
+
+// Run when started as a script (npm run build), not when imported by a test.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((e) => fail(e.stack || String(e)));
+}

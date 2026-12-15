@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { bundle, resolveImport } from '../tools/build.js';
+import { resolve, dirname } from 'node:path';
+
+// The bundler turns the game's ES modules into one classic script. These
+// checks pin what the smoke check on dist/ relies on: every module is
+// present once, in dependency order, and no module syntax is left.
+
+const built = await bundle();
+
+test('the bundle holds every module of the game once, dependencies first', () => {
+  assert.equal(built.order.length, built.modules.size);
+  assert.equal(new Set(built.order).size, built.order.length, 'no module twice');
+  assert.equal(built.modules.get(built.order.at(-1)).id, 'src/main.js', 'the entry runs last');
+  // A dependency comes before the module that imports it.
+  for (const file of built.order) {
+    const mod = built.modules.get(file);
+    for (const dep of mod.deps) {
+      const at = built.order.indexOf(resolveImport(file, dep));
+      assert.ok(at >= 0 && at < built.order.indexOf(file), `${mod.id}: ${dep} comes first`);
+    }
+  }
+});
+
+test('the bundle is a classic script: no import or export syntax left', () => {
+  const code = built.code;
+  for (const line of code.split('\n')) {
+    assert.ok(!/^\s*(import|export)\b/.test(line), 'module syntax left: ' + line.slice(0, 80));
+  }
+  assert.ok(code.includes('__req("src/sim/core.js").ZONE'), 'imports read through the registry');
+});
+
+test('the bundle keeps each module in its own scope', () => {
+  // Private helpers with the same name in several modules stay separate:
+  // each module body is its own function, so a name declared in two of them
+  // never meets. tiles.js and scene.js both declare `diamondPath` and
+  // `inMap`; lowpoly.js, tiles.js and scene.js all declare `HW`.
+  const code = built.code;
+  const decls = (name) => (code.match(new RegExp(`^(?:const|let|var|function|class) ${name}\\b`, 'gm')) || []).length;
+  assert.equal(decls('diamondPath'), 2, 'diamondPath: one per module that declares it');
+  assert.equal(decls('HW'), 3, 'HW: one per module that declares it');
+  const bodies = (code.match(/^__defs\["([^"]+)"\] = function \(\) \{$/gm) || []).length;
+  assert.equal(bodies, built.order.length, 'every module is wrapped in its own function');
+});
+
+test('every imported name exists in the module it comes from', () => {
+  // The bundler fails the build on a missing export; the same walk here
+  // keeps that promise testable without a browser.
+  for (const file of built.order) {
+    const mod = built.modules.get(file);
+    const check = (spec, names) => {
+      const target = built.modules.get(resolveImport(file, spec));
+      assert.ok(target, `${mod.id}: import of ${spec} resolved`);
+      for (const { imported } of names) {
+        assert.ok(target.exports.has(imported), `${mod.id}: ${spec} exports ${imported}`);
+      }
+    };
+    for (const imp of mod.imports) check(imp.from, imp.names);
+    for (const re of mod.reexports) check(re.from, re.names);
+  }
+});
