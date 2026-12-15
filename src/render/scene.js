@@ -553,6 +553,9 @@ export class Scene {
     // around a lot, shores toward the water).
     if (this._draw.setMap) this._draw.setMap(city);
     const water = city.water || null;
+    // Which pipes carry water (see the WATER RULE in city.js); a city
+    // without the grid shows every pipe as live.
+    const waterLive = city.waterLive || null;
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
     for (let ty = ty0; ty <= ty1; ty++) {
@@ -565,7 +568,8 @@ export class Scene {
         this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
           Scene._roadNeighbors(road, tx, ty));
         if (water && water[i] && this._draw.drawPipe) {
-          this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i], this.pipeToolActive);
+          const live = !waterLive || !!waterLive[i];
+          this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i], this.pipeToolActive, live);
           // A pipe under the street shows as a flush cover; the lane markings
           // stay on top of it.
           if (road[i] && this._draw.drawRoadMarks) this._draw.drawRoadMarks(ctx, sx, sy, Scene._roadNeighbors(road, tx, ty));

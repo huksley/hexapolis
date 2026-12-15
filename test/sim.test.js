@@ -696,8 +696,9 @@ test('a water shortage names the cause: towers without power, or no spare water'
   assert.match(note, /towers have no power/i);
   assert.match(note, /plant|turbine/i);
 
-  // The same city with the tower inside the reach, and more homes than its
-  // water: the note asks for spare water.
+  // The same city with the tower inside the reach and a pipe beside it (so
+  // its water can flow), and more homes than its water: the note asks for
+  // spare water.
   const g2 = blankGame(7);
   g2.bus = new EventBus();
   const a2 = [];
@@ -706,6 +707,7 @@ test('a water shortage names the cause: towers without power, or no spare water'
   c2.funds = 50000;
   assert.ok(placeBuilding(c2, 'coal', CX - 12, CY));
   assert.ok(placeBuilding(c2, 'watertower', CX + 1, CY));
+  assert.ok(g2.layPipeLine(CX + 1, CY + 1, CX + 1, CY + 1), 'a pipe beside the tower');
   for (let k = 0; k < 70; k++) assert.ok(placeBuilding(c2, 'house', CX + 2 + (k % 20), CY + 1 + ((k / 20) | 0)), `house ${k}`);
   runDays(g2, 1);
   assert.equal(c2.buildings.find((b) => b.type === 'watertower').powered, true, 'the tower has power');
@@ -1593,3 +1595,68 @@ test('shops and industry grow in zones painted on the downtown start', () => {
 function touchesRoad(city, x, y) {
   return [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => inBounds(x + dx, y + dy) && city.road[idx(x + dx, y + dy)]);
 }
+
+// A water tower that cannot work looks like one that does (its supply counts
+// either way), so "another tower changes nothing" reads as a bug. The game
+// says at once which of the two things a tower needs is missing.
+const towerCity = () => {
+  const game = new Game({ seed: 7, starter: false, bus: new EventBus() });
+  buildDowntown(game.city);
+  const toasts = [];
+  game.bus.on('toast', (p) => toasts.push(p.text));
+  return { game, city: game.city, toasts };
+};
+const freeTile = (c, x, y) => {
+  const i = idx(x, y);
+  return !c.footprint[i] && !c.road[i] && !c.zone[i] && !c.water[i] && c.terrain[i] !== TILE.WATER;
+};
+const besidePipe = (c, x, y) => [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dx, dy]) => inBounds(x + dx, y + dy) && c.water[idx(x + dx, y + dy)]);
+
+test('a water tower placed with no pipe beside it says so: its supply counts but no pipe comes alive', () => {
+  const { city: c } = towerCity();
+  let noPipe = null, good = null;
+  for (let y = 1; y < MAP_H - 1 && !(noPipe && good); y++) {
+    for (let x = 1; x < MAP_W - 1; x++) {
+      if (!freeTile(c, x, y) || !c.powerCover[idx(x, y)]) continue; // inside a plant's reach
+      if (!besidePipe(c, x, y) && !noPipe) noPipe = [x, y];
+      if (besidePipe(c, x, y) && !good) good = [x, y];
+    }
+  }
+  assert.ok(noPipe && good, 'the start has a free lot inside the power reach with no pipe beside it, and one with a pipe');
+  const liveBefore = count(c.waterLive), supplyBefore = c.waterSupply.supply;
+
+  const dry = towerCity();
+  assert.equal(dry.game.placeBuilding('watertower', noPipe[0], noPipe[1]), true);
+  assert.equal(dry.toasts.length, 1, 'one message, right after placing it');
+  assert.match(dry.toasts[0], /No pipe touches this water tower/);
+  assert.equal(dry.city.waterSupply.supply, supplyBefore + 60, 'the tower still counts as supply: that is what makes it look working');
+  // Only the tower's own tile is marked live; no pipe comes alive.
+  const towerTile = idx(noPipe[0], noPipe[1]);
+  assert.equal(count(dry.city.waterLive) - dry.city.waterLive[towerTile], liveBefore, 'and no pipe comes alive');
+
+  const fine = towerCity();
+  assert.equal(fine.game.placeBuilding('watertower', good[0], good[1]), true);
+  assert.deepEqual(fine.toasts, [], 'a tower with power beside a pipe needs no warning');
+});
+
+test('a water tower placed outside every power plant\'s reach says that it has no power', () => {
+  // An empty map has no power at all.
+  const game = new Game({ seed: 7, starter: false, bus: new EventBus() });
+  const toasts = [];
+  game.bus.on('toast', (p) => toasts.push(p.text));
+  assert.equal(game.placeBuilding('watertower', MAP_W / 2, MAP_H / 2), true);
+  assert.equal(toasts.length, 1);
+  assert.match(toasts[0], /no power, so it pumps nothing/);
+  assert.equal(game.city.waterSupply.supply, 0, 'an unpowered tower supplies nothing');
+});
+
+test('a water shortage names it when the towers have power but no pipe touches them', () => {
+  const { game, city: c } = towerCity();
+  c.water.fill(0); // the pipes are gone, the towers still stand
+  recompute(c);
+  const alerts = [];
+  game.bus.on('alert', (p) => alerts.push(p.text));
+  runDays(game, 1);
+  assert.ok(alerts.some((t) => /No pipe touches a working water tower/.test(t)), alerts.join(' | '));
+  assert.ok(c.buildings.some((b) => b.type === 'watertower' && b.powered), 'the towers still have power: the pipes are what is missing');
+});

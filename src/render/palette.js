@@ -26,6 +26,7 @@ export const PALETTE = Object.freeze({
   windowLit: '#ffd98a', windowDark: '#3a4b63',
   steel: '#aeb6bf', steelDark: '#8a929b',
   pipeGlow: '#bfe9ff', pipeGlowEdge: '#e6f6ff', // pipe network outlined while the pipe tool is selected
+  pipeDry: '#e2a86e', pipeDryEdge: '#f6dfc0', // the outline of a pipe that carries no water
   gold: '#e3b94f', goldDark: '#bf9637',
   copper: '#5fa58c', copperDark: '#4a8672',
   foliage: '#4f9f4a', foliageDark: '#3d8a3d', foliageLight: '#6fbf5e', trunk: '#7a5539',

@@ -16,7 +16,7 @@ import {
   LANDMARKS, UNLOCKS,
 } from './core.js';
 import {
-  createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName,
+  createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName, waterNeed,
   lockedReason, landmarkUnlocked,
 } from './city.js';
 import { TrafficSystem } from './traffic.js';
@@ -79,6 +79,32 @@ export function placementMessage(problem, spec) {
     case 'edge': return `${name} does not fit at the edge of the map.`;
     default: return `${name} cannot be built there.`;
   }
+}
+
+// Does a pipe tile lie side by side with this lot? Water leaves a water
+// tower only through a pipe next to its footprint (the WATER RULE in
+// city.js); the corners of the lot do not count, and neither does a pipe
+// farther away.
+function touchesPipe(city, b) {
+  for (let ty = b.y - 1; ty <= b.y + b.h; ty++) {
+    const insideY = ty >= b.y && ty < b.y + b.h;
+    for (let tx = b.x - 1; tx <= b.x + b.w; tx++) {
+      if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) continue;
+      const insideX = tx >= b.x && tx < b.x + b.w;
+      if (insideX === insideY) continue; // inside the lot, or a corner tile
+      if (city.water[ty * MAP_W + tx]) return true;
+    }
+  }
+  return false;
+}
+
+// Why a water tower pumps nothing, as a line for the player; null when it
+// works. A tower needs power of its own and a pipe beside its lot.
+export function towerProblem(city, b) {
+  if (b.abandoned) return null;
+  if (!b.powered) return 'This water tower has no power, so it pumps nothing. Build a wind turbine or a power plant within its reach.';
+  if (!touchesPipe(city, b)) return 'No pipe touches this water tower, so its water cannot flow. Lay a pipe on a tile beside it.';
+  return null;
 }
 
 export class Game {
@@ -190,16 +216,23 @@ export class Game {
     if (c.power.demand > c.power.supply) {
       this._alertOnce('power', `Power shortage: demand ${c.power.demand} exceeds supply ${c.power.supply}. Zones stop growing without spare power: build a power plant.`, 'warn');
     }
-    if (c.waterSupply.demand > c.waterSupply.supply) {
-      // A tower pumps only with power of its own: say so when the towers are
-      // there but dry, or the player builds another one just as far from the
-      // plants and nothing changes.
-      const towers = c.buildings.filter((b) => b.type === 'watertower' && !b.abandoned);
-      if (towers.length && !towers.some((b) => b.powered)) {
+    // A tower pumps only with power of its own, and its water leaves only
+    // through a pipe beside its lot. A tower that lacks either still counts
+    // as supply, so the figures can look healthy while every building is
+    // dry: when someone is dry and no tower pumps into a pipe, say which of
+    // the two is missing (the player would otherwise build more towers and
+    // see nothing change).
+    const towers = c.buildings.filter((b) => b.type === 'watertower' && !b.abandoned);
+    const pumping = towers.filter((b) => towerProblem(c, b) === null);
+    const someoneDry = c.buildings.some((b) => !b.abandoned && waterNeed(b) > 0 && !b.watered);
+    if (towers.length && pumping.length === 0 && someoneDry) {
+      if (!towers.some((b) => b.powered)) {
         this._alertOnce('water', `Water towers have no power: demand ${c.waterSupply.demand}, supply ${c.waterSupply.supply}. A tower pumps only inside a power plant's reach: build a plant or a wind turbine near it.`, 'warn');
       } else {
-        this._alertOnce('water', `Water shortage: demand ${c.waterSupply.demand} exceeds supply ${c.waterSupply.supply}. Zones stop growing without spare water: build a water tower within power's reach, with pipes to the zones.`, 'warn');
+        this._alertOnce('water', `No pipe touches a working water tower: supply ${c.waterSupply.supply}, demand ${c.waterSupply.demand}, but water leaves a tower only through a pipe beside it. Lay a pipe next to a tower and on to the zones.`, 'warn');
       }
+    } else if (c.waterSupply.demand > c.waterSupply.supply) {
+      this._alertOnce('water', `Water shortage: demand ${c.waterSupply.demand} exceeds supply ${c.waterSupply.supply}. Zones stop growing without spare water: build a water tower within power's reach, with pipes to the zones.`, 'warn');
     }
   }
 
@@ -315,6 +348,12 @@ export class Game {
     city.funds -= spec.cost;
     recompute(city);
     this._emit('built', { type, x, y });
+    // A water tower that cannot work looks the same as one that does (its
+    // supply counts either way), so say at once why it pumps nothing.
+    if (spec.kind === 'water') {
+      const problem = towerProblem(city, b);
+      if (problem) this._emit('toast', { text: problem, level: 'warn' });
+    }
     this._checkUnlocks(); // a landmark may complete the condition for the next one
     return true;
   }

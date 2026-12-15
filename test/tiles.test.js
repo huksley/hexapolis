@@ -221,6 +221,23 @@ test('with the pipe tool selected the network is outlined, over its covers too',
   assert.ok(Math.max(...xs) >= 16 && Math.min(...xs) <= -16, `the band runs to both edges of the tile (${Math.min(...xs)}..${Math.max(...xs)})`);
 });
 
+test('a dry pipe is outlined in warm colours: the same shapes as the live outline', () => {
+  reset();
+  const live = pipeHighlightShapes(), dry = pipeHighlightShapes(false);
+  assert.equal(dry.length, 16, 'one dry highlight per neighbour mask');
+  for (let mask = 0; mask < 16; mask++) {
+    assert.deepEqual(dry[mask].flatMap((f) => f.loops), live[mask].flatMap((f) => f.loops), `mask ${mask}: the same shapes`);
+    assert.ok(dry[mask].every((f) => f.colour === C.pipeDry || f.colour === C.pipeDryEdge || isShadeOfOne(f.colour, [C.pipeDry, C.pipeDryEdge])), `mask ${mask}: the two dry colours and their shades`);
+    // Painted: live unless the tile is known to be dry.
+    const wet = recordingCtx(), parched = recordingCtx();
+    drawPipe(wet, 200, 160, mask, false, true);
+    drawPipe(parched, 200, 160, mask, false, true, false);
+    assert.deepEqual(wet.fills.slice(-live[mask].length).map((f) => f.colour), live[mask].map((f) => f.colour), `mask ${mask}: live by default`);
+    assert.deepEqual(parched.fills.slice(-dry[mask].length).map((f) => f.colour), dry[mask].map((f) => f.colour), `mask ${mask}: dry on request`);
+    allPalette(parched, `dry pipe highlight ${mask}`);
+  }
+});
+
 test('the pipe contact shadow comes with the detail level only', () => {
   setDetail(true);
   const withShadow = pipeShapes()[5].filter((f) => f.colour.startsWith('rgba(20,30,50,')).length;
