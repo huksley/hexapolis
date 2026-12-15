@@ -289,6 +289,7 @@ export function createCity(seed = 1, { starter = true } = {}) {
     terrain,
     zone: new Uint8Array(N),
     road: new Uint8Array(N),
+    bridge: new Uint8Array(N),          // 1 on a water tile that carries a bridge deck (road is 1 there too)
     water: new Uint8Array(N),           // 1 where a water pipe exists
     footprint: new Int32Array(N),
     powerCover: new Uint8Array(N),

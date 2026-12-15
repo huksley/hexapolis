@@ -34,7 +34,7 @@ function storage() {
 }
 
 // City fields that are typed arrays; saved as plain arrays.
-const ARRAYS = ['terrain', 'zone', 'road', 'water', 'footprint', 'powerCover', 'waterCover', 'waterLive', 'parkCover', 'landValue', 'pollution'];
+const ARRAYS = ['terrain', 'zone', 'road', 'bridge', 'water', 'footprint', 'powerCover', 'waterCover', 'waterLive', 'parkCover', 'landValue', 'pollution'];
 const SERVICE_KEYS = ['fire', 'police', 'school', 'health'];
 
 export function serializeCity(city) {
@@ -64,6 +64,7 @@ export function applySave(city, data) {
     else city[key] = a.slice();
   };
   put('terrain'); put('zone', Uint8Array); put('road', Uint8Array); put('water', Uint8Array);
+  put('bridge', Uint8Array); // saves from before bridges have none: the grid stays empty
   put('footprint', Int32Array); put('powerCover', Uint8Array); put('waterCover', Uint8Array);
   put('waterLive', Uint8Array); put('parkCover', Uint8Array);
   city.landValue.set(Float32Array.from(data.landValue));

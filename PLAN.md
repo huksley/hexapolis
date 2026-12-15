@@ -17,6 +17,7 @@ node tools/smoke.js http://localhost:$PORT/   # smoke check against another port
 ```
 
 ## Status
+- [ ] bridges: road dragged straight across water makes a bridge (perpendicular, 2 empty tiles on each bank); deck, railings and piers drawn; traffic crosses
 
 One line per deliverable; ticked only when merged and checked on main.
 
@@ -150,6 +151,26 @@ water, jobs, population, land value), `monthlyBudget(city, report)`.
     .buildRoadLine(x0, y0, x1, y1)     .placeBuilding(type, x, y)
     .bulldozeRect(x, y, w, h)          // all return true if applied
     .setSpeed(n)  .togglePause()       .traffic  (TrafficSystem)
+
+### Bridges (src/sim/city.js, game.js; src/render/tiles.js, scene.js)
+
+A bridge is a road over water, built with the Road tool: drag a straight
+line (horizontal or vertical) from one bank across the water to the other.
+
+    city.bridge[MAP_W*MAP_H]  (Uint8)  1 on a water tile that carries a bridge deck
+    city.road[i] is 1 on a bridge tile too, so traffic, growth and bulldoze
+    treat it as a road; terrain stays 'water'. BRIDGE_COST per bridge tile.
+
+Rules (game.buildRoadLine, refused as a whole with a message):
+  - the line is straight across the water (perpendicular to the river); a
+    line that runs along the river or crosses it diagonally gets no bridge;
+  - the water tiles on the line form a run with land on both sides;
+  - the two land tiles on each bank along the line are empty: nothing built
+    (road, pipe, building) and nothing zoned. Build the bridge first, then
+    connect roads to its ends.
+Renderer: a bridge tile draws the water and then a deck with road markings,
+railings on both sides and piers in the water, joined to the land road at
+its ends; agents on a bridge tile are lifted by the deck height.
 
 ### Traffic (src/sim/traffic.js)
 

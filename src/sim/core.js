@@ -141,6 +141,7 @@ export const ZONE_COST = Object.freeze({
   [ZONE.INDUSTRIAL]: 100,
 });
 export const ROAD_COST = 10;
+export const BRIDGE_COST = 80;      // per water tile of a bridge (road tool dragged straight across water)
 export const PIPE_COST = 5;       // per new water pipe tile (game.layPipeLine)
 export const BULLDOZE_COST = 5;
 export const POWER_RADIUS = 10; // default coverage radius when catalog omits it
