@@ -446,9 +446,14 @@ export class Scene {
   // model marks the party wall between them. Density 1 only: a house beside
   // an apartment keeps its own outline.
   // Bits 1 N, 2 E, 4 S, 8 W: water next to the tile (x, y).
+  // Water sides of a tile as a mask for the shore models: 1 N, 2 E, 4 S,
+  // 8 W. Bit 16 says a pier joins on the W/E axis and 32 on the N/S axis,
+  // so the promenade leaves a gap in its railing at the pier's stair.
   static _waterSides(city, x, y) {
     const t = (tx, ty) => tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && city.terrain[ty * MAP_W + tx] === TILE.WATER;
-    return (t(x, y - 1) ? 1 : 0) | (t(x + 1, y) ? 2 : 0) | (t(x, y + 1) ? 4 : 0) | (t(x - 1, y) ? 8 : 0);
+    const pier = (tx, ty) => { const b = cityMod.buildingAt(city, tx, ty); return !!b && b.type === 'pier'; };
+    return (t(x, y - 1) ? 1 : 0) | (t(x + 1, y) ? 2 : 0) | (t(x, y + 1) ? 4 : 0) | (t(x - 1, y) ? 8 : 0)
+      | (pier(x - 1, y) || pier(x + 1, y) ? 16 : 0) | (pier(x, y - 1) || pier(x, y + 1) ? 32 : 0);
   }
 
   joinedSides(city, b) {
