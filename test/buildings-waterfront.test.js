@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { BUILDINGS } from '../src/sim/core.js';
 import { PALETTE_COLORS } from '../src/render/palette.js';
 import { buildModel, compile, drawBuilding, drawBuildingGlow } from '../src/render/buildings.js';
+import { hash01 } from '../src/render/lowpoly.js';
 
 function recordingCtx() {
   const fills = [];
@@ -257,8 +258,15 @@ test('the waterfront models are solid (no holes) and keep their glow at night', 
 test('drawBuilding hands shore and parity on to the shore models', () => {
   // What the scene hands drawBuilding, and the model built from those exact
   // values: the painted faces must be the model's faces, face for face.
+  // drawBuilding picks the variant from the tile (variantOf), so the models
+  // compared below must be built for the same variant.
+  const variantOf = (b) => {
+    const n = Math.imul((b.x | 0) + 11, 73856093) ^ Math.imul((b.y | 0) + 7, 19349663) ^ Math.imul((b.id | 0) + 1, 83492791);
+    return Math.floor(hash01(n) * 6);
+  };
   for (const type of ['promenade', 'pier']) {
     const b = record(type, 1, 1);
+    const variant = variantOf(b);
     const paintOf = (opts) => {
       const ctx = recordingCtx();
       drawBuilding(ctx, 0, 0, b, { time: 0, zoom: 2, detail: true, ...opts });
@@ -270,14 +278,14 @@ test('drawBuilding hands shore and parity on to the shore models', () => {
       const painted = paintOf({ shore, parity });
       // the model built for these values, through buildModel (same route as
       // drawBuilding): same compiled faces, so same painted colours
-      const built = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, shore, parity }).mesh);
+      const built = compile(buildModel(b, { variant, detail: true, time: 0, joined: 0, shore, parity }).mesh);
       const modelColours = built.map((f) => f.colour);
       const paintedColours = painted.filter((f) => Array.isArray(f[1]) && f[1].length >= 3 && !String(f[0]).startsWith('rgba')).map((f) => f[0]);
       // paint() merges consecutive faces of one colour into one fill, so
       // compare colour runs, not single faces
       const runs = (arr) => arr.filter((c, i) => i === 0 || arr[i - 1] !== c);
       assert.deepEqual(runs(paintedColours), runs(modelColours), `${type} shore=${shore} parity=${parity}: paints the model built for those values`);
-      const previewBuilt = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, shore: 0, parity: 0 }).mesh);
+      const previewBuilt = compile(buildModel(b, { variant, detail: true, time: 0, joined: 0, shore: 0, parity: 0 }).mesh);
       if (JSON.stringify(built) !== JSON.stringify(previewBuilt)) {
         assert.notEqual(JSON.stringify(painted), JSON.stringify(preview), `${type} shore=${shore} parity=${parity}: differs from the preview`);
       }
@@ -285,7 +293,7 @@ test('drawBuilding hands shore and parity on to the shore models', () => {
       // faces as the glow mesh built for exactly these values, or none.
       const ctx = recordingCtx();
       drawBuildingGlow(ctx, 0, 0, b, { night: 1, time: 0, zoom: 2, detail: true, shore, parity });
-      const glowBuilt = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, glow: true, shore, parity }).mesh);
+      const glowBuilt = compile(buildModel(b, { variant, detail: true, time: 0, joined: 0, glow: true, shore, parity }).mesh);
       const lit = (faces) => faces.filter((f) => f.colour === '#ffd98a').length;
       const paintedLit = ctx.fills.filter((f) => f[0] === '#ffd98a').length;
       assert.equal(paintedLit > 0, lit(glowBuilt) > 0, `${type} shore=${shore} parity=${parity}: lamps light exactly when the glow mesh has them`);

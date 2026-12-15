@@ -208,7 +208,11 @@ Tile info (describeTile): `waterSide` of the building on the tile, and
 
 Renderer: buildings read `b.waterSide` for the side that gets the deck,
 balconies, shop front or dock. The promenade and the pier are drawn from
-the buildings list like the other park buildings.
+the buildings list like the other park buildings. The promenade's
+furniture varies per tile through the model's `variant` (0..5): a bench
+with a planter, a litter bin, a dog, a bicycle, a cafe table with a
+parasol, or a planter with a cafe table (no bench). The lamp stays on
+tiles of odd parity whatever the variant.
 
 ### Traffic (src/sim/traffic.js)
 

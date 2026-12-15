@@ -172,15 +172,65 @@ function planter(v, x, y, z) {
   v.cyl(x, y, 0.05, z + 0.07, 0.015, z + 0.16, 5, C.foliage);
 }
 
+// A litter bin: a dark steel drum with a lighter lid and a slot, small
+// enough to stand by a bench.
+function bin(v, x, y, z) {
+  v.cyl(x, y, 0.05, z, 0.055, z + 0.11, 8, RAIL);
+  v.cyl(x, y, 0.06, z + 0.11, 0.03, z + 0.135, 8, RAIL_LIGHT);
+  v.box(x - 0.025, y + 0.045, x + 0.025, y + 0.06, z + 0.075, z + 0.095, C.windowDark);
+}
+
+// A dog sitting by the railing: a small brown body, a head, two ears and
+// a tail. Tiny, so it reads as a silhouette at every zoom.
+function dog(v, x, y, z, face) {
+  const fur = C.brick, dark = C.brickShade;
+  const nx = face.nx, ny = face.ny; // the dog looks at the water
+  const along = (a) => (ny !== 0 ? [a, 0] : [0, a]); // along the railing
+  const [ax, ay] = along(1);
+  // body (sitting: taller than long), head above the water side, ears
+  v.box(x - 0.03, y - 0.03, x + 0.03, y + 0.03, z, z + 0.06, fur, { top: dark });
+  v.box(x + nx * 0.015 - 0.022, y + ny * 0.015 - 0.022, x + nx * 0.015 + 0.022, y + ny * 0.015 + 0.022, z + 0.06, z + 0.095, fur, { top: dark });
+  for (const s of [-1, 1]) v.box(x + ax * s * 0.018 - 0.007, y + ay * s * 0.018 - 0.007, x + ax * s * 0.018 + 0.007, y + ay * s * 0.018 + 0.007, z + 0.095, z + 0.112, dark);
+  // muzzle toward the water, tail up on the land side
+  v.box(x + nx * 0.038 - 0.012, y + ny * 0.038 - 0.012, x + nx * 0.038 + 0.012, y + ny * 0.038 + 0.012, z + 0.065, z + 0.085, dark);
+  v.box(x - nx * 0.04 - 0.008, y - ny * 0.04 - 0.008, x - nx * 0.04 + 0.008, y - ny * 0.04 + 0.008, z + 0.06, z + 0.1, fur);
+}
+
+// A bistro table with a parasol and two stools: a round top on a steel
+// leg, a striped canopy on a pole.
+function cafeTable(v, x, y, z) {
+  v.cyl(x, y, 0.012, z, 0.012, z + 0.07, 6, RAIL);
+  v.cyl(x, y, 0.075, z + 0.07, 0.075, z + 0.08, 10, C.wallWhite);
+  for (const s of [-1, 1]) v.cyl(x + s * 0.12, y, 0.03, z, 0.035, z + 0.045, 6, RAIL, { top: WOOD });
+  v.cyl(x, y, 0.008, z + 0.08, 0.008, z + 0.3, 5, RAIL);
+  v.cyl(x, y, 0.02, z + 0.29, 0.17, z + 0.22, 8, C.roofRed, { top: C.wallCream });
+}
+
+// A bicycle leaning on the railing: two wheels on the ground along the
+// railing, a frame between them and a handlebar.
+function bicycle(v, x, y, z, X) {
+  const r = 0.05, wheel = (cx, cy) => {
+    // a thin ring: an octagon of dark segments seen edge-on would vanish,
+    // so each wheel is a slim disc
+    v.cyl(cx, cy, r, z + r, r, z + r + 0.008, 10, C.windowDark, { phase: 0.3 });
+  };
+  const dx = X ? 0.13 : 0, dy = X ? 0 : 0.13;
+  wheel(x - dx, y - dy); wheel(x + dx, y + dy);
+  v.box(x - dx * 0.7 - 0.006, y - dy * 0.7 - 0.006, x + dx * 0.7 + 0.006, y + dy * 0.7 + 0.006, z + r + 0.012, z + r + 0.024, C.roofRed);
+  v.box(x + dx - 0.03, y + dy - 0.03, x + dx + 0.03, y + dy + 0.03, z + r + 0.04, z + r + 0.05, RAIL);
+}
+
 // -------------------------------------------------------------- promenade
 
 // The paved walk: the tile is a pavement slab with a darker edge band on
 // the land sides (none on the water sides, where the railing stands), a
 // railing along every water side, a lamp on tiles of parity 1, a bench
-// facing the water and planters. The paving reaches the tile edge
-// uniformly, so a row of promenades reads as one walk. With no water side
-// (the hover preview) the walk has its railing on the south side.
-export function promenadeModel(v, x0, y0, x1, y1, shore = 0, parity = 0) {
+// facing the water and planters. The variant (0..5, hashed from the tile)
+// adds a litter bin, a dog, a bicycle or a cafe table and moves them along
+// the walk, so a row of promenades never repeats one picture. The paving
+// reaches the tile edge uniformly, so a row reads as one walk. With no
+// water side (the hover preview) the walk has its railing on the south side.
+export function promenadeModel(v, x0, y0, x1, y1, shore = 0, parity = 0, variant = 0) {
   const e = EDGE, z = WALK_Z;
   const water = shore ? SIDES.filter((s) => has(shore, s.bit)) : [SIDES[2]];
   const land = SIDES.filter((s) => !water.includes(s));
@@ -209,22 +259,37 @@ export function promenadeModel(v, x0, y0, x1, y1, shore = 0, parity = 0) {
     if (s.ny !== 0) railing(v, 'x', c, -e + RAIL_IN, e - RAIL_IN, z, RAIL_H, RAIL_T, joins ? GAP : null);
     else railing(v, 'y', c, -e + RAIL_IN, e - RAIL_IN, z, RAIL_H, RAIL_T, joins ? GAP : null);
   }
-  // Furniture along the water: a bench facing the water (at one end of
-  // the walk on parity 0, at the other on parity 1), a lamp by the railing
-  // on parity 1 and a planter toward the land corner away from the camera.
+  // Furniture along the water. The parity keeps the rhythm of a row (a
+  // lamp by the railing on odd tiles, benches at alternating ends) and the
+  // variant (0..5, hashed from the tile) picks the extra piece and moves
+  // the small things along the walk, so a row never repeats one picture:
+  //   0 bench + planter        1 bench + litter bin
+  //   2 bench + dog            3 bench + bicycle
+  //   4 bench + cafe table     5 planter + cafe table (no bench)
   const face = water[0];
   const X = face.ny !== 0; // the water edge runs along x
   const place = (along, cross) => (X ? [along, cross * face.ny] : [cross * face.nx, along]);
-  const [bx, by] = place(parity ? 0.16 : -0.16, 0.14);
-  bench(v, bx, by, z, face);
-  const [px, py] = place(-0.3, -0.3);
+  const vr = variant % 6;
+  const end = parity ? 0.16 : -0.16; // the bench's end of the walk
+  if (vr !== 5) {
+    const [bx, by] = place(end, 0.14);
+    bench(v, bx, by, z, face);
+  }
+  // The planter sits toward the land corner away from the camera; on the
+  // benchless tile it stands where the bench would.
+  const [px, py] = place(vr === 5 ? end : -0.3, -0.3);
   planter(v, px, py, z);
+  const [ex, ey] = place(-end, 0.12); // the extra piece at the other end
+  if (vr === 1) bin(v, ex, ey, z);
+  else if (vr === 2) dog(v, ...place(-end * 0.6, 0.3), z, face);
+  else if (vr === 3) bicycle(v, ...place(-end * 0.5, 0.2), z, X);
+  else if (vr === 4 || vr === 5) cafeTable(v, ...place(-end * 0.7, -0.05), z);
   if (parity) {
     const [lx, ly] = place(-0.3, 0.3);
     lamp(v, lx, ly, z);
-    return z + Math.max(LAMP_TOP, PLANTER_TOP);
+    return z + Math.max(LAMP_TOP, vr === 4 || vr === 5 ? 0.3 : PLANTER_TOP);
   }
-  return z + PLANTER_TOP;
+  return z + (vr === 4 || vr === 5 ? 0.3 : PLANTER_TOP);
 }
 
 // ------------------------------------------------------------------- pier

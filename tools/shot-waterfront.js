@@ -47,10 +47,16 @@
   put('shop', SX, Y0 + 4, 1);
   put('warehouse', SX, Y0 + 5, 0, (v) => v % 3 !== 2);
   put('house', SX, Y0 + 7, 0, (v) => v % 3 !== 0);
-  for (let y = Y0 + 9; y < Y0 + 13; y++) if (!placeBuilding(c, 'promenade', SX, y)) throw new Error('promenade refused at ' + y);
+  // The promenade row shows all six variants of its furniture (variant 0..5
+  // from north to south), then a lamp tile of each, so the row never repeats.
+  const VARIANTS = [0, 1, 2, 3, 4, 5, 1, 3];
+  for (let i = 0; i < VARIANTS.length; i++) {
+    const b = put('promenade', SX, Y0 + 9 + i, 0, (v) => v === VARIANTS[i]);
+    if (variantOf(b) !== VARIANTS[i]) throw new Error('variant miss at ' + i + ': ' + variantOf(b));
+  }
   placeBuilding(c, 'pier', SX + 1, Y0 + 9);
   placeBuilding(c, 'pier', SX + 2, Y0 + 9);
-  placeBuilding(c, 'pier', SX + 1, Y0 + 12);
+  placeBuilding(c, 'pier', SX + 1, Y0 + 16);
   const s = g.scene;
   s.setZoom(3);
   s.centerOn(SX + 0.5, Y0 + 6.5);

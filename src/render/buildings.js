@@ -1569,7 +1569,7 @@ function civic(v, type, w, h, wall, roof, vr, time, o = {}) {
       return 0.65;
     }
     // Waterfront: the models live in shore.js (the shore bee's file).
-    case 'promenade': return promenadeModel(v, x0, y0, x1, y1, o.shore | 0, o.parity | 0);
+    case 'promenade': return promenadeModel(v, x0, y0, x1, y1, o.shore | 0, o.parity | 0, o.variant | 0);
     case 'pier': return pierModel(v, x0, y0, x1, y1, o.shore | 0, o.parity | 0);
     case 'wind': {
       // turbine: the blades turn with time (one model per 1/12 turn)

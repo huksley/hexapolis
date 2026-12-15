@@ -360,6 +360,45 @@ test('the models stay cheap', () => {
   }
 });
 
+test('the promenade varies along a row: six variants add a bin, a dog, a bicycle or a cafe table', () => {
+  const facesOf = (variant, parity) => buildModel(record('promenade'), { variant, detail: true, time: 0, joined: 0, shore: 4, parity }).mesh.faces;
+  // the sign of each extra piece: a colour or a height only it has
+  const has = {
+    bin: (fs) => fs.some((f) => paletteOf(f.colour) === 'windowDark' && f.points.every((p) => p.z > WALK_Z + 0.07 && p.z < WALK_Z + 0.1)),
+    dog: (fs) => fs.some((f) => paletteOf(f.colour) === 'brick' && f.points.some((p) => p.z > WALK_Z + 0.09)),
+    bicycle: (fs) => fs.some((f) => paletteOf(f.colour) === 'roofRed' && f.points.every((p) => p.z > WALK_Z + 0.06 && p.z < WALK_Z + 0.09)),
+    cafe: (fs) => fs.some((f) => paletteOf(f.colour) === 'roofRed' && f.points.some((p) => p.z > WALK_Z + 0.2)),
+    bench: (fs) => fs.some((f) => paletteOf(f.colour) === 'brickShade' && f.points.some((p) => p.z > WALK_Z + 0.09)), // the backrest
+    planter: (fs) => fs.some((f) => paletteOf(f.colour) === 'foliage'),
+  };
+  const expect = [
+    ['bench', 'planter'], ['bench', 'bin'], ['bench', 'dog'], ['bench', 'bicycle'], ['bench', 'cafe'], ['cafe'],
+  ];
+  for (const parity of [0, 1]) {
+    const seen = new Set();
+    for (let variant = 0; variant < 6; variant++) {
+      const fs = facesOf(variant, parity);
+      const found = Object.entries(has).filter(([, test]) => test(fs)).map(([name]) => name);
+      for (const name of expect[variant]) assert.ok(found.includes(name), `variant ${variant} parity ${parity}: has a ${name} (${found})`);
+      if (!expect[variant].includes('bench')) assert.ok(!found.includes('bench'), `variant ${variant} parity ${parity}: no bench`);
+      seen.add(found.sort().join('+'));
+      // every piece stays inside the tile
+      const bb = bounds(fs.filter((f) => f.points.some((p) => p.z > WALK_Z + 0.02)));
+      assert.ok(bb.x0 > -0.5 && bb.x1 < 0.5 && bb.y0 > -0.5 && bb.y1 < 0.5, `variant ${variant} parity ${parity}: inside the tile (${bb.x0}, ${bb.x1})`);
+    }
+    assert.equal(seen.size, 6, `parity ${parity}: six different pictures (${[...seen].join(' | ')})`);
+  }
+  // The lamp stays on the odd tiles whatever the variant.
+  for (let variant = 0; variant < 6; variant++) {
+    assert.ok(facesOf(variant, 1).some((f) => f.points.some((p) => p.z > WALK_Z + 0.3)), `variant ${variant}: a lamp on parity 1`);
+    assert.ok(!facesOf(variant, 0).some((f) => f.points.some((p) => p.z > WALK_Z + 0.3)), `variant ${variant}: no lamp on parity 0`);
+  }
+  // Each variant is a different model (the cache keys on the variant).
+  const shapes = new Set();
+  for (let variant = 0; variant < 6; variant++) shapes.add(JSON.stringify(facesOf(variant, 0)));
+  assert.equal(shapes.size, 6);
+});
+
 // --------------------------------------------------------- direct calls
 
 test('the model functions build into a kit mesh and return their top', () => {
