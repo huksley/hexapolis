@@ -144,6 +144,16 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   outline: 2px solid var(--hud-accent);
   outline-offset: 1px;
 }
+/* GitHub link beside the gear (top right). It carries .hud-btn, so it has
+   the gear's box, border, hover, press and focus ring; as a link with no
+   text of its own it only drops the padding (the 16px mark sits centred in
+   the square) and the browser's link colour and underline. */
+.hud-github {
+  padding: 0;
+  color: inherit;
+  text-decoration: none;
+}
+.hud-github svg { display: block; width: 16px; height: 16px; fill: currentColor; }
 
 /* ---------- Left toolbar ---------- */
 /* The left column holds the toolbar (top) and the data-view switcher

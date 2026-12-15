@@ -353,3 +353,24 @@ test('the day/night cycle is off by default, and a stored choice wins', () => {
   assert.equal('bogus' in s, false, 'unknown keys are dropped');
   assert.equal(loadSettings({ getItem: () => '{not json' }).dayNight, false, 'a broken record falls back');
 });
+
+test('the GitHub link sits right after the settings button and opens the repo in a safe new tab', () => {
+  // The top bar is built from the HUD's template (index.html only hosts
+  // #app), so the document order is the order of the template string.
+  const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  const gear = hud.indexOf('class="hud-btn hud-gear js-gear"');
+  assert.ok(gear >= 0, 'the settings button is in the template');
+  const start = hud.indexOf('<a class="hud-btn hud-github"');
+  assert.ok(start > gear, 'the GitHub link comes after the settings button');
+  const link = hud.slice(start, hud.indexOf('</a>', start));
+  assert.ok(link.includes('href="https://github.com/huksley/hexapolis"'), 'it points at the repository');
+  assert.ok(link.includes('target="_blank"'), 'it opens a new tab');
+  assert.match(link, /\brel="[^"]*\bnoopener\b/, 'rel noopener');
+  assert.match(link, /\brel="[^"]*\bnoreferrer\b/, 'rel noreferrer');
+  assert.ok(link.includes('aria-label="Hexapolis on GitHub"'), 'it is named for screen readers');
+  // The mark is a small inline SVG in one colour, not an image file.
+  assert.ok(link.includes('viewBox="0 0 16 16"'), 'a 16x16 viewBox');
+  assert.ok(link.includes('fill="currentColor"'), 'single colour: the text colour');
+  assert.ok(link.includes('aria-hidden="true"'), 'the mark is decoration; the label names the link');
+  assert.ok(!/<img\b/.test(link), 'no image file');
+});
