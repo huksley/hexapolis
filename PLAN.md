@@ -40,8 +40,8 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
 - [x] bridges: road dragged straight across water makes a bridge (perpendicular, two free tiles on each bank, a road counts as free); deck, railings and piers drawn; traffic crosses
 - [x] waterfront, sim: +25 land value on the water, +10 within two tiles; every building records the side it turns to the water; promenade and pier in the catalog with the WATER RULES; tile info says Waterfront (@queen)
-- [ ] waterfront, buildings: decks, balconies and shop fronts turned to the water; docks and cranes for industry (see docs/waterfront.md)
-- [ ] waterfront, shore: the promenade and the pier drawn (rows join into one boardwalk; the pier reuses the bridge deck)
+- [x] waterfront, buildings: decks, balconies and shop fronts turned to the water; docks and cranes for industry (see docs/waterfront.md) (@tinycove3)
+- [x] waterfront, shore: the promenade and the pier drawn (rows join into one boardwalk; the pier reuses the bridge deck) (@deftelk2)
 
 ## Art rework: low poly (replaces the pixel art)
 
