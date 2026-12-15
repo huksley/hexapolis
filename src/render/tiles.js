@@ -670,8 +670,57 @@ const DECK_T = 0.14; // slab thickness: its side wall shows above the water
 const RAIL_H = 0.14, RAIL_T = 0.03; // railing wall standing on the deck's edge
 const PIER_R = 0.11;
 const RAMP_A0 = 0.08; // the ramp starts this far behind the end tile's centre
-const RAMP_END_Z = 0.03; // height of the ramp's foot at the bank (the road)
+// and lands on the bank tile (the road the bridge joins), this far past the
+// end tile's centre, at the bank tile's centre: the climb is spread over
+// 0.92 of a tile (about 1 in 1.8) instead of a steep half tile, and the
+// drawn slope is the height function of the deck (bridgeLift), so a car
+// rides the ramp instead of stepping on and off it.
+export const RAMP_A1 = 1.0;
+const RAMP_END_Z = 0; // the ramp's foot sits on the road: no step onto it
 const RAMP_RAIL_H = 0.1; // railing height at the foot
+
+// Height of the ramp surface this far past the end tile's centre toward the
+// bank (0 = the tile centre, RAMP_A1 = the foot): full deck height up to
+// RAMP_A0, then a straight slope down to the road.
+function rampZ(d) {
+  const t = (d - RAMP_A0) / (RAMP_A1 - RAMP_A0);
+  return BRIDGE_DECK_Z + (RAMP_END_Z - BRIDGE_DECK_Z) * Math.max(0, Math.min(1, t));
+}
+
+// Height of the road surface above the ground at a map point (x, y in tile
+// units), in tile heights: the deck on a bridge tile, the slope on a ramp,
+// 0 on land. Vehicles and pedestrians are lifted by it, so they ride up the
+// ramps and stand on the deck. The ramps are those of the drawn deck: a ramp
+// leaves every open end of a run, down onto the bank tile.
+export function bridgeLift(city, x, y) {
+  if (!city || !city.bridge) return 0;
+  const tx = Math.floor(x), ty = Math.floor(y);
+  if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 0;
+  const at = ty * MAP_W + tx;
+  const on = (qx, qy) => qx >= 0 && qy >= 0 && qx < MAP_W && qy < MAP_H && city.bridge[qy * MAP_W + qx];
+  if (city.bridge[at]) {
+    // On an end tile: over the ramp when the point is past RAMP_A0 toward
+    // the open end. A crossing (bridge tiles on both axes) is flat.
+    const ew = on(tx + 1, ty) || on(tx - 1, ty), ns = on(tx, ty + 1) || on(tx, ty - 1);
+    if (ew && ns) return BRIDGE_DECK_Z;
+    // An open end (no bridge tile beyond it) has a ramp from RAMP_A0 past
+    // this tile's centre toward that end. A tile with neighbours on both
+    // sides along the run is flat deck.
+    for (const s of [1, -1]) {
+      if (ew ? on(tx + s, ty) : on(tx, ty + s)) continue;
+      const d = ((ew ? x - tx : y - ty) - 0.5) * s;
+      if (d > RAMP_A0) return rampZ(d);
+    }
+    return BRIDGE_DECK_Z;
+  }
+  // On land next to a bridge end: the ramp's foot when it reaches this far.
+  const R = RAMP_A1 - 0.5; // how far the ramp runs past the tile edge
+  if (on(tx + 1, ty)) { const d = 1.5 - (x - tx); if (d < RAMP_A1) return rampZ(d); }
+  if (on(tx - 1, ty)) { const d = 0.5 + (x - tx); if (d < RAMP_A1) return rampZ(d); }
+  if (on(tx, ty + 1)) { const d = 1.5 - (y - ty); if (d < RAMP_A1) return rampZ(d); }
+  if (on(tx, ty - 1)) { const d = 0.5 + (y - ty); if (d < RAMP_A1) return rampZ(d); }
+  return 0;
+}
 
 // The run's axes: `a` along it, `p` across it, as unit steps in tile units.
 function bridgeAxes(mask) {
@@ -728,14 +777,16 @@ function buildBridge(mask) {
     runBox(m, v, a0, -H, a1, H, zb, z, C.bridgeDeck, { top: C.bridgeDeck, left: C.bridgeWall, right: C.bridgeWallDark });
   }
   // Ramp on an end tile: the deck stays flat over the river half of the
-  // tile, then slopes down to the bank, where an abutment (a concrete block
-  // just above the road) carries its foot. Sloped asphalt top, concrete sides
-  // that taper with it, railings following the slope.
+  // tile, then slopes down onto the bank tile, where an abutment (a concrete
+  // block just above the road) carries its foot. Sloped asphalt top, concrete
+  // sides that taper with it, railings following the slope. The part of the
+  // ramp past the tile's edge is drawn apart (buildBridgeRampFoot), after
+  // the bank tile.
   for (const end of [0, 1]) {
     if (!ends[end] || crossing) continue;
     const s = end === 0 ? 1 : -1; // toward +a or -a
-    const ar = -RAMP_A0 * s, ae = 0.5 * s; // from the deck (full height) to the bank
-    const za = z, ze = RAMP_END_Z;
+    const ar = -RAMP_A0 * s, ae = 0.5 * s; // from the deck (full height) to the tile edge
+    const za = z, ze = rampZ(0.5);
     m.poly([bat(v, ar, -H, za), bat(v, ae, -H, ze), bat(v, ae, H, ze), bat(v, ar, H, za)], C.bridgeDeck);
     // The slab's side wall tapers from the deck's thickness to the abutment.
     for (const sgn of [-1, 1]) {
@@ -780,14 +831,60 @@ function buildBridgePosts(mask) {
   return bakeMesh(m);
 }
 
-const BRIDGES = [], BRIDGE_POSTS = [];
+// The foot of each ramp: the part past the end tile's edge, lying on the
+// bank tile (the road the bridge joins). Baked apart and painted after that
+// tile (the scene's second loop), so the road there does not cover it.
+function buildBridgeRampFoot(mask) {
+  const m = new Mesh();
+  const v = bridgeAxes(mask);
+  const z = BRIDGE_DECK_Z, zb = z - DECK_T, H = BRIDGE_HALF;
+  const ends = openEnds(mask);
+  const crossing = bridgeCrossing(mask);
+  for (const end of [0, 1]) {
+    if (!ends[end] || crossing) continue;
+    const s = end === 0 ? 1 : -1; // toward +a or -a
+    const ar = 0.5 * s, ae = RAMP_A1 * s; // from the tile edge to the foot
+    const za = rampZ(0.5), ze = RAMP_END_Z;
+    m.poly([bat(v, ar, -H, za), bat(v, ae, -H, ze), bat(v, ae, H, ze), bat(v, ar, H, za)], C.bridgeDeck);
+    // Abutment: the slab's wall, a low concrete block from the road up to
+    // the ramp, ending in a face at the foot.
+    for (const sgn of [-1, 1]) {
+      const c = H * sgn;
+      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, 0), bat(v, ar, c, zb)], sgn < 0 ? C.bridgeWall : C.bridgeWallDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+    }
+    m.face([bat(v, ae, -H, 0), bat(v, ae, H, 0), bat(v, ae, H, ze), bat(v, ae, -H, ze)], C.bridgeWallDark, { x: v.ax * s, y: v.ay * s, z: 0 });
+    // Railing down to the foot: a sloped wall on each side.
+    for (const sgn of [-1, 1]) {
+      const c = H * sgn, ci = c - sgn * RAIL_T;
+      m.poly([bat(v, ar, c, za + RAMP_RAIL_H), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAMP_RAIL_H)], C.bridgeRailLight);
+      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ar, c, za + RAMP_RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+      m.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAMP_RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
+      // A post at the foot.
+      const c0 = Math.min(ci, c), c1 = Math.max(ci, c);
+      runBox(m, v, ae - 0.02 * s, c0 - 0.01, ae + 0.02 * s, c1 + 0.01, ze, ze + RAMP_RAIL_H + 0.03, C.bridgeRailDark, { top: C.bridgeRailLight });
+    }
+  }
+  return bakeMesh(m);
+}
+
+const BRIDGES = [], BRIDGE_POSTS = [], BRIDGE_RAMP_FEET = [];
 function rebuildBridges() {
   BRIDGES.length = 0;
   BRIDGE_POSTS.length = 0;
+  BRIDGE_RAMP_FEET.length = 0;
   for (let mask = 0; mask < 16; mask++) {
     BRIDGES.push(bakeMesh(buildBridge(mask)));
     BRIDGE_POSTS.push(buildBridgePosts(mask));
+    BRIDGE_RAMP_FEET.push(buildBridgeRampFoot(mask));
   }
+}
+// The ramp feet of every mask (tests, specimen tools).
+export function bridgeRampFootShapes() { return BRIDGE_RAMP_FEET; }
+
+// Paint the ramp feet of a bridge tile: the parts of its ramps that lie on
+// the bank tiles. Called by the scene after every tile is drawn.
+export function drawBridgeRampFoot(ctx, sx, sy, neighbors = 0) {
+  drawBaked(ctx, BRIDGE_RAMP_FEET[neighbors & 15], sx, sy);
 }
 // The 16 baked bridge shapes, one per neighbour mask (tests, specimen tools).
 export function bridgeShapes() { return BRIDGES; }

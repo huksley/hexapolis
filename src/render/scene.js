@@ -83,7 +83,7 @@
 // so tests drive it with a fake canvas and synthetic events.
 
 import * as draw from './draw.js';
-import { fillDiamond, BRIDGE_DECK_Z } from './tiles.js';
+import { fillDiamond, bridgeLift } from './tiles.js';
 import { C } from './palette.js';
 import * as cityMod from '../sim/city.js';
 import {
@@ -513,8 +513,8 @@ export class Scene {
       } else {
         const a = item.vehicle;
         const p = isoToScreen(a.x, a.y);
-        // On a bridge the agent stands on the deck, BRIDGE_DECK_Z above the water.
-        p.y -= this._deckLift(city, a.x, a.y) * HH * 2;
+        // On a bridge the agent stands on the deck (or rides up its ramp).
+        p.y -= bridgeLift(city, a.x, a.y) * HH * 2;
         const opts = { time };
         if (a.kind === 'ped') opts.sidewalks = Scene._sidewalkSides(city, a.x, a.y);
         this._draw.drawVehicle(ctx, p.x, p.y, a, opts);
@@ -595,7 +595,9 @@ export class Scene {
         const row = ty * MAP_W;
         for (let tx = span[0]; tx <= span[1]; tx++) {
           if (!bridge[row + tx]) continue;
-          this._draw.drawBridgeWater(ctx, (tx - ty) * HW, (tx + ty) * HH, Scene._bridgeNeighbors(bridge, tx, ty));
+          const n = Scene._bridgeNeighbors(bridge, tx, ty);
+          this._draw.drawBridgeWater(ctx, (tx - ty) * HW, (tx + ty) * HH, n);
+          if (this._draw.drawBridgeRampFoot) this._draw.drawBridgeRampFoot(ctx, (tx - ty) * HW, (tx + ty) * HH, n);
         }
       }
     }
@@ -611,12 +613,10 @@ export class Scene {
     return n;
   }
 
-  // Height of the deck above the tile at (x, y), in tile heights: a vehicle
-  // on a bridge tile stands on the deck, on the road it stands on the ground.
+  // Height of the road surface above the ground at (x, y), in tile heights:
+  // the deck on a bridge, the slope on its ramps, 0 on land (bridgeLift).
   _deckLift(city, x, y) {
-    const tx = Math.floor(x), ty = Math.floor(y);
-    if (!city || !city.bridge || tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 0;
-    return city.bridge[ty * MAP_W + tx] ? BRIDGE_DECK_Z : 0;
+    return bridgeLift(city, x, y);
   }
 
   // Bitmask of neighbouring water pipes (same bit layout as _roadNeighbors).
@@ -766,7 +766,7 @@ export class Scene {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
       const p = isoToScreen(a.x, a.y);
-      p.y -= this._deckLift(this.game && this.game.city, a.x, a.y) * HH * 2;
+      p.y -= bridgeLift(this.game && this.game.city, a.x, a.y) * HH * 2;
       this._draw.drawVehicleGlow(ctx, p.x, p.y, a, { time: this.time / 1000, night });
     }
   }

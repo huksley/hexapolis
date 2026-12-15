@@ -11,7 +11,8 @@ import { shade } from '../src/render/lowpoly.js';
 import {
   drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setPixelRatio, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
-  drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, BRIDGE_DECK_Z,
+  drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, bridgeRampFootShapes, BRIDGE_DECK_Z, RAMP_A1,
+  bridgeLift, drawBridgeRampFoot,
 } from '../src/render/tiles.js';
 
 // True when `colour` is a palette colour or a shade() of one (the way the
@@ -621,21 +622,105 @@ test('a bridge deck is a slab above the water with railings, piers and a shadow'
 
 test('a bridge end has a ramp down to the bank, a middle tile does not', () => {
   reset();
-  const end = bridgeShapes()[8], middle = bridgeShapes()[10];
-  // The ramp's sloped asphalt comes down to the ground at the tile edge: its
-  // lowest point is far lower than the flat deck's, which stays at BRIDGE_DECK_Z.
+  const end = bridgeShapes()[8], middle = bridgeShapes()[10], foot = bridgeRampFootShapes()[8];
+  // The ramp's asphalt: its lowest point on the end tile is part-way down
+  // (the slope goes on over the bank tile); the flat deck stays at BRIDGE_DECK_Z.
+  // The asphalt surface only (the deck's colour or a shade of it, but not
+  // the grey of the piers and posts, which are a different grey).
+  const isAsphalt = (colour) => {
+    if (!isShadeOfOne(colour, [C.bridgeDeck])) return false;
+    const n = parseInt(colour.slice(1), 16), m = parseInt(C.bridgeDeck.slice(1), 16);
+    const blue = ((n & 255) / (((n >> 8) & 255) || 1)) , base = ((m & 255) / (((m >> 8) & 255) || 1));
+    return Math.abs(blue - base) < 0.02; // deck grey is bluish; pier grey is warm
+  };
   const lowest = (shape) => {
     let y = -Infinity;
     for (const f of shape) {
-      if (!isShadeOfOne(f.colour, [C.bridgeDeck])) continue;
+      if (!isAsphalt(f.colour)) continue;
       for (const loop of f.loops) for (const p of loop) y = Math.max(y, p[1]);
     }
     return y;
   };
   // The flat deck's asphalt stays near the tile centre's height (lifted);
-  // the ramp's asphalt reaches well below it, toward the bank.
+  // the end tile's ramp reaches down toward the bank.
   assert.ok(lowest(middle) < 0.5 * 16, `a middle tile stays flat (${lowest(middle)})`);
-  assert.ok(lowest(end) > lowest(middle) + 4, `ramp reaches down to the bank (${lowest(end)} > ${lowest(middle)})`);
+  assert.ok(lowest(end) > lowest(middle) + 4, `ramp starts down on the end tile (${lowest(end).toFixed(2)} > ${lowest(middle).toFixed(2)})`);
+  // The foot lies on the bank tile (past the tile edge, toward the bank) and
+  // comes down to the road: its asphalt is lower than anything on the end tile.
+  let reach = 0, low = -Infinity;
+  for (const f of foot) {
+    if (!isAsphalt(f.colour)) continue;
+    for (const loop of f.loops) for (const p of loop) { reach = Math.max(reach, Math.abs(p[0])); low = Math.max(low, p[1]); }
+  }
+  assert.ok(foot.length > 0, 'an open end has a ramp foot');
+  assert.ok(reach > 0.75 * 32, `the foot reaches onto the bank tile (${reach.toFixed(1)} px past the centre)`);
+  assert.ok(low > lowest(end) + 1, `the foot comes down to the road (${low.toFixed(2)} > ${lowest(end).toFixed(2)})`);
+  assert.equal(bridgeRampFootShapes()[10].length, 0, 'a middle tile has no ramp foot');
+  assert.equal(bridgeRampFootShapes()[15].length, 0, 'a tile with no open end has no ramp foot');
+});
+
+test('the road surface rises steadily along a ramp: deck, slope, bank, with no step at the tile edge', () => {
+  reset();
+  // An east-west run of bridge tiles from x = 30 to 33 on row 32, land at 29 and 34.
+  const city = { bridge: new Uint8Array(MAP_W * MAP_H) };
+  for (let x = 30; x <= 33; x++) city.bridge[32 * MAP_W + x] = 1;
+  const y = 32.4;
+  const lift = (x) => bridgeLift(city, x, y);
+  const DECK = BRIDGE_DECK_Z;
+  // The middle of the deck is flat at full height.
+  assert.equal(lift(31.5), DECK);
+  assert.equal(lift(32.5), DECK);
+  // Each ramp starts just past its end tile's centre (RAMP_A0 from it) and
+  // lands RAMP_A1 from that centre, at the bank tile's centre: the west one
+  // from x = 29.58 to 29.5, the east one from x = 33.58 to 34.5. The ramp
+  // and the lift agree (RAMP_A1), so a car is on the drawn surface.
+  assert.equal(lift(33.5), DECK, 'flat deck until the end tile centre');
+  assert.equal(RAMP_A1, 1.0);
+  assert.ok(Math.abs(lift(34.2) - 0.1630) < 1e-3, `part-way down the east ramp (${lift(34.2)})`);
+  assert.equal(lift(34.51), 0, 'the road past the east foot');
+  assert.equal(lift(35.5), 0);
+  assert.equal(lift(29.49), 0, 'the road before the west foot');
+  assert.ok(Math.abs(lift(29.8) - 0.1630) < 1e-3, `part-way up the west ramp (${lift(29.8)})`);
+  assert.equal(lift(30.42), DECK, 'full height just past the west end tile centre');
+  assert.equal(lift(28.5), 0);
+  // Walking each ramp uphill, from its foot to the flat deck, the surface
+  // never falls, never slopes more than 0.6 per tile (a gentle ramp: 0.47
+  // over 0.92) and never jumps: no step at a tile edge or at the foot. The
+  // east ramp is walked backwards, from its foot at 34.5 up to the deck.
+  for (const [from, to] of [[29.5, 30.5], [34.5, 33.5]]) {
+    const step = (to - from) / Math.round(Math.abs(to - from) / 0.01);
+    let prev = lift(from), steepest = 0, largestStep = 0, falls = 0, maxH = 0;
+    for (let x = from; (to - x) * Math.sign(step) >= -1e-9; x += step) {
+      const h = lift(x);
+      const rise = h - prev;
+      largestStep = Math.max(largestStep, rise);
+      if (rise > 0.0005) steepest = Math.max(steepest, rise / Math.abs(step));
+      if (rise < -1e-9) falls++;
+      maxH = Math.max(maxH, h);
+      prev = h;
+    }
+    assert.equal(falls, 0, `the ramp from ${from} never falls on the way up`);
+    assert.ok(Math.abs(maxH - DECK) < 1e-9, `the ramp from ${from} reaches the deck`);
+    assert.ok(steepest < 0.6, `a gentle slope (${steepest.toFixed(3)} per tile)`);
+    assert.ok(largestStep < 0.02, `no step on the way up (${largestStep.toFixed(4)})`);
+  }
+  // A crossing (bridge tiles on both axes) is flat, and the open ends still ramp.
+  const cross = { bridge: new Uint8Array(MAP_W * MAP_H) };
+  cross.bridge[32 * MAP_W + 32] = 1; cross.bridge[32 * MAP_W + 33] = 1; cross.bridge[33 * MAP_W + 32] = 1;
+  assert.equal(bridgeLift(cross, 32.5, 32.5), DECK, 'the crossing tile stays flat');
+  assert.ok(bridgeLift(cross, 33.9, 32.4) < DECK, 'the east end still ramps down');
+  assert.ok(bridgeLift(cross, 33.5, 32.4) < DECK || bridgeLift(cross, 32.5, 33.9) < DECK, 'a north end ramps down');
+  // North-south runs ramp the same way.
+  const ns = { bridge: new Uint8Array(MAP_W * MAP_H) };
+  for (let ty = 30; ty <= 33; ty++) ns.bridge[ty * MAP_W + 32] = 1;
+  assert.equal(bridgeLift(ns, 32.5, 31.5), DECK);
+  assert.ok(Math.abs(bridgeLift(ns, 32.5, 34.2) - 0.1630) < 1e-3, 'the north-south ramp part-way down');
+  assert.equal(bridgeLift(ns, 32.5, 34.51), 0);
+  assert.equal(bridgeLift(ns, 32.5, 36), 0);
+  // Nothing lifts on a city without bridges, or off the map.
+  assert.equal(bridgeLift({ bridge: null }, 32.5, 32.5), 0);
+  assert.equal(bridgeLift(city, -1, 32.5), 0);
+  assert.equal(bridgeLift(city, 32.5, MAP_H + 2), 0);
 });
 
 test('drawBridge paints water under the deck, then the deck, its markings and the tile grid', () => {
