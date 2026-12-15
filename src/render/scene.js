@@ -83,7 +83,8 @@
 // so tests drive it with a fake canvas and synthetic events.
 
 import * as draw from './draw.js';
-import { fillDiamond } from './tiles.js';
+import { fillDiamond, BRIDGE_DECK_Z } from './tiles.js';
+import { C } from './palette.js';
 import * as cityMod from '../sim/city.js';
 import {
   isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, toolForKey, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
@@ -512,6 +513,8 @@ export class Scene {
       } else {
         const a = item.vehicle;
         const p = isoToScreen(a.x, a.y);
+        // On a bridge the agent stands on the deck, BRIDGE_DECK_Z above the water.
+        p.y -= this._deckLift(city, a.x, a.y) * HH * 2;
         const opts = { time };
         if (a.kind === 'ped') opts.sidewalks = Scene._sidewalkSides(city, a.x, a.y);
         this._draw.drawVehicle(ctx, p.x, p.y, a, opts);
@@ -549,6 +552,7 @@ export class Scene {
   _drawTiles(city, range) {
     const ctx = this.ctx; // world space
     const terrain = city.terrain || [], zone = city.zone || [], road = city.road || [];
+    const bridge = city.bridge || null;
     // The tiles read their neighbours from the live map (zone strips once
     // around a lot, shores toward the water).
     if (this._draw.setMap) this._draw.setMap(city);
@@ -565,8 +569,14 @@ export class Scene {
       for (let tx = span[0]; tx <= span[1]; tx++) {
         const i = row + tx;
         const sx = (tx - ty) * HW, sy = (tx + ty) * HH;
-        this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
-          Scene._roadNeighbors(road, tx, ty));
+        if (bridge && bridge[i] && this._draw.drawBridge) {
+          // A bridge is water under a deck. The deck joins only other bridge
+          // tiles, so its ramps come down where the run meets the road.
+          this._draw.drawBridge(ctx, sx, sy, Scene._bridgeNeighbors(bridge, tx, ty));
+        } else {
+          this._draw.drawTile(ctx, sx, sy, terrain[i], zone[i] || 0, road[i] || 0,
+            Scene._roadNeighbors(road, tx, ty));
+        }
         if (water && water[i] && this._draw.drawPipe) {
           const live = !waterLive || !!waterLive[i];
           this._draw.drawPipe(ctx, sx, sy, Scene._pipeNeighbors(water, tx, ty), !!road[i], this.pipeToolActive, live);
@@ -576,6 +586,37 @@ export class Scene {
         }
       }
     }
+    // The water around the bridges (their reflection) goes over the tiles of
+    // the next row, which would otherwise cover it.
+    if (bridge && this._draw.drawBridgeWater) {
+      for (let ty = ty0; ty <= ty1; ty++) {
+        const span = Scene._rowSpan(range, ty);
+        if (!span) continue;
+        const row = ty * MAP_W;
+        for (let tx = span[0]; tx <= span[1]; tx++) {
+          if (!bridge[row + tx]) continue;
+          this._draw.drawBridgeWater(ctx, (tx - ty) * HW, (tx + ty) * HH, Scene._bridgeNeighbors(bridge, tx, ty));
+        }
+      }
+    }
+  }
+
+  // Bitmask of neighbouring bridge tiles (same bit layout as _roadNeighbors).
+  static _bridgeNeighbors(bridge, tx, ty) {
+    let n = 0;
+    if (ty > 0 && bridge[(ty - 1) * MAP_W + tx]) n |= 1;
+    if (tx < MAP_W - 1 && bridge[ty * MAP_W + tx + 1]) n |= 2;
+    if (ty < MAP_H - 1 && bridge[(ty + 1) * MAP_W + tx]) n |= 4;
+    if (tx > 0 && bridge[ty * MAP_W + tx - 1]) n |= 8;
+    return n;
+  }
+
+  // Height of the deck above the tile at (x, y), in tile heights: a vehicle
+  // on a bridge tile stands on the deck, on the road it stands on the ground.
+  _deckLift(city, x, y) {
+    const tx = Math.floor(x), ty = Math.floor(y);
+    if (!city || !city.bridge || tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 0;
+    return city.bridge[ty * MAP_W + tx] ? BRIDGE_DECK_Z : 0;
   }
 
   // Bitmask of neighbouring water pipes (same bit layout as _roadNeighbors).
@@ -725,6 +766,7 @@ export class Scene {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
       const p = isoToScreen(a.x, a.y);
+      p.y -= this._deckLift(this.game && this.game.city, a.x, a.y) * HH * 2;
       this._draw.drawVehicleGlow(ctx, p.x, p.y, a, { time: this.time / 1000, night });
     }
   }
@@ -825,7 +867,14 @@ export class Scene {
       ctx.globalAlpha = 0.45;
       ctx.strokeStyle = color;
       ctx.setLineDash([]);
+      const city = this.game && this.game.city;
+      const terrain = (city && city.terrain) || null;
       for (const [tx, ty] of tileLine(drag.x0, drag.y0, drag.x1, drag.y1)) {
+        // A road dragged over water shows as a bridge deck (the sim decides
+        // whether it may be built); pipes and zones keep the tool colour.
+        const overWater = !tool.zone && tool.id !== 'pipe' && terrain && terrain[ty * MAP_W + tx] === TILE.WATER;
+        ctx.fillStyle = overWater ? C.bridgeWall : color;
+        ctx.strokeStyle = overWater ? C.bridgeWall : color;
         diamondPath(ctx, (tx - ty) * HW, (tx + ty) * HH, 0.95);
         ctx.fill();
         ctx.stroke();

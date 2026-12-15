@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
 import { EventBus, MAP_W, MAP_H, TOOLS, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
+import { C as PALETTE_C } from '../src/render/palette.js';
 
 // ---------- fake DOM ----------
 
@@ -21,6 +22,7 @@ function recordingCtx() {
       };
     },
     set(target, key, value) {
+      if (key === 'fillStyle' || key === 'strokeStyle') calls.push([key, value]);
       if (key in target) target[key] = value; else props[key] = value;
       return true;
     },
@@ -101,6 +103,9 @@ function countingTiles(scene) {
 function countingDraw() {
   const d = { tiles: [], buildings: [], vehicles: [], order: [], shades: 0, tints: [], animTime: null };
   d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
+  d.bridges = []; d.bridgeWater = [];
+  d.drawBridge = (ctx, sx, sy, neighbors) => d.bridges.push({ sx, sy, neighbors });
+  d.drawBridgeWater = (ctx, sx, sy, neighbors) => d.bridgeWater.push({ sx, sy, neighbors });
   // `order` keeps the sequence of buildings and vehicles as the scene draws them.
   d.drawBuilding = (ctx, sx, sy, b, opts) => { d.buildings.push({ sx, sy, b, opts }); d.order.push('b' + b.id); };
   d.drawVehicle = (ctx, sx, sy, a, opts) => { d.vehicles.push({ sx, sy, a, opts }); d.order.push('v' + a.id); };
@@ -806,4 +811,75 @@ test('zoom and pan limits keep the viewport on the map', (t) => {
   scene.panBy(-2e6, 2e6);
   onMap('south-west limit');
   scene.render();
+});
+
+// ---------- bridges ----------
+
+test('a bridge tile is drawn with drawBridge (water under a deck) instead of the road tile', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  const c = game.city;
+  c.bridge = new Uint8Array(MAP_W * MAP_H);
+  // A run of three water tiles along x at y = 30, roads on both banks.
+  for (let x = 29; x <= 33; x++) { c.road[30 * MAP_W + x] = 1; c.terrain[30 * MAP_W + x] = 'water'; }
+  for (let x = 30; x <= 32; x++) c.bridge[30 * MAP_W + x] = 1;
+  scene.render();
+  assert.equal(d.bridges.length, 3, 'one drawBridge per bridge tile');
+  const at = (tx, ty) => { const p = isoToScreen(tx, ty); return d.tiles.find((tl) => tl.sx === p.x && tl.sy === p.y); };
+  assert.ok(at(29, 30) && at(33, 30), 'the bank roads are still drawn as road tiles');
+  assert.ok(!at(31, 30), 'no plain tile under the bridge');
+  // Neighbour masks along the run: the ends join one neighbour, the middle two.
+  const masks = d.bridges.map((b) => b.neighbors).sort((a, b) => a - b);
+
+  assert.deepEqual(masks, [2, 8, 10]);
+  // The reflection pass runs after the tiles.
+  assert.equal(d.bridgeWater.length, 3);
+});
+
+test('a vehicle on a bridge tile is drawn on the deck, higher than on a land road tile', (t) => {
+  const { scene, game } = makeScene(t);
+  const d = countingDraw();
+  scene._draw = d;
+  const c = game.city;
+  c.bridge = new Uint8Array(MAP_W * MAP_H);
+  c.terrain[30 * MAP_W + 31] = 'water';
+  c.bridge[30 * MAP_W + 31] = 1;
+  c.road[30 * MAP_W + 31] = 1;
+  c.road[30 * MAP_W + 32] = 1; // land road
+  scene.game.traffic = { agents: [
+    { id: 1, x: 31.5, y: 30.5, kind: 'car', dir: 1 }, // on the deck
+    { id: 2, x: 32.5, y: 30.5, kind: 'car', dir: 1 }, // on the land road
+  ] };
+  scene.frame(0);
+  const onBridge = d.vehicles.find((v) => v.a.id === 1), onRoad = d.vehicles.find((v) => v.a.id === 2);
+  const pB = isoToScreen(31.5, 30.5), pR = isoToScreen(32.5, 30.5);
+  assert.equal(onRoad.sy, pR.y, 'a land road vehicle is on the ground');
+  assert.ok(onBridge.sy < pB.y - 8, `the deck lifts the vehicle (${pB.y - onBridge.sy} px)`);
+  assert.ok(Math.abs((pB.y - onBridge.sy) - 0.5 * TILE_H) < 1, 'lifted by BRIDGE_DECK_Z tile heights');
+});
+
+test('a road dragged over water previews the tiles in the bridge colour', (t) => {
+  const { scene, canvas, win, game, bus } = makeScene(t);
+  const c = game.city;
+  for (let x = 29; x <= 32; x++) c.terrain[30 * MAP_W + x] = 'water';
+  bus.emit('tool', { tool: 'road' });
+  assert.equal(scene.tool, 'road');
+  const [x0, y0] = tileScreen(scene, 29, 30), [x1, y1] = tileScreen(scene, 33, 30);
+  pointer(canvas, win, 'pointerdown', x0, y0, { buttons: 1 });
+  pointer(canvas, win, 'pointermove', x1, y1, { buttons: 1 });
+  scene.render();
+  const C = PALETTE_C;
+  // Diamonds are filled while dragging (alpha 0.45): the water tiles in the
+  // bridge's concrete colour, the land tile in the road tool's grey. The fill
+  // style in effect is the last one set before each fill.
+  const calls = canvas.ctx.calls;
+  const fills = calls.filter((k) => k[0] === 'fill' && k.alpha === 0.45);
+  assert.ok(fills.length === 5, `a diamond per dragged tile (${fills.length})`);
+  // Each diamond sets its fill style just before its fill.
+  const colourOf = (call) => { for (let j = calls.indexOf(call) - 1; j >= 0; j--) if (calls[j][0] === 'fillStyle') return calls[j][1]; };
+  const colours = fills.map(colourOf);
+  assert.equal(colours.filter((c) => c === C.bridgeWall).length, 4, 'water tiles in the bridge colour: ' + JSON.stringify(colours));
+  assert.ok(colours.some((c) => c !== C.bridgeWall), 'the land tile keeps the tool colour');
+  pointer(canvas, win, 'pointerup', x1, y1, { buttons: 0 });
 });
