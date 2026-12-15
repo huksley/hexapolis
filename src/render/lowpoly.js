@@ -171,14 +171,20 @@ export class Mesh {
   // Draw the mesh at screen (sx, sy) (the projection of its origin). Faces
   // are sorted by depth (back to front) and painted as anti-aliased paths.
   // `dim` (0..1) darkens every colour (abandoned or unpowered buildings).
+  // opts.shear = { ax, ay, k }: tilt the model along the (ax, ay) axis so
+  // it sits on a slope of gradient k (z += k * (p.x * ax + p.y * ay)), the
+  // way a vehicle rides up a bridge ramp. The faces keep the shading of
+  // the level model (the ramps are gentle), only their shape tilts.
   draw(ctx, sx, sy, opts = {}) {
     const dim = opts.dim || 0;
+    const sh = opts.shear;
+    const lift = sh ? (p) => ({ x: p.x, y: p.y, z: p.z + sh.k * (p.x * sh.ax + p.y * sh.ay) }) : null;
     // Paint order is the order the builders added the faces (each primitive
     // adds its faces back to front and the builders add their volumes back
     // to front); an explicit `layer` groups faces before that.
     const faces = [...this.faces].sort((a, b) => (a.layer || 0) - (b.layer || 0));
     for (const f of faces) {
-      const pts = f.points.map((p) => project(p, sx, sy));
+      const pts = f.points.map((p) => project(lift ? lift(p) : p, sx, sy));
       let fill = f.colour;
       if (!f.flat) {
         const n = f.normal || faceNormal(f.points);

@@ -348,16 +348,18 @@ export function drawVehicle(ctx, sx, sy, agent, opts = {}) {
   // sort (a.x + a.y) stays the agent's own.
   const off = kind === 'ped' ? pedestrianOffset({ ...agent, sidewalks: opts.sidewalks }) : null;
   if (off) { sx += (off.dx - off.dy) * TILE_W / 2; sy += (off.dx + off.dy) * TILE_H / 2; }
-  if (opts.shadow === false) return m.draw(ctx, sx, sy, { dim: 0 });
+  const draw = { dim: 0 };
+  if (opts.shear) draw.shear = opts.shear; // on a bridge ramp: tilt with the slope
+  if (opts.shadow === false) return m.draw(ctx, sx, sy, draw);
   const s = SHADOW[kind];
   const [ax, ay] = toWorld(dir, s[0], s[1]), [bx, by] = toWorld(dir, s[2], s[3]);
   contactShadow(ctx, sx, sy, Math.min(ax, bx), Math.min(ay, by), Math.max(ax, bx), Math.max(ay, by), kind === 'ped' ? 0.5 : 0.8);
-  m.draw(ctx, sx, sy, { dim: 0 });
+  m.draw(ctx, sx, sy, draw);
 }
 
 // Headlights and taillights at night (windowLit / roofRed), after the tint.
 export function drawVehicleGlow(ctx, sx, sy, agent, opts = {}) {
   if (!(opts.night > 0.4)) return;
   if (agent.kind === 'ped') return;
-  modelFor(agent, opts, true).draw(ctx, sx, sy, { dim: 0 });
+  modelFor(agent, opts, true).draw(ctx, sx, sy, opts.shear ? { dim: 0, shear: opts.shear } : { dim: 0 });
 }

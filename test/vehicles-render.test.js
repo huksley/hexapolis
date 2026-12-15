@@ -5,7 +5,7 @@
 // rasterizer from buildings-render.test.js.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { C, PALETTE_COLORS, PED_COLORS } from '../src/render/palette.js';
+import { C, PALETTE_COLORS, PED_COLORS, CAR_COLORS } from '../src/render/palette.js';
 import { TILE_W, TILE_H } from '../src/render/lowpoly.js';
 import { WALK_OFFSET, WHEEL_FACETS, PED_HEIGHT, drawVehicle, pedestrianMesh, pedestrianOffset, pedestrianSide } from '../src/render/vehicles.js';
 
@@ -234,4 +234,46 @@ test('wheels: the away-facing facets are culled', () => {
   // culling each wheel draws about half.
   const quadsPerWheel = wheelish.length / 4;
   assert.ok(quadsPerWheel < 10, `dir 0: ${wheelish.length} quads for 4 wheels`);
+});
+
+test('a car on a ramp tilts with the slope: every point moves up or down by the shear, the nose above the tail', () => {
+  // Draw the same car level and sheared along its direction of travel (a
+  // car facing east on a ramp that climbs toward +x). The shear lifts each
+  // model point by k * (x * ax + y * ay) tile heights before projecting, so
+  // on screen every vertex of the tilted car sits exactly that much higher
+  // (HH * 2 px per tile height) than the level one, and the front of the
+  // body (toward +x) rises above its back.
+  const level = recordingCtx(), ramp = recordingCtx(), down = recordingCtx();
+  const k = 0.5;
+  drawVehicle(level, 0, 0, { id: 1, kind: 'car', dir: 1 }, { time: 0, shadow: false });
+  drawVehicle(ramp, 0, 0, { id: 1, kind: 'car', dir: 1 }, { time: 0, shadow: false, shear: { ax: 1, ay: 0, k } });
+  drawVehicle(down, 0, 0, { id: 1, kind: 'car', dir: 1 }, { time: 0, shadow: false, shear: { ax: -1, ay: 0, k } });
+  assert.equal(level.fills.length, ramp.fills.length, 'the shear moves the faces, it does not add or drop any');
+  // The body's top face: the highest four-point fill of the level car (the
+  // cabin's roof is smaller and a little higher, so take the widest one).
+  const tops = (ctx) => ctx.fills.filter((f) => f.pts && f.pts.length === 4 && !f.stroke);
+  const widest = (ctx) => tops(ctx).reduce((best, f) => (spanX(f) > spanX(best) ? f : best));
+  const spanX = (f) => Math.max(...f.pts.map((p) => p[0])) - Math.min(...f.pts.map((p) => p[0]));
+  const flat = widest(level), up = widest(ramp), downhill = widest(down);
+  // Every vertex of the sheared top sits higher than the level one by
+  // k * (its world x) * HH * 2; the world x is read back from the level
+  // screen point (x = (sx + sy / 2) / HW at z = 0 ... so just check the
+  // two ends: the +x end rises, the -x end drops, by the same amount).
+  const meanY = (f, pick) => { const s = [...f.pts].sort((a, b) => a[0] - b[0]); return (s[pick][1] + s[pick + 1][1]) / 2; };
+  const L = 0.46; // car length, tiles
+  const rise = k * (L / 2) * (TILE_H / 2) * 2; // the nose is L/2 ahead of the centre
+  assert.ok(Math.abs((meanY(flat, 2) - meanY(up, 2)) - rise) < 1.5, `uphill: the nose rises by k * L/2 tile heights (${(meanY(flat, 2) - meanY(up, 2)).toFixed(2)} vs ${rise.toFixed(2)})`);
+  assert.ok(Math.abs((meanY(flat, 0) - meanY(up, 0)) + rise) < 1.5, `uphill: the tail drops by the same (${(meanY(flat, 0) - meanY(up, 0)).toFixed(2)} vs ${(-rise).toFixed(2)})`);
+  // Downhill, the nose drops and the tail rises.
+  assert.ok(Math.abs((meanY(flat, 2) - meanY(downhill, 2)) + rise) < 1.5, 'downhill: the nose drops');
+  assert.ok(Math.abs((meanY(flat, 0) - meanY(downhill, 0)) - rise) < 1.5, 'downhill: the tail rises');
+  // The x positions do not change: the car tilts, it does not slide.
+  for (let i = 0; i < 4; i++) assert.ok(Math.abs(flat.pts[i][0] - up.pts[i][0]) < 1e-9, 'no horizontal shift');
+  // A shear reaches any model handed it (a pedestrian would tilt too, so
+  // the scene only hands one to vehicles).
+  const ped = recordingCtx(), pedTilt = recordingCtx();
+  drawVehicle(ped, 0, 0, { id: 1, kind: 'ped', dir: 1 }, { time: 0, shadow: false });
+  drawVehicle(pedTilt, 0, 0, { id: 1, kind: 'ped', dir: 1 }, { time: 0, shadow: false, shear: { ax: 1, ay: 0, k } });
+  assert.ok(ped.fills.length > 0);
+  assert.notDeepEqual(ped.fills.map((f) => f.pts), pedTilt.fills.map((f) => f.pts), 'a shear moves the model it is handed');
 });

@@ -103,9 +103,10 @@ function countingTiles(scene) {
 function countingDraw() {
   const d = { tiles: [], buildings: [], vehicles: [], order: [], shades: 0, tints: [], animTime: null };
   d.drawTile = (ctx, sx, sy, terrain, zone, road, neighbors) => d.tiles.push({ sx, sy, terrain, zone, road, neighbors });
-  d.bridges = []; d.bridgeWater = [];
+  d.bridges = []; d.bridgeWater = []; d.bridgeRampFeet = [];
   d.drawBridge = (ctx, sx, sy, neighbors) => d.bridges.push({ sx, sy, neighbors });
   d.drawBridgeWater = (ctx, sx, sy, neighbors) => d.bridgeWater.push({ sx, sy, neighbors });
+  d.drawBridgeRampFoot = (ctx, sx, sy, neighbors) => d.bridgeRampFeet.push({ sx, sy, neighbors });
   // `order` keeps the sequence of buildings and vehicles as the scene draws them.
   d.drawBuilding = (ctx, sx, sy, b, opts) => { d.buildings.push({ sx, sy, b, opts }); d.order.push('b' + b.id); };
   d.drawVehicle = (ctx, sx, sy, a, opts) => { d.vehicles.push({ sx, sy, a, opts }); d.order.push('v' + a.id); };
@@ -905,6 +906,16 @@ test('a bridge tile is drawn with drawBridge (water under a deck) instead of the
   assert.deepEqual(masks, [2, 8, 10]);
   // The reflection pass runs after the tiles.
   assert.equal(d.bridgeWater.length, 3);
+  // The ramp's foot (the half of each ramp that lands on the bank tile)
+  // is drawn in that pass too, for every bridge tile.
+  assert.equal(d.bridgeRampFeet.length, 3, 'one drawBridgeRampFoot per bridge tile');
+});
+
+test('the renderer hands the scene drawBridgeRampFoot: without it the ramps stop short of the banks', async () => {
+  const d = await import('../src/render/draw.js');
+  assert.equal(typeof d.drawBridgeRampFoot, 'function');
+  assert.equal(typeof d.drawBridge, 'function');
+  assert.equal(typeof d.drawBridgeWater, 'function');
 });
 
 test('a vehicle on a bridge tile is drawn on the deck, higher than on a land road tile', (t) => {

@@ -722,6 +722,49 @@ export function bridgeLift(city, x, y) {
   return 0;
 }
 
+// The slope a vehicle stands on at (x, y), as a shear along the run's
+// axis: { ax, ay, k } with z rising by k per tile unit along (ax, ay), or
+// null on level ground (a land road, the flat deck, the crossing). This is
+// the derivative of bridgeLift: the same ramps, so a car tilts exactly
+// where it rises.
+export function bridgePitch(city, x, y) {
+  if (!city || !city.bridge) return null;
+  const tx = Math.floor(x), ty = Math.floor(y);
+  if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return null;
+  const at = ty * MAP_W + tx;
+  const on = (qx, qy) => qx >= 0 && qy >= 0 && qx < MAP_W && qy < MAP_H && city.bridge[qy * MAP_W + qx];
+  // The ramp's gradient: it drops BRIDGE_DECK_Z over (RAMP_A1 - RAMP_A0).
+  const k = BRIDGE_DECK_Z / (RAMP_A1 - RAMP_A0);
+  // Moving toward the open end (direction s) the ramp descends, so z
+  // falls by k per tile unit along s: the gradient along s is -k.
+  const along = (ax, ay) => (ax ? { ax: -Math.sign(ax), ay: 0, k } : { ax: 0, ay: -Math.sign(ay), k });
+  if (city.bridge[at]) {
+    const ew = on(tx + 1, ty) || on(tx - 1, ty), ns = on(tx, ty + 1) || on(tx, ty - 1);
+    if (ew && ns) return null; // a crossing is flat
+    // An open end: the ramp leaves toward it, dropping away from the deck.
+    for (const s of [1, -1]) {
+      if (ew ? on(tx + s, ty) : on(tx, ty + s)) continue;
+      const d = ((ew ? x - tx : y - ty) - 0.5) * s;
+      if (d > RAMP_A0) return ew ? along(s, 0) : along(0, s);
+    }
+    return null;
+  }
+  // On the bank tile next to a bridge end: the ramp's foot, sloping down
+  // toward the far side of this tile (away from the bridge).
+  if (on(tx + 1, ty) || on(tx - 1, ty)) {
+    const s = on(tx + 1, ty) ? 1 : -1; // the bridge lies toward +x (-1: -x)
+    const d = s > 0 ? 1.5 - (x - tx) : 0.5 + (x - tx);
+    // d grows away from the bridge, so z falls along -s: gradient +k along s.
+    if (d < RAMP_A1) return { ax: s, ay: 0, k };
+  }
+  if (on(tx, ty + 1) || on(tx, ty - 1)) {
+    const s = on(tx, ty + 1) ? 1 : -1;
+    const d = s > 0 ? 1.5 - (y - ty) : 0.5 + (y - ty);
+    if (d < RAMP_A1) return { ax: 0, ay: s, k };
+  }
+  return null;
+}
+
 // The run's axes: `a` along it, `p` across it, as unit steps in tile units.
 function bridgeAxes(mask) {
   return (mask & 10) ? { ax: 1, ay: 0, px: 0, py: 1 } : { ax: 0, ay: 1, px: 1, py: 0 }; // E-W : N-S

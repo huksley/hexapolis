@@ -85,7 +85,7 @@
 // so tests drive it with a fake canvas and synthetic events.
 
 import * as draw from './draw.js';
-import { fillDiamond, bridgeLift } from './tiles.js';
+import { fillDiamond, bridgeLift, bridgePitch } from './tiles.js';
 import { C } from './palette.js';
 import * as cityMod from '../sim/city.js';
 import {
@@ -532,9 +532,12 @@ export class Scene {
       } else {
         const a = item.vehicle;
         const p = isoToScreen(a.x, a.y);
-        // On a bridge the agent stands on the deck (or rides up its ramp).
+        // On a bridge the agent stands on the deck (or rides up its ramp),
+        // and on a ramp it tilts with the slope (a shear along the run).
         p.y -= bridgeLift(city, a.x, a.y) * HH * 2;
+        const pitch = a.kind === 'ped' ? null : bridgePitch(city, a.x, a.y);
         const opts = { time };
+        if (pitch) opts.shear = pitch;
         if (a.kind === 'ped') opts.sidewalks = Scene._sidewalkSides(city, a.x, a.y);
         this._draw.drawVehicle(ctx, p.x, p.y, a, opts);
       }
@@ -789,8 +792,10 @@ export class Scene {
       if (!a || !Number.isFinite(a.x) || !Number.isFinite(a.y)) continue;
       if (!Scene._tileVisible(range, a.x, a.y, 2)) continue;
       const p = isoToScreen(a.x, a.y);
-      p.y -= bridgeLift(this.game && this.game.city, a.x, a.y) * HH * 2;
-      this._draw.drawVehicleGlow(ctx, p.x, p.y, a, { time: this.time / 1000, night });
+      const city = this.game && this.game.city;
+      p.y -= bridgeLift(city, a.x, a.y) * HH * 2;
+      const pitch = a.kind === 'ped' ? null : bridgePitch(city, a.x, a.y);
+      this._draw.drawVehicleGlow(ctx, p.x, p.y, a, { time: this.time / 1000, night, ...(pitch ? { shear: pitch } : {}) });
     }
   }
 

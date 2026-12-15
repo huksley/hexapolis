@@ -12,7 +12,7 @@ import {
   drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setPixelRatio, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
   drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, bridgeRampFootShapes, BRIDGE_DECK_Z, RAMP_A1,
-  bridgeLift, drawBridgeRampFoot,
+  bridgeLift, bridgePitch, drawBridgeRampFoot,
 } from '../src/render/tiles.js';
 
 // True when `colour` is a palette colour or a shade() of one (the way the
@@ -721,6 +721,45 @@ test('the road surface rises steadily along a ramp: deck, slope, bank, with no s
   assert.equal(bridgeLift({ bridge: null }, 32.5, 32.5), 0);
   assert.equal(bridgeLift(city, -1, 32.5), 0);
   assert.equal(bridgeLift(city, 32.5, MAP_H + 2), 0);
+});
+
+test('bridgePitch is the slope of the drawn ramp: a car tilts where it rises, level on the deck and the bank', () => {
+  reset();
+  // The same east-west run as above: bridge tiles x = 30..33 on row 32.
+  const city = { bridge: new Uint8Array(MAP_W * MAP_H) };
+  for (let x = 30; x <= 33; x++) city.bridge[32 * MAP_W + x] = 1;
+  const y = 32.4;
+  const k = BRIDGE_DECK_Z / (RAMP_A1 - 0.08);
+  // Level: the deck, the crossing, the road past the foot, a city without bridges.
+  assert.equal(bridgePitch(city, 32.5, y), null, 'flat deck');
+  assert.equal(bridgePitch(city, 29.49, y), null, 'the bank road past the west foot');
+  assert.equal(bridgePitch(city, 34.51, y), null, 'the bank road past the east foot');
+  assert.equal(bridgePitch({ bridge: null }, 34.2, y), null);
+  assert.equal(bridgePitch(city, -1, y), null);
+  // On the east ramp the surface descends toward +x, so the gradient along
+  // +x is -k: z rises by k per tile unit toward the bridge (-x).
+  const east = bridgePitch(city, 34.2, y);
+  assert.ok(east && Math.abs(east.k - k) < 1e-9 && east.ax === -1 && east.ay === 0, `east ramp: ${JSON.stringify(east)}`);
+  // On the west ramp (partly on the end tile, partly on the bank tile) it
+  // rises toward +x.
+  const west = bridgePitch(city, 29.9, y);
+  assert.ok(west && Math.abs(west.k - k) < 1e-9 && west.ax === 1 && west.ay === 0, `west ramp: ${JSON.stringify(west)}`);
+  const westFoot = bridgePitch(city, 29.6, y);
+  assert.ok(westFoot && westFoot.ax === 1, 'the foot on the bank tile still slopes up to the bridge');
+  // The pitch is the derivative of the lift: a car's nose and tail sit on
+  // the drawn surface along the whole ramp (the lift's own steps aside at
+  // the foot, where the ramp ends).
+  for (const x of [29.6, 29.8, 30.0, 30.2, 33.8, 34.0, 34.2, 34.4]) {
+    const p = bridgePitch(city, x, y);
+    const h = 0.01, d = (bridgeLift(city, x + h, y) - bridgeLift(city, x - h, y)) / (2 * h);
+    assert.ok(Math.abs(d - p.k * p.ax) < 0.02, `x = ${x}: lift slope ${d.toFixed(3)} vs pitch ${(p.k * p.ax).toFixed(3)}`);
+  }
+  // North-south runs pitch along y.
+  const ns = { bridge: new Uint8Array(MAP_W * MAP_H) };
+  for (let ty = 30; ty <= 33; ty++) ns.bridge[ty * MAP_W + 32] = 1;
+  const south = bridgePitch(ns, 32.5, 34.2);
+  assert.ok(south && south.ax === 0 && south.ay === -1, `south ramp: ${JSON.stringify(south)}`);
+  assert.equal(bridgePitch(ns, 32.5, 32.5), null);
 });
 
 test('drawBridge paints water under the deck, then the deck, its markings and the tile grid', () => {
