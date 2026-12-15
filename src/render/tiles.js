@@ -443,24 +443,48 @@ function drawWater(ctx, sx, sy, tx, ty) {
       }
     }
   }
-  // Two layers of gentle waves: light crests drifting one way, a darker
-  // ripple the other, each on its own phase.
+  // Moving water, three layers, each drifting on its own phase:
+  //  - light crests (C.wave) sliding slowly across the tile,
+  //  - a darker ripple (C.waterDark) drifting the other way,
+  //  - sparkles: small glints (C.wave and C.waterLight) that swell and
+  //    vanish, so the surface shimmers without leaving marks.
+  // At the coarse level of detail the crests are fewer and there are no
+  // sparkles: a far camera sees a calm blue with a few moving streaks.
   const t = animTime;
-  const crests = fine ? 3 : 1;
+  const crests = fine ? 4 : 2;
   for (let i = 0; i < crests; i++) {
-    const h1 = hash01(seed + 61 + i * 7), h2 = hash01(seed + 62 + i * 7), h3 = hash01(seed + 63 + i *7);
+    const h1 = hash01(seed + 61 + i * 7), h2 = hash01(seed + 62 + i * 7), h3 = hash01(seed + 63 + i * 7);
     const ph = h3 * 6.283;
-    const x = (h1 - 0.5) * 0.44 + Math.sin(t * 0.45 + ph) * 0.07;
-    const y = (h2 - 0.5) * 0.22 + Math.cos(t * 0.33 + ph) * 0.03;
-    const len = 0.06 + h3 * 0.05;
-    groundPoly(ctx, sx, sy, C.wave, [[x - len, y, 0.004], [x, y - 0.03, 0.004], [x + len, y, 0.004], [x, y + 0.03, 0.004]]);
+    // Each crest slides back and forth along x (a third of a tile at most)
+    // and a little along y; its length breathes a little too.
+    const x = (h1 - 0.5) * 0.36 + Math.sin(t * 0.55 + ph) * 0.12;
+    const y = (h2 - 0.5) * 0.2 + Math.cos(t * 0.37 + ph) * 0.04;
+    const len = 0.09 + h3 * 0.07 + Math.sin(t * 0.8 + ph) * 0.02;
+    groundPoly(ctx, sx, sy, C.wave, [[x - len, y, 0.004], [x, y - 0.035, 0.004], [x + len, y, 0.004], [x, y + 0.035, 0.004]]);
   }
   {
     const h1 = hash01(seed + 71), h2 = hash01(seed + 72), h3 = hash01(seed + 73);
     const ph = h3 * 6.283;
-    const x = (h1 - 0.5) * 0.4 + Math.cos(t * 0.3 + ph) * 0.08;
-    const y = (h2 - 0.5) * 0.26 + Math.sin(t * 0.27 + ph) * 0.04;
-    groundPoly(ctx, sx, sy, C.waterDark, [[x - 0.11, y, 0.003], [x, y - 0.022, 0.003], [x + 0.11, y, 0.003], [x, y + 0.022, 0.003]]);
+    const x = (h1 - 0.5) * 0.36 + Math.cos(t * 0.4 + ph) * 0.12;
+    const y = (h2 - 0.5) * 0.24 + Math.sin(t * 0.31 + ph) * 0.05;
+    const len = 0.12 + Math.sin(t * 0.6 + ph) * 0.03;
+    groundPoly(ctx, sx, sy, C.waterDark, [[x - len, y, 0.003], [x, y - 0.028, 0.003], [x + len, y, 0.003], [x, y + 0.028, 0.003]]);
+  }
+  if (fine) {
+    // Sparkles: six per tile on a jittered grid, each one a little diamond
+    // that grows from nothing and shrinks back over about two seconds,
+    // staggered so a few are always visible. They drift with the crests.
+    for (let i = 0; i < 6; i++) {
+      const h1 = hash01(seed + 81 + i * 3), h2 = hash01(seed + 82 + i * 3), h3 = hash01(seed + 83 + i * 3);
+      const gx = (i % 3 - 1) * 0.3, gy = (Math.floor(i / 3) - 0.5) * 0.34;
+      const x = gx + (h1 - 0.5) * 0.16 + Math.sin(t * 0.3 + h3 * 6.283) * 0.05;
+      const y = gy + (h2 - 0.5) * 0.12 + Math.cos(t * 0.23 + h1 * 6.283) * 0.03;
+      // A sharp pulse: visible for a third of its cycle.
+      const pulse = Math.max(0, Math.sin(t * (1.1 + h3 * 0.6) + h3 * 6.283) - 0.55) / 0.45;
+      if (pulse <= 0) continue;
+      const r = 0.012 + pulse * 0.022;
+      groundPoly(ctx, sx, sy, i % 2 ? C.wave : C.waterLight, [[x - r * 1.6, y, 0.005], [x, y - r, 0.005], [x + r * 1.6, y, 0.005], [x, y + r, 0.005]]);
+    }
   }
 }
 
