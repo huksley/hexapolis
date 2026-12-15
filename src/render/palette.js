@@ -25,6 +25,11 @@ export const PALETTE = Object.freeze({
   glass: '#9fd0ea', glassDim: '#84b2cc', glassDark: '#5f88a8',
   windowLit: '#ffd98a', windowDark: '#3a4b63',
   steel: '#aeb6bf', steelDark: '#8a929b',
+  bridgeDeck: '#5a5e66', bridgeDeckDark: '#4e525a', // the slab of a bridge, a step lighter than asphalt
+  bridgeWall: '#b9b4a9', bridgeWallDark: '#a39e93', // deck sides, abutments, piers (concrete)
+  bridgeRail: '#c9c4b8', bridgeRailDark: '#9a958a', bridgeRailLight: '#d9d5cb', // railings along the deck
+  bridgePier: '#9d9890', // piers standing in the water
+  waterLight: '#6fb3ea', // shallows around piers, the deck's reflection
   pipeGlow: '#bfe9ff', pipeGlowEdge: '#e6f6ff', // pipe network outlined while the pipe tool is selected
   pipeDry: '#e2a86e', pipeDryEdge: '#f6dfc0', // the outline of a pipe that carries no water
   gold: '#e3b94f', goldDark: '#bf9637',

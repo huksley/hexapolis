@@ -11,6 +11,7 @@ import { shade } from '../src/render/lowpoly.js';
 import {
   drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setPixelRatio, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
+  drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, BRIDGE_DECK_Z,
 } from '../src/render/tiles.js';
 
 // True when `colour` is a palette colour or a shade() of one (the way the
@@ -587,4 +588,95 @@ test('ROAD_STEP is the bitmask the roads and pipes share', () => {
   assert.deepEqual(ROAD_STEP[2], [1, 0]);
   assert.deepEqual(ROAD_STEP[4], [0, 1]);
   assert.deepEqual(ROAD_STEP[8], [-1, 0]);
+});
+
+// ---------- bridges ----------
+
+// The masks of straight runs and their ends (1 N, 2 E, 4 S, 8 W).
+const RUN_MASKS = [2, 8, 10, 1, 4, 5, 0, 15];
+
+test('bridgeShapes() bakes sixteen shapes, one per neighbour mask, in palette colours', () => {
+  reset();
+  const shapes = bridgeShapes();
+  assert.equal(shapes.length, 16);
+  assert.equal(new Set(shapes.map((s) => s.length)).size > 1, true, 'masks differ');
+  for (let mask = 0; mask < 16; mask++) allPalette({ fills: shapes[mask].map((f) => ({ colour: f.colour })) }, `bridge ${mask}`);
+});
+
+test('a bridge deck is a slab above the water with railings, piers and a shadow', () => {
+  reset();
+  const shape = bridgeShapes()[10]; // E-W run
+  const tops = shape.filter((f) => f.colour === C.bridgeDeck);
+  assert.ok(tops.length >= 1, 'asphalt on top of the deck');
+  // Top of the deck at the tile centre: lifted by BRIDGE_DECK_Z above the ground.
+  const [tx, ty] = tileCentre(0, 0);
+  const near = shape.flatMap((f) => f.loops).map((l) => l[0]).sort((p, q) => Math.hypot(p[0] - tx, p[1] - ty))[0];
+  const lift = BRIDGE_DECK_Z * 16 * 2;
+  assert.ok(ty - near[1] > lift * 0.5, `deck is above the water (${ty - near[1]} px)`);
+  assert.ok(shape.some((f) => f.colour === C.bridgeWall || f.colour === C.bridgeWallDark), 'concrete side wall');
+  assert.ok(shape.some((f) => isShadeOfOne(f.colour, [C.bridgeRail, C.bridgeRailLight])), 'railings');
+  assert.ok(shape.some((f) => isShadeOfOne(f.colour, [C.bridgePier])), 'piers');
+  assert.ok(shape.some((f) => /^rgba\(20,30,50,0\.\d+\)$/.test(f.colour)), 'a soft contact shadow');
+});
+
+test('a bridge end has a ramp down to the bank, a middle tile does not', () => {
+  reset();
+  const end = bridgeShapes()[8], middle = bridgeShapes()[10];
+  // The ramp's sloped asphalt comes down to the ground at the tile edge: its
+  // lowest point is far lower than the flat deck's, which stays at BRIDGE_DECK_Z.
+  const lowest = (shape) => {
+    let y = -Infinity;
+    for (const f of shape) {
+      if (!isShadeOfOne(f.colour, [C.bridgeDeck])) continue;
+      for (const loop of f.loops) for (const p of loop) y = Math.max(y, p[1]);
+    }
+    return y;
+  };
+  // The flat deck's asphalt stays near the tile centre's height (lifted);
+  // the ramp's asphalt reaches well below it, toward the bank.
+  assert.ok(lowest(middle) < 0.5 * 16, `a middle tile stays flat (${lowest(middle)})`);
+  assert.ok(lowest(end) > lowest(middle) + 4, `ramp reaches down to the bank (${lowest(end)} > ${lowest(middle)})`);
+});
+
+test('drawBridge paints water under the deck, then the deck, its markings and the tile grid', () => {
+  reset();
+  const ctx = recordingCtx();
+  setMap({ terrain: new Array(MAP_W * MAP_H).fill(TILE.WATER), zone: new Uint8Array(MAP_W * MAP_H) });
+  drawBridge(ctx, 0, 0, 10);
+  const cols = colours(ctx);
+  const water = cols.indexOf(C.water) >= 0 || cols.indexOf(C.waterDark) >= 0;
+  assert.ok(water, 'water is painted first');
+  assert.ok(cols.indexOf(C.water) < cols.indexOf(C.bridgeDeck), 'the deck goes over the water');
+  assert.ok(cols.includes(C.lane), 'centre line on the deck');
+  allPalette(ctx, 'drawBridge');
+  setDetail(true);
+});
+
+test('far zoom drops the railing posts but keeps the deck and the railings', () => {
+  reset();
+  const far = recordingCtx(0.5); // camera scale below the fine-detail level
+  drawBridge(far, 0, 0, 10);
+  const near = recordingCtx();
+  drawBridge(near, 0, 0, 10);
+  assert.ok(near.calls > far.calls, `fine detail draws more (${near.calls} > ${far.calls})`);
+  assert.ok(colours(near).includes(C.lane), 'the deck keeps its markings when far');
+});
+
+test('drawBridgeWater lays the deck reflection and pier shallows on the water, inside the palette', () => {
+  reset();
+  const ctx = recordingCtx();
+  setMap({ terrain: new Array(MAP_W * MAP_H).fill(TILE.WATER), zone: new Uint8Array(MAP_W * MAP_H) });
+  drawBridgeWater(ctx, 0, 0, 10);
+  assert.ok(colours(ctx).every((c) => c.startsWith('rgba(') || c === C.waterLight));
+  assert.ok(colours(ctx).includes(C.waterLight), 'shallows around the pier');
+});
+
+test('the land road tiles next to a bridge are unchanged', () => {
+  reset();
+  const ctx = recordingCtx();
+  setMap({ terrain: new Array(MAP_W * MAP_H).fill(TILE.GRASS), zone: new Uint8Array(MAP_W * MAP_H) });
+  drawTile(ctx, 0, 0, TILE.GRASS, 0, 1, 2);
+  const roadCols = colours(ctx);
+  assert.ok(roadCols.includes(C.road));
+  assert.ok(!roadCols.includes(C.bridgeDeck));
 });

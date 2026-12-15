@@ -10,6 +10,7 @@
 //   drawTileShade(ctx, sx, sy, darkness)       night tint of one tile
 //   setAnimTime(t)                             clock for the water waves
 //   setGridVisible(on)                         faint tile outlines
+//   drawBridge(ctx, sx, sy, neighbors)           a bridge deck over water (city.bridge)
 //   drawPipe(ctx, sx, sy, neighbors)            water pipe toward each connected
 //          neighbour (same bitmask as roads: 1 = -ty, 2 = +tx, 4 = +ty, 8 = -tx)
 //   setDetail(on)                              ground detail (meadow patches, tufts,
@@ -652,6 +653,201 @@ export function drawRoadMarks(ctx, sx, sy, neighbors = 0) {
   flushGround();
 }
 
+// ---------- bridges ----------
+
+// A bridge tile: water, then a deck slab the width of a land road, railings
+// along both sides, a pier in the water under it and, on an end tile (the
+// next tile along the run is land), a ramp that brings the deck down to the
+// road. Sixteen shapes are baked, one per neighbour mask (the same bitmask as
+// roads: 1 N, 2 E, 4 S, 8 W; a bridge is straight, so 2|8 or 1|4).
+//
+// Deck height above the water in tile heights (the kit's z unit: 1 = a tile's
+// half height, 16 world px). The scene lifts vehicles on a bridge by it.
+export const BRIDGE_DECK_Z = 0.5;
+// Half width of the asphalt (a land road's drivable width inside its curbs).
+export const BRIDGE_HALF = 0.4;
+const DECK_T = 0.14; // slab thickness: its side wall shows above the water
+const RAIL_H = 0.14, RAIL_T = 0.03; // railing wall standing on the deck's edge
+const PIER_R = 0.11;
+const RAMP_A0 = 0.08; // the ramp starts this far behind the end tile's centre
+const RAMP_END_Z = 0.03; // height of the ramp's foot at the bank (the road)
+const RAMP_RAIL_H = 0.1; // railing height at the foot
+
+// The run's axes: `a` along it, `p` across it, as unit steps in tile units.
+function bridgeAxes(mask) {
+  return (mask & 10) ? { ax: 1, ay: 0, px: 0, py: 1 } : { ax: 0, ay: 1, px: 1, py: 0 }; // E-W : N-S
+}
+const bat = (v, a, c, z) => ({ x: v.ax * a + v.px * c, y: v.ay * a + v.py * c, z });
+// Box in run coordinates (a0..a1 along, c0..c1 across) seen from all four
+// sides: the kit's box() draws the two walls toward the camera, the other two
+// are added (a pier stands in open water; a deck end faces the bank).
+function runBox(m, v, a0, c0, a1, c1, z0, z1, colour, sides) {
+  const p = [bat(v, a0, c0, 0), bat(v, a1, c1, 0)];
+  m.box(Math.min(p[0].x, p[1].x), Math.min(p[0].y, p[1].y), Math.max(p[0].x, p[1].x), Math.max(p[0].y, p[1].y), z0, z1, colour, sides);
+  m.face([bat(v, a0, c0, z0), bat(v, a1, c0, z0), bat(v, a1, c0, z1), bat(v, a0, c0, z1)], sides?.left || colour, { x: -v.px, y: -v.py, z: 0 });
+  m.face([bat(v, a0, c0, z0), bat(v, a0, c1, z0), bat(v, a0, c1, z1), bat(v, a0, c0, z1)], colour, { x: -v.ax, y: -v.ay, z: 0 });
+}
+
+// A crossing: bridge tiles on both axes meet here (two runs share a tile).
+function bridgeCrossing(mask) { return (mask & 10) !== 0 && (mask & 5) !== 0; }
+
+// Open ends of the run (the next tile along the axis is not a bridge):
+// [toward +a, toward -a].
+function openEnds(mask) {
+  const ew = (mask & 10) !== 0;
+  return [!(mask & (ew ? 2 : 4)), !(mask & (ew ? 8 : 1))];
+}
+
+// The deck, railings, pier and ramps of one mask (no posts: those are baked
+// apart for the far zoom).
+function buildBridge(mask) {
+  const m = new Mesh();
+  const v = bridgeAxes(mask);
+  const z = BRIDGE_DECK_Z, zb = z - DECK_T, H = BRIDGE_HALF;
+  const ends = openEnds(mask), crossing = bridgeCrossing(mask);
+  // Soft shadow of the deck on the water, toward the lower right.
+  if (detailOn) {
+    const q0 = bat(v, -0.5, -H, 0), q1 = bat(v, 0.5, H, 0);
+    addShadow(m, q0.x, q0.y, q1.x, q1.y, 1.6);
+  }
+  // Pier: two concrete columns standing on the river bed under the deck's
+  // edges (seen beside the slab along the near side), a cross beam under the
+  // slab tying them, and a lighter cap on each column just under the beam.
+  for (const sgn of [-1, 1]) {
+    const c = sgn * (H - PIER_R - 0.02);
+    runBox(m, v, -PIER_R, c - PIER_R, PIER_R, c + PIER_R, 0, zb - 0.05, C.bridgePier);
+    runBox(m, v, -PIER_R - 0.03, c - PIER_R - 0.03, PIER_R + 0.03, c + PIER_R + 0.03, zb - 0.055, zb - 0.02, C.bridgeWall);
+  }
+  runBox(m, v, -PIER_R * 0.8, -H + 0.03, PIER_R * 0.8, H - 0.03, zb - 0.025, zb + 0.005, C.bridgeWallDark);
+  // Deck slab between the ramps (the full tile when neither end is open). A
+  // crossing is a full square of deck, open on all four sides.
+  const a0 = ends[1] ? -RAMP_A0 : -0.5, a1 = ends[0] ? RAMP_A0 : 0.5;
+  if (crossing) {
+    m.box(-0.5, -0.5, 0.5, 0.5, zb, z, C.bridgeDeck, { top: C.bridgeDeck, left: C.bridgeWall, right: C.bridgeWallDark });
+  } else {
+    runBox(m, v, a0, -H, a1, H, zb, z, C.bridgeDeck, { top: C.bridgeDeck, left: C.bridgeWall, right: C.bridgeWallDark });
+  }
+  // Ramp on an end tile: the deck stays flat over the river half of the
+  // tile, then slopes down to the bank, where an abutment (a concrete block
+  // just above the road) carries its foot. Sloped asphalt top, concrete sides
+  // that taper with it, railings following the slope.
+  for (const end of [0, 1]) {
+    if (!ends[end] || crossing) continue;
+    const s = end === 0 ? 1 : -1; // toward +a or -a
+    const ar = -RAMP_A0 * s, ae = 0.5 * s; // from the deck (full height) to the bank
+    const za = z, ze = RAMP_END_Z;
+    m.poly([bat(v, ar, -H, za), bat(v, ae, -H, ze), bat(v, ae, H, ze), bat(v, ar, H, za)], C.bridgeDeck);
+    // The slab's side wall tapers from the deck's thickness to the abutment.
+    for (const sgn of [-1, 1]) {
+      const c = H * sgn;
+      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, 0), bat(v, ar, c, zb)], sgn < 0 ? C.bridgeWall : C.bridgeWallDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+    }
+    // Railing down the ramp: a sloped wall on each side.
+    for (const sgn of [-1, 1]) {
+      const c = H * sgn, ci = c - sgn * RAIL_T;
+      m.poly([bat(v, ar, c, za + RAIL_H), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAIL_H)], C.bridgeRailLight);
+      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ar, c, za + RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+      m.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
+    }
+  }
+  // Railings: a low wall with a lighter cap along both sides of the deck.
+  for (const sgn of crossing ? [] : [-1, 1]) {
+    const ci = sgn * (H - RAIL_T), ce = sgn * H;
+    const lo = Math.min(ci, ce), hi = Math.max(ci, ce);
+    const r0 = bat(v, -0.5, lo, 0), r1 = bat(v, 0.5, hi, 0);
+    m.box(Math.min(r0.x, r1.x), Math.min(r0.y, r1.y), Math.max(r0.x, r1.x), Math.max(r0.y, r1.y), z, z + RAIL_H, C.bridgeRail,
+      { top: C.bridgeRailLight, left: C.bridgeRail, right: C.bridgeRailDark });
+    // The wall facing away from the camera (the far railing's back) is seen
+    // over the deck: a shaded face.
+    m.face([bat(v, -0.5, ce, z), bat(v, 0.5, ce, z), bat(v, 0.5, ce, z + RAIL_H), bat(v, -0.5, ce, z + RAIL_H)], C.bridgeRailDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+  }
+  return m;
+}
+
+// Railing posts (fine detail only): a block a little taller than the wall at
+// both ends and the middle of each railing.
+function buildBridgePosts(mask) {
+  const m = new Mesh();
+  const v = bridgeAxes(mask);
+  const z = BRIDGE_DECK_Z + RAIL_H, H = BRIDGE_HALF;
+  if (bridgeCrossing(mask)) return bakeMesh(m);
+  for (const sgn of [-1, 1]) {
+    const lo = Math.min(sgn * (H - RAIL_T), sgn * H), hi = Math.max(sgn * (H - RAIL_T), sgn * H);
+    for (const a of [-0.46, 0, 0.46]) {
+      runBox(m, v, a - 0.02, lo, a + 0.02, hi, z - 0.01, z + 0.02, C.bridgeRailDark, { top: C.bridgeRailLight });
+    }
+  }
+  return bakeMesh(m);
+}
+
+const BRIDGES = [], BRIDGE_POSTS = [];
+function rebuildBridges() {
+  BRIDGES.length = 0;
+  BRIDGE_POSTS.length = 0;
+  for (let mask = 0; mask < 16; mask++) {
+    BRIDGES.push(bakeMesh(buildBridge(mask)));
+    BRIDGE_POSTS.push(buildBridgePosts(mask));
+  }
+}
+// The 16 baked bridge shapes, one per neighbour mask (tests, specimen tools).
+export function bridgeShapes() { return BRIDGES; }
+// The railing posts of every mask, drawn at the fine detail level only.
+export function bridgePostShapes() { return BRIDGE_POSTS; }
+
+// Paint a bridge tile: the water, the deck of its neighbour mask, the lane
+// markings on the deck and the tile grid. The scene calls this instead of
+// drawTile for a tile with city.bridge set.
+export function drawBridge(ctx, sx, sy, neighbors = 0) {
+  const mask = neighbors & 15;
+  const tx = Math.round((sx / HW + sy / HH) / 2), ty = Math.round((sy / HH - sx / HW) / 2);
+  drawWater(ctx, sx, sy, tx, ty);
+  flushGround();
+  drawBaked(ctx, BRIDGES[mask], sx, sy);
+  if (fineDetail(ctx)) drawBaked(ctx, BRIDGE_POSTS[mask], sx, sy);
+  // Centre line on the deck, like a land road's: dashes toward each end,
+  // kept on the flat part when the tile ends in a ramp.
+  const v = bridgeAxes(mask), z = BRIDGE_DECK_Z + 0.006;
+  const ends = openEnds(mask);
+  for (const s of [-1, 1]) {
+    const open = s > 0 ? ends[0] : ends[1];
+    const far = open ? RAMP_A0 - 0.02 : 0.38;
+    if (far <= 0.14) continue;
+    const p0 = bat(v, 0.1 * s, -LANE_W, 0), p1 = bat(v, far * s, LANE_W, 0);
+    groundQuad(ctx, sx, sy, C.lane, Math.min(p0.x, p1.x), Math.min(p0.y, p1.y), Math.max(p0.x, p1.x), Math.max(p0.y, p1.y), z);
+  }
+  flushGround();
+  if (gridVisible) {
+    ctx.strokeStyle = C.grid;
+    ctx.lineWidth = 1;
+    diamondPath(ctx, sx, sy);
+    ctx.stroke();
+  }
+}
+
+// The water around a bridge, painted after every tile of the ground pass (the
+// scene's second loop), so the deck's reflection may reach into the next tile
+// without being covered by its water: a pale streak along the deck's near
+// side (the sky seen in the water under the bridge) and shallows around the
+// near pier's foot. Nothing on a tile without a bridge.
+export function drawBridgeWater(ctx, sx, sy, neighbors = 0) {
+  const mask = neighbors & 15;
+  const v = bridgeAxes(mask);
+  const H = BRIDGE_HALF;
+  // The deck's reflection fades with distance from the deck.
+  for (let k = 0; k < 3; k++) {
+    const c0 = H + 0.01 + k * 0.1, c1 = c0 + 0.11;
+    const e0 = bat(v, -0.5, c0, 0), e1 = bat(v, 0.5, c1, 0);
+    groundQuad(ctx, sx, sy, hexToRgba(C.waterLight, 0.42 - k * 0.12), Math.min(e0.x, e1.x), Math.min(e0.y, e1.y), Math.max(e0.x, e1.x), Math.max(e0.y, e1.y), 0.002);
+  }
+  if (!bridgeCrossing(mask)) {
+    // Shallows around the near pier's foot.
+    const r = PIER_R + 0.1;
+    const q0 = bat(v, -r, H - 0.04, 0), q1 = bat(v, r, H + r, 0);
+    groundQuad(ctx, sx, sy, C.waterLight, Math.min(q0.x, q1.x), Math.min(q0.y, q1.y), Math.max(q0.x, q1.x), Math.max(q0.y, q1.y), 0.002);
+  }
+  flushGround();
+}
+
 // ---------- water pipes ----------
 
 // A water pipe tile: a low capped conduit toward every connected neighbour
@@ -982,6 +1178,7 @@ function rebuildBakes() {
 }
 rebuildBakes();
 rebuildPipes();
+rebuildBridges();
 
 function drawForest(ctx, sx, sy, tx, ty) {
   const seed = seedOf(tx, ty);

@@ -5,6 +5,7 @@
 //   drawTile(ctx, sx, sy, tile, zone, road, neighbors?)      tiles.js
 //   drawTileShade(ctx, sx, sy, darkness)                      tiles.js
 //   drawPipe(ctx, sx, sy, neighbors, underRoad?)              tiles.js
+//   drawBridge(ctx, sx, sy, neighbors)                       tiles.js
 //   drawRoadMarks(ctx, sx, sy, neighbors)  lane markings     tiles.js
 //   setGridVisible(on)  setAnimTime(t)  setDetail(on)         tiles.js
 //   setPixelRatio(dpr)  display px per CSS px, for the tile LOD   tiles.js
@@ -15,7 +16,7 @@
 //
 // Art direction: .agents/skills/lowpoly-iso/SKILL.md
 export {
-  drawTile, drawTileShade, drawPipe, drawRoadMarks, setGridVisible, setAnimTime, setDetail, setPixelRatio, setMap, drawNightTint,
+  drawTile, drawTileShade, drawPipe, drawRoadMarks, drawBridge, drawBridgeWater, setGridVisible, setAnimTime, setDetail, setPixelRatio, setMap, drawNightTint,
 } from './tiles.js';
 export { drawBuilding, drawBuildingGlow } from './buildings.js';
 export { drawVehicle, drawVehicleGlow } from './vehicles.js';
