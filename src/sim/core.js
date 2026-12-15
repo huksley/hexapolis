@@ -94,6 +94,10 @@ export const BUILDINGS = Object.freeze({
   park:      { name: 'Park', kind: 'park', w: 2, h: 2, cost: 200, upkeep: 5, power: 0, jobs: 0, radius: 6 },
   plaza:     { name: 'Plaza', kind: 'park', w: 1, h: 1, cost: 100, upkeep: 1, power: 0, jobs: 0, radius: 4 },
   tree:      { name: 'Tree', kind: 'park', w: 1, h: 1, cost: 10, upkeep: 0, power: 0, jobs: 0, radius: 2 },
+  // Waterfront: a promenade is laid on a bank tile next to water, a pier
+  // stands on a water tile next to land (see WATER_RULES in city.js).
+  promenade: { name: 'Promenade', kind: 'park', w: 1, h: 1, cost: 40, upkeep: 1, power: 0, jobs: 0, radius: 4, shore: 'land' },
+  pier:      { name: 'Pier', kind: 'park', w: 1, h: 1, cost: 60, upkeep: 2, power: 0, jobs: 0, radius: 3, shore: 'water' },
   // San Francisco landmarks. kind 'landmark': one per city, unlocked by the
   // city's size (see UNLOCKS); each raises land value in its radius and adds
   // civic pride to happiness.
@@ -172,6 +176,9 @@ export const TOOLS = Object.freeze([
   { id: 'place-park', label: 'Park', icon: '🌳', kind: 'click', building: 'park', cost: BUILDINGS.park.cost, key: 'g' },
   { id: 'place-plaza', label: 'Plaza', icon: '⛲', kind: 'click', building: 'plaza', cost: BUILDINGS.plaza.cost, key: 'z' },
   { id: 'place-tree', label: 'Tree', icon: '🌲', kind: 'click', building: 'tree', cost: BUILDINGS.tree.cost, key: 'e' },
+  // Waterfront (keys b and j: free letters near the park tools).
+  { id: 'place-promenade', label: 'Promenade', icon: '🚶', kind: 'click', building: 'promenade', cost: BUILDINGS.promenade.cost, key: 'b' },
+  { id: 'place-pier', label: 'Pier', icon: '⛵', kind: 'click', building: 'pier', cost: BUILDINGS.pier.cost, key: 'j' },
   // Landmarks: one tool per landmark, in unlock order (keys 5-9 and 0).
   { id: 'place-transamerica', label: 'Pyramid', icon: '🕋', kind: 'click', building: 'transamerica', cost: BUILDINGS.transamerica.cost, key: '5' },
   { id: 'place-coit', label: 'Coit Tower', icon: '🗼', kind: 'click', building: 'coit', cost: BUILDINGS.coit.cost, key: '6' },

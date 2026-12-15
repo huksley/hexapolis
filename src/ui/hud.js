@@ -35,6 +35,7 @@ const TOOL_GROUPS = [
   { id: 'power', label: 'Power & water', match: (t) => t.building && ['power', 'water'].includes(BUILDINGS[t.building].kind) },
   { id: 'services', label: 'Services', match: (t) => t.building && BUILDINGS[t.building].kind === 'service' },
   { id: 'landmarks', label: 'Landmarks', match: (t) => t.building && BUILDINGS[t.building].kind === 'landmark' },
+  { id: 'waterfront', label: 'Waterfront', match: (t) => t.building && BUILDINGS[t.building].shore !== undefined },
   { id: 'parks', label: 'Parks', match: () => true },
 ];
 
@@ -194,6 +195,8 @@ export function formatSupply(demand, supply) {
 
 // Builds the text of the info panel from a tile lookup. Returns null when
 // the coordinates are outside the map.
+const WATER_SIDE_LABEL = { n: 'north', e: 'east', s: 'south', w: 'west' };
+
 export function describeTile(info, sel) {
   if (!info || !sel) return null;
   const cx = Number(sel.x), cy = Number(sel.y);
@@ -227,6 +230,10 @@ export function describeTile(info, sel) {
     // Always a label (the first era for bare tiles and records from older
     // saves), so callers can print it without a null check.
     eraLabel: cityMod.eraLabel(b?.era),
+    // Waterfront: the building's side toward the water ('n', 'e', 's', 'w')
+    // or null. A bare tile is waterfront land when water touches it.
+    waterSide: b ? (b.waterSide ?? null) : null,
+    waterfront: b ? b.waterSide != null : cityMod.touchesWater(info, cx, cy),
   };
 }
 
@@ -886,6 +893,7 @@ export class Hud {
       if (d.population) rows.push(`<div class="hud-info-row"><span>Residents</span><b>${fmtInt(d.population)}</b></div>`);
       if (d.jobs) rows.push(`<div class="hud-info-row"><span>Jobs</span><b>${fmtInt(d.jobs)}</b></div>`);
       if (cat && cat.kind === 'zone' && d.eraLabel) rows.push(`<div class="hud-info-row"><span>Era</span><b>${d.eraLabel}</b></div>`);
+      if (d.waterSide) rows.push(`<div class="hud-info-row"><span>Waterfront</span><b class="is-good">Faces ${WATER_SIDE_LABEL[d.waterSide]}</b></div>`);
       if (d.power) rows.push(`<div class="hud-info-row"><span>Power</span><b>${d.power > 0 ? '+' : ''}${fmtInt(d.power)} MW</b></div>`);
       rows.push(`<div class="hud-info-row"><span>Power line</span><b class="${d.powered ? 'is-good' : 'is-bad'}">${d.powered ? 'Connected' : 'No power'}</b></div>`);
       if (d.water || d.building) rows.push(`<div class="hud-info-row"><span>Water</span><b class="${d.watered ? 'is-good' : 'is-bad'}">${d.watered ? 'Supplied' : 'No water'}</b></div>`);

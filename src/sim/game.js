@@ -74,6 +74,7 @@ export function placementMessage(problem, spec) {
   switch (problem) {
     case 'money': return `Not enough funds for ${name} (costs $${spec.cost}).`;
     case 'water': return `${name} cannot be built on water.`;
+    case 'shore': return spec?.shore === 'water' ? `${name} needs water next to land.` : `${name} needs a bank next to water.`;
     case 'road': return `${name} needs a clear site: a road is in the way.`;
     case 'occupied': return `${name} needs a clear site: something is already built there.`;
     case 'edge': return `${name} does not fit at the edge of the map.`;

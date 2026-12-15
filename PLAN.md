@@ -39,6 +39,9 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
 - [x] bridges: road dragged straight across water makes a bridge (perpendicular, two free tiles on each bank, a road counts as free); deck, railings and piers drawn; traffic crosses
+- [x] waterfront, sim: +25 land value on the water, +10 within two tiles; every building records the side it turns to the water; promenade and pier in the catalog with the WATER RULES; tile info says Waterfront (@queen)
+- [ ] waterfront, buildings: decks, balconies and shop fronts turned to the water; docks and cranes for industry (see docs/waterfront.md)
+- [ ] waterfront, shore: the promenade and the pier drawn (rows join into one boardwalk; the pier reuses the bridge deck)
 
 ## Art rework: low poly (replaces the pixel art)
 
@@ -173,6 +176,39 @@ Rules (game.buildRoadLine, refused as a whole with a message):
 Renderer: a bridge tile draws the water and then a deck with road markings,
 railings on both sides and piers in the water, joined to the land road at
 its ends; agents on a bridge tile are lifted by the deck height.
+
+### Waterfront (src/sim/city.js, game.js, save.js; src/ui/hud.js)
+
+Design note: `docs/waterfront.md`.
+
+    WATERFRONT_BONUS = 25   land value for a land tile with water next to it
+                           (along a side or at a corner)
+    NEAR_WATER_BONUS = 10   land within two tiles of water (5x5 look-around)
+    b.waterSide             'n' | 'e' | 's' | 'w' | null on every building:
+                           the side of the footprint with the most water next
+                           to it (diagonals count for both sides they touch;
+                           ties go n, e, s, w). Set when the building is
+                           placed or grown and recomputed on load. Buildings
+                           with null draw exactly as before.
+    BUILDINGS.promenade     kind 'park', 1x1, cost 40, upkeep 1, radius 4,
+                           shore: 'land'   land value like a plaza (+20)
+    BUILDINGS.pier          kind 'park', 1x1, cost 60, upkeep 2, radius 3,
+                           shore: 'water'  land value +10 around its tile
+    TOOLS place-promenade (key b), place-pier (key j), HUD group 'waterfront'
+
+WATER RULES (city.placementProblem, refused with a toast):
+  - promenade: on a land tile (sand or grass) with water next to it;
+  - pier: on a water tile with land next to it;
+  - neither on a road, a bridge tile or another building's footprint.
+The pier's tile stays terrain 'water' (the water keeps moving under it) and
+is in city.footprint, so nothing else is built there; bulldoze removes it.
+
+Tile info (describeTile): `waterSide` of the building on the tile, and
+`waterfront` true for a building on the water or a bare tile next to it.
+
+Renderer: buildings read `b.waterSide` for the side that gets the deck,
+balconies, shop front or dock. The promenade and the pier are drawn from
+the buildings list like the other park buildings.
 
 ### Traffic (src/sim/traffic.js)
 

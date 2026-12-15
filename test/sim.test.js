@@ -10,8 +10,10 @@ import {
   LAND_BASE, createCity, inBounds, isLand, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget,
   zoneId, zoneName, ROAD_UPKEEP, plantStarterTown, STARTER_TOWN,
   eraFor, eraLabel, buildingValue, LANDMARK_LAND_BONUS,
+  WATERFRONT_BONUS, NEAR_WATER_BONUS, waterSideOf,
   landmarkUnlocked, lockedReason, landmarkProgress, hasLandmark,
 } from '../src/sim/city.js';
+import { serializeCity, applySave } from '../src/sim/save.js';
 import { Game, landmarkLockedMessage } from '../src/sim/game.js';
 import { buildDowntown } from '../src/sim/scenarios.js';
 
@@ -1797,4 +1799,137 @@ test('bulldozing a deck tile removes the bridge there and leaves the water', () 
   assert.equal(city.terrain[i], TILE.WATER);
   assert.equal(city.funds, funds - BULLDOZE_COST, 'a deck tile is bulldozed like a road tile');
   assert.equal(count(city.bridge), 3);
+});
+
+// --- Waterfront -----------------------------------------------------------
+
+// A city with a straight shore along the east side: land west of it, a bank
+// of sand on the two columns before the water (x = SHORE_X - 1, SHORE_X),
+// water from SHORE_X + 1 eastwards.
+const SHORE_X = 30;
+const WATER_X = SHORE_X + 1;
+function shoreTerrain(city) {
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 0; x < MAP_W; x++) city.terrain[idx(x, y)] = x > SHORE_X ? TILE.WATER : x >= SHORE_X - 1 ? TILE.SAND : TILE.GRASS;
+  }
+}
+function shoreCity(seed = 7) {
+  const city = blankCity(seed);
+  shoreTerrain(city);
+  recompute(city);
+  return city;
+}
+
+test('waterfront: the lot on the water is worth more than land near it, and that more than dry land', () => {
+  const city = shoreCity();
+  assert.equal(city.landValue[idx(SHORE_X, 20)], LAND_BASE + WATERFRONT_BONUS, 'the bank touches the water');
+  assert.equal(city.landValue[idx(SHORE_X - 1, 20)], LAND_BASE + NEAR_WATER_BONUS, 'two tiles from the water');
+  assert.equal(city.landValue[idx(SHORE_X - 2, 20)], LAND_BASE, 'three tiles from the water');
+  assert.equal(city.landValue[idx(WATER_X, 20)], LAND_BASE, 'water itself gets no bonus');
+});
+
+test('waterfront: water at a corner counts as touching', () => {
+  const city = blankCity();
+  city.terrain.fill(TILE.GRASS);
+  city.terrain[idx(20, 20)] = TILE.WATER;
+  recompute(city);
+  assert.equal(city.landValue[idx(20, 20)], LAND_BASE);
+  for (const [dx, dy] of [[1, 0], [0, 1], [1, 1], [-1, -1]]) {
+    assert.equal(city.landValue[idx(20 + dx, 20 + dy)], LAND_BASE + WATERFRONT_BONUS, `(${20 + dx}, ${20 + dy}) touches the water`);
+  }
+  assert.equal(city.landValue[idx(22, 20)], LAND_BASE + NEAR_WATER_BONUS, 'two tiles east');
+  assert.equal(city.landValue[idx(22, 22)], LAND_BASE + NEAR_WATER_BONUS, 'two tiles diagonally');
+  assert.equal(city.landValue[idx(23, 22)], LAND_BASE, 'out of reach');
+});
+
+test('waterfront: a building records the side that faces the water', () => {
+  const city = shoreCity();
+  assert.equal(placeBuilding(city, 'house', SHORE_X, 20).waterSide, 'e', 'a house on the bank faces east');
+  assert.equal(placeBuilding(city, 'tower', SHORE_X - 1, 10).waterSide, 'e', 'a 2x2 tower with its east column on the bank');
+  assert.equal(placeBuilding(city, 'house', SHORE_X - 8, 20).waterSide, null, 'no water next to it');
+  // Water on two sides: the side with the most water wins.
+  const c2 = shoreCity();
+  for (let x = 0; x < MAP_W; x++) c2.terrain[idx(x, 22)] = TILE.WATER; // a canal along row 22
+  recompute(c2);
+  assert.equal(placeBuilding(c2, 'tower', SHORE_X - 2, 20).waterSide, 's', 'x 28..29, y 20..21: four water tiles south, one at the south-east corner');
+  assert.equal(waterSideOf(c2, SHORE_X - 4, 21, 1, 1), 's', 'only the canal to the south');
+  assert.equal(waterSideOf(c2, SHORE_X - 1, 23, 1, 1), 'n', 'only the canal to the north');
+  assert.equal(waterSideOf(c2, SHORE_X - 4, 22, 1, 1), 'e', 'in the canal: water east and west, east wins the tie');
+  assert.equal(waterSideOf(c2, SHORE_X - 4, 19, 1, 1), null, 'two rows from the canal: no water next to it');
+});
+
+test('waterfront: promenade and pier follow the water rules', () => {
+  const city = shoreCity();
+  // Promenade: land next to water; not on water, not away from it.
+  assert.equal(placementProblem(city, SHORE_X, 20, BUILDINGS.promenade), null, 'the bank next to water');
+  assert.equal(placementProblem(city, WATER_X, 20, BUILDINGS.promenade), 'water', 'not on water');
+  assert.equal(placementProblem(city, SHORE_X - 4, 20, BUILDINGS.promenade), 'shore', 'not away from the water');
+  // Pier: water next to land; not on land, not in open water.
+  assert.equal(placementProblem(city, WATER_X, 20, BUILDINGS.pier), null, 'water next to the bank');
+  assert.equal(placementProblem(city, SHORE_X, 20, BUILDINGS.pier), 'water', 'not on land');
+  assert.equal(placementProblem(city, WATER_X + 2, 20, BUILDINGS.pier), 'shore', 'not in open water');
+  // Placing them: the footprint is taken, the terrain stays what it was.
+  const p = placeBuilding(city, 'promenade', SHORE_X, 20);
+  assert.ok(p, 'promenade placed');
+  assert.equal(city.terrain[idx(SHORE_X, 20)], TILE.SAND, 'the bank stays sand under a promenade');
+  assert.equal(placementProblem(city, SHORE_X, 20, BUILDINGS.promenade), 'occupied');
+  const pier = placeBuilding(city, 'pier', WATER_X, 20);
+  assert.ok(pier, 'pier placed');
+  assert.equal(city.terrain[idx(WATER_X, 20)], TILE.WATER, 'the water stays water under a pier');
+  assert.equal(city.footprint[idx(WATER_X, 20)], pier.id);
+  assert.equal(placementProblem(city, WATER_X, 20, BUILDINGS.pier), 'occupied');
+  assert.equal(canBuildAt(city, WATER_X, 20), false, 'nothing else builds on the pier tile');
+  // A road or a bridge is in the way.
+  city.road[idx(SHORE_X, 21)] = 1;
+  assert.equal(placementProblem(city, SHORE_X, 21, BUILDINGS.promenade), 'road');
+  removeBuilding(city, pier);
+  city.bridge[idx(WATER_X, 21)] = 1;
+  assert.equal(placementProblem(city, WATER_X, 21, BUILDINGS.pier), 'road');
+  // Not enough funds.
+  city.funds = 0;
+  assert.equal(placementProblem(city, SHORE_X, 19, BUILDINGS.promenade), 'money');
+});
+
+test('waterfront: promenade and pier raise the land around them like a plaza', () => {
+  const city = shoreCity();
+  const far = idx(SHORE_X - 4, 20);
+  const before = city.landValue[far];
+  placeBuilding(city, 'promenade', SHORE_X, 20);
+  recompute(city);
+  assert.ok(city.landValue[far] > before, `land near a promenade is worth more (${before} -> ${city.landValue[far]})`);
+  const bank = idx(SHORE_X, 21);
+  assert.ok(city.landValue[bank] > LAND_BASE + WATERFRONT_BONUS, 'the bank next to a promenade gains more than the waterfront bonus alone');
+});
+
+test('waterfront: the Game places a promenade and a pier, and says why when it cannot', () => {
+  const game = blankGame();
+  shoreTerrain(game.city);
+  recompute(game.city);
+  const city = game.city;
+  const toasts = [];
+  game.bus = new EventBus();
+  game.bus.on('toast', (e) => toasts.push(e.text));
+  const funds = city.funds;
+  assert.equal(game.placeBuilding('promenade', SHORE_X, 20), true);
+  assert.equal(city.funds, funds - BUILDINGS.promenade.cost);
+  assert.equal(game.placeBuilding('pier', WATER_X, 20), true);
+  assert.equal(game.placeBuilding('pier', WATER_X + 3, 20), false);
+  assert.match(toasts.at(-1), /needs water next to land/);
+  assert.equal(game.placeBuilding('promenade', SHORE_X - 4, 20), false);
+  assert.match(toasts.at(-1), /needs a bank next to water/);
+  // Bulldozing the pier frees the water tile again.
+  assert.equal(game.bulldozeRect(WATER_X, 20, 1, 1), true);
+  assert.equal(city.footprint[idx(WATER_X, 20)], 0);
+  assert.equal(city.terrain[idx(WATER_X, 20)], TILE.WATER);
+});
+
+test('waterfront: a save from before waterSide gets it back on load', () => {
+  const city = shoreCity();
+  const house = placeBuilding(city, 'house', SHORE_X, 20);
+  const doc = serializeCity(city);
+  assert.equal(doc.buildings[0].waterSide, 'e', 'saved with the city');
+  delete doc.buildings[0].waterSide;
+  const loaded = applySave(createCity(7), JSON.parse(JSON.stringify(doc)));
+  const back = loaded.buildings.find((b) => b.id === house.id);
+  assert.equal(back.waterSide, 'e', 'recomputed from the terrain');
 });

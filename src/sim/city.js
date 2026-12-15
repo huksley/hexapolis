@@ -95,13 +95,17 @@ export const TAX_PER_JOB = 3;          // $ per job per month
 export const ROAD_UPKEEP = 0.5;        // $ per road tile per month
 
 // Land value runs 0..100. Parks and services raise it near their footprint,
-// waterfront adds a bonus, pollution (0..~20 per tile) is multiplied by
+// the waterfront adds a bonus, pollution (0..~20 per tile) is multiplied by
 // POLLUTION_LAND_PENALTY before it is subtracted.
 export const LAND_BASE = 30;
-const WATERFRONT_BONUS = 15;
+// Waterfront: a lot that touches the water gets WATERFRONT_BONUS, land within
+// WATERFRONT_REACH tiles of it gets the smaller NEAR_WATER_BONUS.
+export const WATERFRONT_BONUS = 25;
+export const NEAR_WATER_BONUS = 10;
+const WATERFRONT_REACH = 2;
 const SERVICE_LAND_BONUS = 4;
 const POLLUTION_LAND_PENALTY = 3;
-const PARK_BONUS = { park: 40, plaza: 20, tree: 8 };
+const PARK_BONUS = { park: 40, plaza: 20, tree: 8, promenade: 20, pier: 10 };
 // A landmark lifts its surroundings like a park of the same radius would,
 // but three times as strongly (a Park, the strongest park, gives up to 40).
 export const LANDMARK_LAND_BONUS = 3 * PARK_BONUS.park;
@@ -433,10 +437,43 @@ export function canBuildAt(city, x, y, w = 1, h = 1) {
 // Why a catalog building of footprint w x h cannot be built with its origin
 // tile at (x, y): a short reason for the player, or null when it can be.
 //   'water' | 'road' | 'occupied' | 'edge' | 'money' | 'unknown'
+// WATER RULES: a promenade is laid on a land tile (not water) that has
+// water next to it; a pier stands on a water tile that has land next to it.
+// Neither may cover a road, a bridge or another building.
+export function shoreProblem(city, x, y, spec) {
+  const i = y * MAP_W + x;
+  const water = city.terrain[i] === TILE.WATER;
+  if (spec.shore === 'water') {
+    if (!water) return 'water'; // not on water: the pier has nothing to stand in
+    if (!touchesLand(city, x, y)) return 'shore';
+  } else {
+    if (water) return 'water';
+    if (!touchesWater(city, x, y)) return 'shore';
+  }
+  if (city.road[i] || city.bridge?.[i]) return 'road';
+  if (city.footprint[i]) return 'occupied';
+  return null;
+}
+
+function touchesLand(city, x, y) {
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const tx = x + dx, ty = y + dy;
+      if (tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && city.terrain[ty * MAP_W + tx] !== TILE.WATER) return true;
+    }
+  }
+  return false;
+}
+
 export function placementProblem(city, x, y, spec) {
   if (!spec) return 'unknown';
   const w = spec.w || 1, h = spec.h || 1;
   if (city.funds < (spec.cost || 0)) return 'money';
+  if (spec.shore) {
+    const problem = shoreProblem(city, x, y, spec);
+    return problem === 'shore' ? 'shore' : problem;
+  }
   for (let ty = y; ty < y + h; ty++) {
     for (let tx = x; tx < x + w; tx++) {
       if (tx < 0 || ty < 0 || tx >= MAP_W || ty >= MAP_H) return 'edge';
@@ -524,13 +561,17 @@ function insertBuilding(city, type, x, y, id, carry, size) {
   // its value and its era.
   b.value = carry && typeof carry.value === 'number' && Number.isFinite(carry.value) ? Math.max(0, carry.value) : 0;
   b.era = carry?.era || 0;
+  // The side that faces the water, for the renderer (decks, balconies,
+  // docks); null inland. Recomputed on load for saves from before it.
+  b.waterSide = waterSideOf(city, x, y, b.w, b.h);
   for (let ty = y; ty < y + b.h; ty++) {
     for (let tx = x; tx < x + b.w; tx++) {
       const i = ty * MAP_W + tx;
       city.footprint[i] = id;
       city.zone[i] = 0;
-      // A built lot replaces trees, rocks and flower beds.
-      if (city.terrain[i] !== TILE.GRASS && city.terrain[i] !== TILE.SAND) city.terrain[i] = TILE.GRASS;
+      // A built lot replaces trees, rocks and flower beds; water stays
+      // water (a pier stands on it).
+      if (city.terrain[i] !== TILE.GRASS && city.terrain[i] !== TILE.SAND && city.terrain[i] !== TILE.WATER) city.terrain[i] = TILE.GRASS;
     }
   }
   city.buildings.push(b);
@@ -542,6 +583,12 @@ function insertBuilding(city, type, x, y, id, carry, size) {
 export function placeBuilding(city, type, x, y) {
   const spec = BUILDINGS[type];
   if (!spec) return null;
+  // Shore buildings follow the WATER RULES instead of canBuildAt (a pier
+  // stands on water).
+  if (spec.shore) {
+    if (shoreProblem(city, x, y, spec)) return null;
+    return insertBuilding(city, type, x, y, city.nextId++);
+  }
   if (!canBuildAt(city, x, y, spec.w, spec.h)) return null;
   return insertBuilding(city, type, x, y, city.nextId++);
 }
@@ -740,7 +787,10 @@ export function recompute(city) {
     for (let x = 0; x < MAP_W; x++) {
       const i = y * MAP_W + x;
       let v = lv[i] - pol[i] * POLLUTION_LAND_PENALTY;
-      if (city.terrain[i] !== TILE.WATER && nearWater(city, x, y)) v += WATERFRONT_BONUS;
+      if (city.terrain[i] !== TILE.WATER) {
+        if (touchesWater(city, x, y)) v += WATERFRONT_BONUS;
+        else if (nearWater(city, x, y)) v += NEAR_WATER_BONUS;
+      }
       lv[i] = v < 0 ? 0 : v > 100 ? 100 : v;
     }
   }
@@ -763,6 +813,46 @@ export function recompute(city) {
   city.landmarks = landmarks;
   computeHappiness(city);
   return city;
+}
+
+// Does the tile (x, y) have water right next to it, along a side or at a
+// corner? (The tile itself may be water: a pier stands on it.)
+export function touchesWater(city, x, y) {
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (!dx && !dy) continue;
+      const tx = x + dx, ty = y + dy;
+      if (tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && city.terrain[ty * MAP_W + tx] === TILE.WATER) return true;
+    }
+  }
+  return false;
+}
+
+// The side of a building's footprint that faces the most water ('n', 'e',
+// 's' or 'w'), or null when no water lies next to it. Diagonals count for
+// the side they touch: water at a corner belongs to both of its sides.
+export function waterSideOf(city, x, y, w = 1, h = 1) {
+  let best = null, bestCount = 0;
+  const count = (side) => {
+    let n = 0;
+    if (side === 'n' || side === 's') {
+      const ty = side === 'n' ? y - 1 : y + h;
+      for (let tx = x - 1; tx <= x + w; tx++) if (isWater(city, tx, ty)) n++;
+    } else {
+      const tx = side === 'w' ? x - 1 : x + w;
+      for (let ty = y - 1; ty <= y + h; ty++) if (isWater(city, tx, ty)) n++;
+    }
+    return n;
+  };
+  for (const side of ['n', 'e', 's', 'w']) {
+    const c = count(side);
+    if (c > bestCount) { best = side; bestCount = c; }
+  }
+  return best;
+}
+
+function isWater(city, x, y) {
+  return x >= 0 && y >= 0 && x < MAP_W && y < MAP_H && city.terrain[y * MAP_W + x] === TILE.WATER;
 }
 
 function nearWater(city, x, y) {

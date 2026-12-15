@@ -23,7 +23,7 @@
 // autosave.saveNow(game). A save is skipped when nothing changed since the
 // last one (gameSignature), and a write that fails never throws.
 import { Game } from './game.js';
-import { createCity, recompute } from './city.js';
+import { createCity, recompute, waterSideOf } from './city.js';
 
 export const SAVE_KEY = 'hexapolis.save.v1';
 export const AUTOSAVE_DAYS = 10;
@@ -71,6 +71,9 @@ export function applySave(city, data) {
   city.pollution.set(Float32Array.from(data.pollution));
   for (const k of SERVICE_KEYS) if (data.serviceCover?.[k]) city.serviceCover[k].set(Uint8Array.from(data.serviceCover[k]));
   city.buildings = (data.buildings || []).map((b) => ({ ...b }));
+  // The side a building turns to the water depends only on the terrain, so
+  // saves from before it (and a terrain edited since) get it fresh.
+  for (const b of city.buildings) b.waterSide = waterSideOf(city, b.x, b.y, b.w, b.h);
   for (const k of ['nextId', 'funds', 'population', 'jobs', 'happiness', 'day', 'month', 'year', 'starter']) {
     if (data[k] !== undefined) city[k] = data[k];
   }
