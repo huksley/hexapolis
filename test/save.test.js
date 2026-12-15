@@ -9,7 +9,7 @@ import { ZONE_IDS } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 import {
   saveGame, loadGame, hasSave, clearSave, SAVE_KEY, AUTOSAVE_DAYS, AUTOSAVE_MS,
-  gameSignature, Autosave,
+  gameSignature, Autosave, isAutosave,
 } from '../src/sim/save.js';
 
 // ---------------------------------------------------------------------------
@@ -80,7 +80,7 @@ test('saveGame and loadGame round-trip the city: buildings, footprints, roads, z
   assert.equal(hasSave(), false, 'nothing saved yet');
   assert.equal(saveGame(game), true, 'the save succeeds');
   assert.equal(hasSave(), true, 'a save exists');
-  assert.deepEqual(events, [{ totalDays: game.totalDays }], "one 'saved' event with the day");
+  assert.deepEqual(events, [{ totalDays: game.totalDays, reason: null }], "one 'saved' event with the day and no autosave reason");
 
   const doc = JSON.parse(store.getItem(SAVE_KEY));
   assert.equal(doc.v, 1);
@@ -173,7 +173,7 @@ test('a refused write returns false, emits no saved event and never throws', () 
   // With storage back, the same save goes through.
   globalThis.localStorage = good;
   assert.equal(saveGame(game), true);
-  assert.deepEqual(events, [{ totalDays: game.totalDays }]);
+  assert.deepEqual(events, [{ totalDays: game.totalDays, reason: null }]);
 });
 
 // ---------------------------------------------------------------------------
@@ -429,4 +429,30 @@ test('Autosave drives saveGame itself: the loop helper and the storage round-tri
   assert.equal(doc.totalDays, game.totalDays);
   assert.equal(doc.tick, game.tick);
   assert.equal(loadGame().city.buildings.length, game.city.buildings.length);
+});
+
+test("an automatic save says why it was made: the timed and day saves count, the others do not", () => {
+  assert.equal(isAutosave('interval'), true);
+  assert.equal(isAutosave('day'), true);
+  assert.equal(isAutosave('leave'), false, 'saving on pagehide is not shown as an autosave');
+  assert.equal(isAutosave('swap'), false, 'a new or loaded game is not one either');
+  assert.equal(isAutosave(null), false, "the menu's own save carries no reason");
+  // The reason travels with the event, which the save function emits while
+  // the autosave is still writing.
+  const game = new Game({ seed: 3, bus: new EventBus() });
+  game.totalDays = 5;
+  const events = [];
+  game.bus.on('saved', (p) => events.push(p));
+  const auto = new Autosave({ now: () => 0, save: saveGame });
+  auto.noteSaved(game, 0); // as main.js does after a save that was loaded
+  game.tick++; // the game changed since that save
+  auto.update(game, AUTOSAVE_MS);
+  assert.equal(events.at(-1)?.reason, 'interval', 'the timed save says why');
+  game.tick++;
+  auto.flush(game, 0.5);
+  assert.equal(events.at(-1)?.reason, 'leave', 'leaving the page says why');
+  game.tick++;
+  auto.saveNow(game, 2);
+  assert.equal(events.at(-1)?.reason, 'swap', 'a swapped game saves quietly');
+  assert.equal(events.at(-1).totalDays, 5);
 });

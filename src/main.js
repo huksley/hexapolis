@@ -6,7 +6,7 @@ import { Hud } from './ui/hud.js';
 import { AudioEngine } from './audio/audio.js';
 import { EventBus, TOOLS } from './sim/core.js';
 import { pickMood } from './sim/mood.js';
-import { loadGame, Autosave } from './sim/save.js';
+import { loadGame, Autosave, isAutosave } from './sim/save.js';
 import { Menu } from './ui/menu.js';
 import { buildDowntown } from './sim/scenarios.js';
 
@@ -18,6 +18,8 @@ const bus = new EventBus();
 // closed, and once after a swap. One clock for all of it: the frame
 // timestamp, which is performance.now().
 const autosave = new Autosave({ now: () => performance.now() });
+// True until the first automatic save of this page or city has been shown.
+let tellAutosave = true;
 
 // Boot: restore the saved city when there is one, otherwise start a new
 // game. The menu (Esc) offers Resume, New game, Save now and Load.
@@ -49,6 +51,7 @@ function swapGame(fresh) {
   // The new city replaces the saved one now, so a restart does not bring
   // the previous city back.
   autosave.saveNow(game);
+  tellAutosave = true;
 }
 const menu = new Menu(app, game, bus, {
   // A new game replaces the city. 'downtown' builds a piece of modern San
@@ -70,7 +73,17 @@ scene.setTool(TOOLS[0].id);
 bus.on('game', ({ game: g }) => { if (g && g !== game) swapGame(g); });
 // A save made elsewhere (the menu saves when it opens) counts for the
 // autosave timers: nothing is written again until the game changes.
-bus.on('saved', () => autosave.noteSaved(game));
+// The game saves by itself every AUTOSAVE_MS while it runs, but nothing showed
+// it, so it looked as if "Save now" were the only way. The first automatic
+// save after the page opens or a city is swapped in says so once; the ones
+// after that stay quiet (they come every 20 s).
+bus.on('saved', ({ reason } = {}) => {
+  autosave.noteSaved(game);
+  if (isAutosave(reason) && tellAutosave) {
+    tellAutosave = false;
+    hud.toast('Saved — the game saves by itself while you play', 'info');
+  }
+});
 
 const audio = new AudioEngine(bus);
 const startAudio = () => audio.ensureStarted();

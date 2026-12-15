@@ -87,7 +87,7 @@ export function saveGame(game) {
   try {
     const doc = { v: 1, savedAt: Date.now(), totalDays: game.totalDays, tick: game.tick, city: serializeCity(game.city) };
     st.setItem(SAVE_KEY, JSON.stringify(doc));
-    game.bus?.emit('saved', { totalDays: game.totalDays });
+    game.bus?.emit('saved', { totalDays: game.totalDays, reason: pendingReason });
     return true;
   } catch {
     return false;
@@ -159,6 +159,15 @@ export function gameSignature(game) {
 // AUTOSAVE_MS. lastReason tells which happened last: 'day', 'interval',
 // 'leave', 'swap', 'clean' (nothing to write) or 'failed' (the write was
 // refused; the next due check tries again).
+// Why the save in progress was made, for the 'saved' event it emits.
+let pendingReason = null;
+// Is a save with this reason one the game made by itself while playing (the
+// timed and the day rule)? A save on leaving, a new or loaded game and a
+// save the player asked for are not.
+export function isAutosave(reason) {
+  return reason === 'interval' || reason === 'day';
+}
+
 export class Autosave {
   constructor({ now = () => Date.now(), intervalMs = AUTOSAVE_MS, everyDays = AUTOSAVE_DAYS, save = saveGame } = {}) {
     this.now = now;
@@ -212,7 +221,12 @@ export class Autosave {
       return false;
     }
     let ok = false;
+    // The reason travels with the 'saved' event (the save function emits it
+    // before this method returns), so a listener can tell an automatic save
+    // from one the player asked for.
+    pendingReason = reason;
     try { ok = this.save(game) === true; } catch { ok = false; }
+    pendingReason = null;
     this.lastSignature = ok ? sig : null;
     this.lastReason = ok ? reason : 'failed';
     return ok;
