@@ -11,7 +11,7 @@
 // test/ui.test.js (Node has no DOM, so nothing here touches `document`
 // until the constructor runs).
 
-import { TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS } from '../sim/core.js';
+import { TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS, BRIDGE_COST } from '../sim/core.js';
 import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 
@@ -206,6 +206,8 @@ export function describeTile(info, sel) {
     terrain: info.terrain[i],
     zone: info.zone[i],
     road: !!info.road[i],
+    // A road over water (the deck of a bridge); saves from before bridges have no grid.
+    bridge: !!(info.bridge && info.bridge[i]),
     water: !!info.water[i],
     building: b,
     name: cat?.name || b?.type || null,
@@ -456,7 +458,10 @@ export class Hud {
         b.querySelector('.hud-tool-label').textContent = t.label;
         if (t.key) b.querySelector('.hud-tool-key').textContent = t.key;
         else b.querySelector('.hud-tool-key').remove();
-        b.title = `${t.label} — ${formatMoney(t.cost)}${t.kind === 'rect' || t.kind === 'line' ? ' per tile' : ''}${t.key ? ` [${t.key}]` : ''}`;
+        // The road tool builds bridges too: dragged straight across water it
+        // lays a deck at BRIDGE_COST a tile (see game.buildRoadLine).
+        const bridgeNote = t.id === 'road' ? `, a bridge ${formatMoney(BRIDGE_COST)} per water tile (drag straight across the river)` : '';
+        b.title = `${t.label} — ${formatMoney(t.cost)}${t.kind === 'rect' || t.kind === 'line' ? ' per tile' : ''}${bridgeNote}${t.key ? ` [${t.key}]` : ''}`;
         b.setAttribute('aria-label', t.label);
         b.setAttribute('aria-pressed', 'false');
         if (BUILDINGS[t.building]?.kind === 'landmark') {
@@ -866,7 +871,7 @@ export class Hud {
     }
     const d = describeTile(this.game.city, sel);
     if (!d) return;
-    const key = JSON.stringify([d.x, d.y, d.terrain, d.zone, d.road, d.water, d.building?.id, d.building?.type, d.powered, d.watered, d.era]);
+    const key = JSON.stringify([d.x, d.y, d.terrain, d.zone, d.road, d.bridge, d.water, d.building?.id, d.building?.type, d.powered, d.watered, d.era]);
     if (!force && key === this.cache.get('sel')) return;
     this.cache.set('sel', key);
     panel.classList.add('has-selection');
@@ -874,7 +879,7 @@ export class Hud {
     rows.push(`<div class="hud-info-row"><span>Tile</span><b>${d.x}, ${d.y}</b></div>`);
     rows.push(`<div class="hud-info-row"><span>Terrain</span><b>${terrainLabel(d.terrain)}</b></div>`);
     rows.push(`<div class="hud-info-row"><span>Zone</span><b>${zoneLabel(d.zone)}</b></div>`);
-    rows.push(`<div class="hud-info-row"><span>Road</span><b>${d.road ? 'Yes' : 'No'}</b></div>`);
+    rows.push(`<div class="hud-info-row"><span>Road</span><b>${d.road ? (d.bridge ? 'Yes, a bridge' : 'Yes') : 'No'}</b></div>`);
     if (d.building) {
       rows.push(`<div class="hud-info-head">${d.name}${d.density > 1 ? ` <small>level ${d.density}</small>` : ''}</div>`);
       const cat = BUILDINGS[d.building?.type];

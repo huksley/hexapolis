@@ -46,7 +46,7 @@ const shape = (city) => city.buildings.map((b) => `${b.type}@${b.x},${b.y} ${b.w
 function assertSameCity(a, b, what) {
   assert.deepEqual(shape(a), shape(b), `${what}: the same buildings`);
   assert.deepEqual(Array.from(a.footprint), Array.from(b.footprint), `${what}: the same footprints`);
-  for (const k of ['zone', 'road', 'water', 'terrain']) {
+  for (const k of ['zone', 'road', 'bridge', 'water', 'terrain']) {
     assert.deepEqual(Array.from(b[k]), Array.from(a[k]), `${what}: the same ${k}`);
   }
   for (const k of ['funds', 'population', 'jobs', 'day', 'month', 'year', 'nextId', 'seed']) {
@@ -455,4 +455,32 @@ test("an automatic save says why it was made: the timed and day saves count, the
   auto.saveNow(game, 2);
   assert.equal(events.at(-1)?.reason, 'swap', 'a swapped game saves quietly');
   assert.equal(events.at(-1).totalDays, 5);
+});
+
+test('bridge tiles are saved and loaded; a save from before bridges loads with an empty bridge grid', () => {
+  const game = new Game({ seed: 7, bus: new EventBus() });
+  const { city } = game;
+  // One deck tile where the map is land (the save does not care how it came
+  // to be): water under it, a road on it, flagged as a bridge.
+  const i = idx(20, 20);
+  city.terrain[i] = TILE.WATER;
+  city.road[i] = 1;
+  city.bridge[i] = 1;
+  assert.equal(saveGame(game), true);
+  const loaded = loadGame(game.bus);
+  assert.ok(loaded, 'the save loads');
+  assert.equal(loaded.city.bridge[i], 1, 'the bridge flag is kept');
+  assert.equal(loaded.city.road[i], 1, 'the road on the deck is kept');
+  assert.equal(loaded.city.terrain[i], TILE.WATER);
+  assert.equal(loaded.city.bridge.length, MAP_W * MAP_H, 'the whole grid is there');
+
+  // A save written before bridges existed has no bridge grid.
+  const doc = JSON.parse(store.getItem(SAVE_KEY));
+  delete doc.city.bridge;
+  store.setItem(SAVE_KEY, JSON.stringify(doc));
+  const old = loadGame(game.bus);
+  assert.ok(old, 'the old save still loads');
+  assert.equal(old.city.road[i], 1, 'its road is kept');
+  assert.equal(Array.from(old.city.bridge).reduce((n, v) => n + v, 0), 0, 'and no tile is a bridge');
+  assert.equal(old.city.bridge.length, MAP_W * MAP_H, 'the grid exists, empty');
 });

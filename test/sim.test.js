@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
+  MAP_W, MAP_H, TILE, ZONE, BUILDINGS, ZONE_COST, ROAD_COST, BRIDGE_COST, PIPE_COST, BULLDOZE_COST, START_FUNDS, TICKS_PER_DAY, EventBus,
   ERAS, UNLOCKS, LANDMARKS, landmarkSpecs,
 } from '../src/sim/core.js';
 import {
@@ -1659,4 +1659,104 @@ test('a water shortage names it when the towers have power but no pipe touches t
   runDays(game, 1);
   assert.ok(alerts.some((t) => /No pipe touches a working water tower/.test(t)), alerts.join(' | '));
   assert.ok(c.buildings.some((b) => b.type === 'watertower' && b.powered), 'the towers still have power: the pipes are what is missing');
+});
+
+// ---------------------------------------------------------------------------
+// Bridges
+
+// A blank map with a river where the tests need it: grass from x = 20 to 44,
+// water for x in [30, 33] on every row. The generated river of the seed is
+// elsewhere; this one is straight and four tiles wide.
+function riverGame({ funds = 20000 } = {}) {
+  const game = blankGame(7);
+  const city = game.city;
+  for (let y = 0; y < MAP_H; y++) {
+    for (let x = 20; x <= 44; x++) {
+      const i = idx(x, y);
+      city.terrain[i] = x >= 30 && x <= 33 ? TILE.WATER : TILE.GRASS;
+      city.road[i] = 0; city.water[i] = 0; city.zone[i] = 0; city.footprint[i] = 0;
+    }
+  }
+  city.buildings.length = 0;
+  city.funds = funds;
+  const toasts = [];
+  game.bus = new EventBus();
+  game.bus.on('toast', (p) => toasts.push(p.text));
+  return { game, city, toasts };
+}
+
+test('a road dragged straight across the river builds a bridge: road over water, BRIDGE_COST a deck tile', () => {
+  const { game, city, toasts } = riverGame();
+  const funds = city.funds;
+  assert.equal(game.buildRoadLine(28, 32, 35, 32), true);
+  assert.deepEqual(toasts, [], 'a proper crossing needs no warning');
+  for (let x = 30; x <= 33; x++) {
+    const i = idx(x, 32);
+    assert.equal(city.terrain[i], TILE.WATER, `deck tile ${x}: the water stays under the deck`);
+    assert.equal(city.road[i], 1, `deck tile ${x}: a road, so traffic, access and bulldoze treat it as one`);
+    assert.equal(city.bridge[i], 1, `deck tile ${x}: flagged as a bridge for the renderer`);
+  }
+  for (const x of [28, 29, 34, 35]) {
+    assert.equal(city.road[idx(x, 32)], 1, `bank tile ${x}: a plain road`);
+    assert.equal(city.bridge[idx(x, 32)], 0);
+  }
+  assert.equal(count(city.road), 8, 'four deck tiles and four road tiles');
+  assert.equal(count(city.bridge), 4);
+  assert.equal(city.funds, funds - 4 * BRIDGE_COST - 4 * ROAD_COST, 'bridge tiles cost BRIDGE_COST, land tiles ROAD_COST');
+  // The deck is part of the road network: cars appear on it and cross it.
+  let onDeck = 0;
+  for (let t = 0; t < 120; t++) {
+    game.update(250);
+    for (const a of game.traffic.agents) if (city.bridge[idx(Math.round(a.x - 0.5), Math.round(a.y - 0.5))]) onDeck++;
+  }
+  assert.ok(onDeck > 0, 'vehicles drive on the deck');
+});
+
+test('a bridge is refused as a whole, with the reason, when the drag is not a straight crossing from bank to bank', () => {
+  const refused = (setup, drag, pattern, what) => {
+    const r = riverGame();
+    setup(r);
+    const before = count(r.city.road);
+    assert.equal(drag(r.game), false, what);
+    assert.equal(r.toasts.length, 1, `${what}: one message`);
+    assert.match(r.toasts[0], pattern);
+    assert.equal(count(r.city.road), before, `${what}: nothing is built, the banks stay as they were`);
+    assert.equal(count(r.city.bridge), 0, `${what}: no bridge`);
+  };
+  refused(() => {}, (g) => g.buildRoadLine(28, 30, 35, 33), /straight line, perpendicular to the river/, 'a diagonal drag');
+  refused(() => {}, (g) => g.buildRoadLine(29, 32, 32, 32), /from one bank to the other/, 'a drag that stops in the water');
+  refused(() => {}, (g) => g.buildRoadLine(31, 20, 31, 40), /from one bank to the other/, 'a drag along the river');
+  refused((r) => { r.city.water[idx(34, 32)] = 1; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a pipe on a bank tile');
+  refused((r) => { r.city.road[idx(29, 32)] = 1; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a road already on a bank tile');
+  refused((r) => { r.city.zone[idx(35, 32)] = zoneId(ZONE.RESIDENTIAL); }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a zone on a bank tile');
+  refused((r) => { r.city.footprint[idx(28, 32)] = 7; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a building on a bank tile');
+  refused(() => {}, (g) => g.buildRoadLine(28, 32, 31, 32), /two empty tiles|from one bank/, 'a drag that begins on the bank but ends in the water');
+  const poor = riverGame({ funds: 300 });
+  assert.equal(poor.game.buildRoadLine(28, 32, 35, 32), false, 'not enough funds for the whole line');
+  assert.match(poor.toasts[0], /Not enough funds.*\$360/);
+  assert.equal(count(poor.city.road), 0, 'a bridge is never left half-built for lack of funds');
+});
+
+test('dragging again along a finished bridge changes nothing and says nothing', () => {
+  const { game, city, toasts } = riverGame();
+  assert.equal(game.buildRoadLine(28, 32, 35, 32), true);
+  const funds = city.funds;
+  assert.equal(game.buildRoadLine(27, 32, 36, 32), true, 'the line still grows by two road tiles on land');
+  assert.equal(game.buildRoadLine(28, 32, 35, 32), false, 'nothing left to change');
+  assert.equal(city.funds, funds - 2 * ROAD_COST);
+  assert.equal(count(city.bridge), 4);
+  assert.deepEqual(toasts, []);
+});
+
+test('bulldozing a deck tile removes the bridge there and leaves the water', () => {
+  const { game, city } = riverGame();
+  assert.equal(game.buildRoadLine(28, 32, 35, 32), true);
+  const funds = city.funds;
+  assert.equal(game.bulldozeRect(31, 32, 1, 1), true);
+  const i = idx(31, 32);
+  assert.equal(city.bridge[i], 0);
+  assert.equal(city.road[i], 0);
+  assert.equal(city.terrain[i], TILE.WATER);
+  assert.equal(city.funds, funds - BULLDOZE_COST, 'a deck tile is bulldozed like a road tile');
+  assert.equal(count(city.bridge), 3);
 });
