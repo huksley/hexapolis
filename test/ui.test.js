@@ -112,11 +112,14 @@ test('describeTile reports terrain, zone, road and building stats', () => {
   c.zone[i(3, 3)] = 2;
   c.road[i(3, 3)] = 1;
   c.water[i(3, 3)] = 1;
+  c.bridge = new Uint8Array(MAP_W * MAP_H);
+  c.bridge[i(3, 3)] = 1;
 
   const bare = describeTile(c, { x: 3, y: 3 });
   assert.equal(bare.terrain, TILE.FOREST);
   assert.equal(bare.zone, 2);
   assert.equal(bare.road, true);
+  assert.equal(bare.bridge, true, 'a road over water is a bridge');
   assert.equal(bare.water, true);
   assert.equal(bare.building, null);
   assert.equal(bare.name, null);

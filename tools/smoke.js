@@ -25,6 +25,7 @@ let ws;
 const errors = [];
 let info = null;
 let ready = false;
+let bridge = { found: false, decks: 0, onDeck: 0 }; // the bridge drag below
 
 try {
   // Wait for the DevTools endpoint.
@@ -137,6 +138,67 @@ try {
     report.push(`roads: ${result.roadsBefore} -> ${result.roadsAfter}`);
     report.push(`zoned tiles: ${result.zonesBefore} -> ${result.zonesAfter}`);
 
+    // Bridge: drag the road tool straight across the river (a real pointer
+    // drag), then let traffic run and count the vehicles seen on the deck.
+    bridge = await evalJs(`(async () => {
+      const g = window.citysim, c = g.game.city;
+      const W = 64;
+      const isWater = (x, y) => c.terrain[y * W + x] === 'water';
+      const empty = (x, y) => { const i = y * W + x; return c.terrain[i] !== 'water' && !c.road[i] && !c.water[i] && !c.footprint[i] && !c.zone[i]; };
+      // A straight crossing with two empty land tiles on each bank: across a
+      // north-south river (drag east-west) or an east-west one (drag north-south).
+      let cross = null;
+      for (let t = 6; t < W - 6 && !cross; t++) {
+        for (let s = 2; s < W - 8 && !cross; s++) {
+          for (const [dx, dy] of [[1, 0], [0, 1]]) {
+            const at = (k) => [s + dx * k, t + dy * k];
+            if (isWater(...at(0))) continue;
+            let n = 0;
+            while (n < 8 && isWater(...at(1 + n))) n++;
+            if (n < 2) continue;
+            if ([-1, 0, n + 1, n + 2].every((k) => { const [x, y] = at(k); return x >= 0 && y >= 0 && x < W && y < W && empty(x, y); })) {
+              cross = { a: at(-1), b: at(n + 2) };
+              break;
+            }
+          }
+        }
+      }
+      if (!cross) return { found: false };
+      const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const cv = document.querySelector('canvas#scene');
+      const fire = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, clientX: x, clientY: y, pointerId: 1, pointerType: 'mouse',
+        button: 0, buttons: type === 'pointerup' ? 0 : 1,
+      }));
+      g.bus.emit('tool', { tool: 'road' });
+      await wait(50);
+      g.scene.centerOn((cross.a[0] + cross.b[0]) / 2, (cross.a[1] + cross.b[1]) / 2);
+      await wait(100);
+      const p0 = g.scene.tileToScreen(cross.a[0], cross.a[1]);
+      const p1 = g.scene.tileToScreen(cross.b[0], cross.b[1]);
+      const decksBefore = c.bridge.reduce((a, b) => a + b, 0);
+      fire('pointerdown', p0.x, p0.y);
+      for (let i = 1; i <= 6; i++) {
+        fire('pointermove', p0.x + (p1.x - p0.x) * i / 6, p0.y + (p1.y - p0.y) * i / 6);
+        await wait(30);
+      }
+      fire('pointerup', p1.x, p1.y);
+      await wait(150);
+      const decks = c.bridge.reduce((a, b) => a + b, 0) - decksBefore;
+      let onDeck = 0;
+      g.game.setSpeed(3);
+      for (let i = 0; i < 240; i++) {
+        g.game.update(250);
+        for (const ag of g.game.traffic.agents) {
+          if (c.bridge[Math.round(ag.y - 0.5) * W + Math.round(ag.x - 0.5)]) onDeck++;
+        }
+      }
+      return { found: true, decks, onDeck, from: cross.a.join(','), to: cross.b.join(',') };
+    })()`);
+    report.push(bridge.found
+      ? `bridge: ${bridge.decks} deck tiles (${bridge.from} to ${bridge.to}), vehicles seen on the deck: ${bridge.onDeck}`
+      : 'bridge: no crossing found on this map');
+
     // Let the simulation run a bit and advance time.
     await evalJs(`(async () => {
       const g = window.citysim;
@@ -164,7 +226,8 @@ try {
 
   const frames = Number(info?.frames) || 0;
   const ok = ready && errors.length === 0 && pageErrors.length === 0
-    && info.hud === true && frames >= 5;
+    && info.hud === true && frames >= 5
+    && bridge.found && bridge.decks >= 2 && bridge.onDeck > 0;
   console.log(report.join('\n'));
   process.exitCode = ok ? 0 : 1;
 } catch (e) {

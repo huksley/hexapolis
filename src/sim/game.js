@@ -12,7 +12,7 @@
 // out mid-drag the tiles that can still be paid for are applied and the rest
 // are left untouched.
 import {
-  MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST,
+  MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, BRIDGE_COST, PIPE_COST, BULLDOZE_COST,
   LANDMARKS, UNLOCKS,
 } from './core.js';
 import {
@@ -285,15 +285,30 @@ export class Game {
     return true;
   }
 
+  // Build a road along a line. Land tiles cost ROAD_COST; the water tiles on
+  // the line become a bridge (BRIDGE_COST each) when the line is a proper
+  // crossing (bridgeProblem below). A line that touches water and is not one
+  // is refused as a whole, so the banks are left as they were and the player
+  // hears why, instead of getting a road that stops at the river.
   buildRoadLine(x0, y0, x1, y1) {
     const tiles = lineTiles(x0, y0, x1, y1);
     const city = this.city;
+    if (tiles.some(([, , i]) => city.terrain[i] === 'water' && !city.road[i])) {
+      const problem = bridgeProblem(city, tiles);
+      if (problem) {
+        this._emit('toast', { text: problem, level: 'bad' });
+        return false;
+      }
+    }
     let charged = 0, changed = 0;
     for (const [, , i] of tiles) {
-      if (city.road[i] || city.footprint[i] || city.terrain[i] === 'water' || city.funds - charged < ROAD_COST) continue;
+      if (city.road[i] || city.footprint[i]) continue;
+      const cost = city.terrain[i] === 'water' ? BRIDGE_COST : ROAD_COST;
+      if (city.funds - charged < cost) continue;
       city.road[i] = 1;
+      if (cost === BRIDGE_COST) city.bridge[i] = 1;
       city.zone[i] = 0;
-      charged += ROAD_COST;
+      charged += cost;
       changed++;
     }
     if (!changed) return false;
@@ -393,6 +408,7 @@ export class Game {
       if (city.water[i]) cost += BULLDOZE_COST;
       if (!cost || budget - cost < 0) continue;
       if (city.road[i]) { city.road[i] = 0; changed = true; }
+      if (city.bridge[i]) { city.bridge[i] = 0; changed = true; } // a bridge tile is a road over water
       if (city.zone[i]) { city.zone[i] = 0; changed = true; }
       if (city.water[i]) { city.water[i] = 0; changed = true; }
       budget -= cost;
@@ -435,4 +451,63 @@ export function rectTiles(x, y, w, h) {
 // building goes, and is paid for in full.
 function covers(x, y, w, h, b) {
   return x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h;
+}
+
+// Can a bridge land on this tile: the two tiles on each bank next to the
+// water must be free. A road may already be there (the bridge joins it,
+// whatever runs under the street); a pipe on its own, a building or a zone
+// still blocks.
+function isFreeBank(city, i) {
+  if (city.terrain[i] === 'water') return false;
+  if (city.road[i]) return true;
+  return !city.water[i] && !city.footprint[i] && !city.zone[i];
+}
+
+// Why the water tiles of a road line cannot become a bridge, as a line for
+// the player; null when they can. A bridge is a straight crossing: the line
+// runs along one axis (perpendicular to the river; a line along the river
+// never has land at both ends), every run of water tiles on it has land at
+// both ends inside the drag, the two land tiles beyond each end are empty,
+// and the whole line is affordable at once.
+export function bridgeProblem(city, tiles) {
+  if (!tiles || !tiles.length) return null;
+  const [x0, y0] = tiles[0];
+  const vertical = tiles.every(([x]) => x === x0);
+  const horizontal = tiles.every(([, y]) => y === y0);
+  if (!vertical && !horizontal) {
+    return 'A bridge must cross the water in a straight line, perpendicular to the river: drag the road straight across.';
+  }
+  const stepX = vertical ? 0 : 1, stepY = vertical ? 1 : 0;
+  const onMap = (x, y) => x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
+  const isWater = (i) => city.terrain[i] === 'water';
+  for (let k = 0; k < tiles.length; k++) {
+    const i = tiles[k][2];
+    if (!isWater(i) || city.road[i]) continue; // land, or a bridge that already stands there
+    // The run of water tiles around this one.
+    let a = k, b = k;
+    while (a > 0 && isWater(tiles[a - 1][2])) a--;
+    while (b < tiles.length - 1 && isWater(tiles[b + 1][2])) b++;
+    k = b;
+    if (a === 0 || b === tiles.length - 1) {
+      return 'A bridge runs from one bank to the other: drag the road across the whole river, onto the land on both sides.';
+    }
+    for (const [end, dir] of [[a - 1, -1], [b + 1, 1]]) {
+      const [ex, ey] = tiles[end];
+      for (let n = 0; n < 2; n++) {
+        const tx = ex + dir * stepX * n, ty = ey + dir * stepY * n;
+        if (!onMap(tx, ty) || !isFreeBank(city, ty * MAP_W + tx)) {
+          return 'A bridge needs two free tiles on each bank next to the water: nothing zoned or built on them, apart from a road. Clear those tiles, then drag the road straight across again.';
+        }
+      }
+    }
+  }
+  // A bridge stopped half-way for lack of funds would stand in the water
+  // and reach no bank, so the line must be paid in full.
+  let total = 0;
+  for (const [, , i] of tiles) {
+    if (city.road[i] || city.footprint[i]) continue;
+    total += isWater(i) ? BRIDGE_COST : ROAD_COST;
+  }
+  if (city.funds < total) return `Not enough funds: this road with its bridge costs $${total}.`;
+  return null;
 }
