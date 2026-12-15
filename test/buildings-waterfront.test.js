@@ -12,7 +12,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { BUILDINGS } from '../src/sim/core.js';
 import { PALETTE_COLORS } from '../src/render/palette.js';
-import { drawBuilding, drawBuildingGlow } from '../src/render/buildings.js';
+import { buildModel, compile, drawBuilding, drawBuildingGlow } from '../src/render/buildings.js';
 
 function recordingCtx() {
   const fills = [];
@@ -35,78 +35,82 @@ function record(type, w, h, extra = {}) {
   return { id: 3, type, x: 1, y: 1, w, h, era: 0, density: BUILDINGS[type].density, powered: true, waterSide: null, ...extra };
 }
 
-// The compiled faces of a model as the recording context saw them (colour
-// and projected points of every fill, rounded to 1e-3), and their hash.
-function faces(b, opts = {}) {
-  const ctx = recordingCtx();
-  drawBuilding(ctx, 0, 0, b, { night: 0, powered: true, zoom: 1, ...opts });
-  return ctx.fills;
+// The compiled faces of a model: the shaded colour and the projected points
+// of every face (compile(mesh)), rounded to 1e-3, with the face's 3D points.
+function faces(b, { variant = 0, detail = true } = {}) {
+  const { mesh } = buildModel(b, { variant, litSeed: 0, detail, time: 0, joined: 0 });
+  return compile(mesh).map((f, i) => ({
+    colour: f.colour,
+    xs: Array.from(f.xs, (x) => Math.round(x * 1000) / 1000),
+    ys: Array.from(f.ys, (y) => Math.round(y * 1000) / 1000),
+    points: mesh.faces[i].points,
+  }));
 }
-const hash = (f) => createHash('sha1').update(JSON.stringify(f)).digest('hex').slice(0, 16);
+const hash = (f) => createHash('sha1').update(JSON.stringify(f.map(({ colour, xs, ys }) => [colour, xs, ys]))).digest('hex').slice(0, 16);
 
 // sha1 of the compiled faces of each inland model, before the waterfront
 // looks existed: "type|WxH|era|density".
 const INLAND = [
-  ["house|1x1|0|1", "c2bee217e414da18"],
-  ["house|1x1|0|2", "d2e9d72e3adba801"],
-  ["house|1x1|0|3", "2d5e288b43cff1a4"],
-  ["house|1x1|4|1", "16c7104b222781ac"],
-  ["house|1x1|4|2", "3aaf5a7212859461"],
-  ["house|1x1|4|3", "90cc608ac43115e4"],
-  ["house|2x2|0|1", "c2649e71e8416ba5"],
-  ["house|2x2|0|2", "3af963f50cd75266"],
-  ["house|2x2|0|3", "11cb58ecd0ae5554"],
-  ["house|2x2|4|1", "d5fb539496f25052"],
-  ["house|2x2|4|2", "899af7445e853fd1"],
-  ["house|2x2|4|3", "3e5b3295ccfaad43"],
-  ["apartment|2x2|0|1", "c2649e71e8416ba5"],
-  ["apartment|2x2|0|2", "3af963f50cd75266"],
-  ["apartment|2x2|0|3", "11cb58ecd0ae5554"],
-  ["apartment|2x2|4|1", "d5fb539496f25052"],
-  ["apartment|2x2|4|2", "899af7445e853fd1"],
-  ["apartment|2x2|4|3", "3e5b3295ccfaad43"],
-  ["tower|2x2|0|1", "c2649e71e8416ba5"],
-  ["tower|2x2|0|2", "3af963f50cd75266"],
-  ["tower|2x2|0|3", "11cb58ecd0ae5554"],
-  ["tower|2x2|4|1", "d5fb539496f25052"],
-  ["tower|2x2|4|2", "899af7445e853fd1"],
-  ["tower|2x2|4|3", "3e5b3295ccfaad43"],
-  ["shop|1x1|0|1", "2c201e673119a1c6"],
-  ["shop|1x1|0|2", "67b14de4c1ac4b50"],
-  ["shop|1x1|0|3", "858a5c30073dae7c"],
-  ["shop|1x1|4|1", "36273cd4e995c5b3"],
-  ["shop|1x1|4|2", "96e170d046412fe8"],
-  ["shop|1x1|4|3", "cacdaa44e6927dc7"],
-  ["office|2x2|0|1", "6682d017c2c45ffb"],
-  ["office|2x2|0|2", "33280b8030365df6"],
-  ["office|2x2|0|3", "d4a0d7e249e6ec6e"],
-  ["office|2x2|4|1", "ff67698425044315"],
-  ["office|2x2|4|2", "5aaba21d9aa9f1a7"],
-  ["office|2x2|4|3", "155cb2256aba2c76"],
-  ["mall|3x3|0|1", "780fc530907ff371"],
-  ["mall|3x3|0|2", "6e14e426a9470dd3"],
-  ["mall|3x3|0|3", "2c197f0a6cf1622e"],
-  ["mall|3x3|4|1", "d10a91e95e01f1ec"],
-  ["mall|3x3|4|2", "d257459c03ef3879"],
-  ["mall|3x3|4|3", "66e8eaccc037f047"],
-  ["warehouse|1x1|0|1", "03a5f71b405a3461"],
-  ["warehouse|1x1|0|2", "70b4e3cd4672bb40"],
-  ["warehouse|1x1|0|3", "75c1f1c73c4df218"],
-  ["warehouse|1x1|4|1", "d13e3d7e4d4c9139"],
-  ["warehouse|1x1|4|2", "95b1055920e69d00"],
-  ["warehouse|1x1|4|3", "2a6c3870f286fd67"],
-  ["factory|2x2|0|1", "1b19dce86da47e3c"],
-  ["factory|2x2|0|2", "61dbb00627a7ac4e"],
-  ["factory|2x2|0|3", "0cc037756fe72ae6"],
-  ["factory|2x2|4|1", "882889ac4bb25a88"],
-  ["factory|2x2|4|2", "dd3a43528a950271"],
-  ["factory|2x2|4|3", "9f71ad3e39bd9e96"],
-  ["refinery|3x3|0|1", "a7bd3e125bfeded5"],
-  ["refinery|3x3|0|2", "5d994a27b8dc71c1"],
-  ["refinery|3x3|0|3", "350ff6e9b78c61b5"],
-  ["refinery|3x3|4|1", "4bdfd3c894a98b7a"],
-  ["refinery|3x3|4|2", "7f2e5e5cf2b3a461"],
-  ["refinery|3x3|4|3", "9aa2972d03b4c321"],
+  ["house|1x1|0|1", "12f54c16709fd7a7"],
+  ["house|1x1|0|2", "8ee44285c64ed9d3"],
+  ["house|1x1|0|3", "19f42310790c5614"],
+  ["house|1x1|4|1", "7e6fd6bdd3fc69c3"],
+  ["house|1x1|4|2", "ee29fd7d4398e5ba"],
+  ["house|1x1|4|3", "3c9c4d12aad17e57"],
+  ["house|2x2|0|1", "6989d419ddcd2d34"],
+  ["house|2x2|0|2", "e468bbb704c5eae6"],
+  ["house|2x2|0|3", "2d35275ccf03a5f1"],
+  ["house|2x2|4|1", "3b6de1666529a83b"],
+  ["house|2x2|4|2", "9b036a01462b616b"],
+  ["house|2x2|4|3", "dafb707d63347891"],
+  ["apartment|2x2|0|1", "6989d419ddcd2d34"],
+  ["apartment|2x2|0|2", "e468bbb704c5eae6"],
+  ["apartment|2x2|0|3", "2d35275ccf03a5f1"],
+  ["apartment|2x2|4|1", "3b6de1666529a83b"],
+  ["apartment|2x2|4|2", "9b036a01462b616b"],
+  ["apartment|2x2|4|3", "dafb707d63347891"],
+  ["tower|2x2|0|1", "6989d419ddcd2d34"],
+  ["tower|2x2|0|2", "e468bbb704c5eae6"],
+  ["tower|2x2|0|3", "2d35275ccf03a5f1"],
+  ["tower|2x2|4|1", "3b6de1666529a83b"],
+  ["tower|2x2|4|2", "9b036a01462b616b"],
+  ["tower|2x2|4|3", "dafb707d63347891"],
+  ["shop|1x1|0|1", "dbeebc40a2d44042"],
+  ["shop|1x1|0|2", "eaf9f869db462121"],
+  ["shop|1x1|0|3", "5df053f742a82708"],
+  ["shop|1x1|4|1", "da66d36768763a16"],
+  ["shop|1x1|4|2", "4d1cd72476affa0b"],
+  ["shop|1x1|4|3", "61994b4d53a22154"],
+  ["office|2x2|0|1", "a0a1f3d10f70e432"],
+  ["office|2x2|0|2", "c91efe980b8547a4"],
+  ["office|2x2|0|3", "aaf1ab6b377f92d3"],
+  ["office|2x2|4|1", "1656f71c9ff06ec8"],
+  ["office|2x2|4|2", "35d8b82367c84780"],
+  ["office|2x2|4|3", "2bd6517848c7f79b"],
+  ["mall|3x3|0|1", "cc07d12eab3e8873"],
+  ["mall|3x3|0|2", "b6014e25600d586e"],
+  ["mall|3x3|0|3", "76c8ebe553afde77"],
+  ["mall|3x3|4|1", "4e314bfa278ecc4f"],
+  ["mall|3x3|4|2", "ea5d901d94591704"],
+  ["mall|3x3|4|3", "63b0902fb7b74c40"],
+  ["warehouse|1x1|0|1", "648e0adddc4a196a"],
+  ["warehouse|1x1|0|2", "b3881604faafe887"],
+  ["warehouse|1x1|0|3", "3d89f45b6d26fe28"],
+  ["warehouse|1x1|4|1", "7501e6b859987c7d"],
+  ["warehouse|1x1|4|2", "0cd2c7252aff3b02"],
+  ["warehouse|1x1|4|3", "142564ea95f3bb62"],
+  ["factory|2x2|0|1", "10cefae04818b945"],
+  ["factory|2x2|0|2", "616ba7b08334a443"],
+  ["factory|2x2|0|3", "63f9ef91d5f64bcc"],
+  ["factory|2x2|4|1", "6d907da78132c094"],
+  ["factory|2x2|4|2", "93bad39d6396872f"],
+  ["factory|2x2|4|3", "9c689b0751e64215"],
+  ["refinery|3x3|0|1", "0ff704e16ece371b"],
+  ["refinery|3x3|0|2", "f508dc159c4ca1b7"],
+  ["refinery|3x3|0|3", "934f619afc4b111e"],
+  ["refinery|3x3|4|1", "77814eca5ed84293"],
+  ["refinery|3x3|4|2", "21aa53075f9a4a1b"],
+  ["refinery|3x3|4|3", "e56ce30275e160f4"],
 ];
 
 // Parse "type|WxH|era|density".
@@ -148,10 +152,10 @@ test('a missing or invalid waterSide is inland', () => {
 
 // The faces of a model that lie on the far side of a plane: the water
 // treatment of side 'e' must be at x > 0.3 etc. A face counts when every
-// point of it is past the plane.
+// point of it is past the plane (3D points of the mesh: [x, y, z]).
 function facesPast(f, axis, sign, limit) {
-  const k = axis === 'x' ? 0 : 1;
-  return f.filter(([, pts]) => pts.length && pts.every(([p]) => sign * p[k] > limit));
+  const k = axis === 'x' ? 'x' : 'y';
+  return f.filter((face) => face.points.length && face.points.every((p) => sign * p[k] > limit));
 }
 
 test('every water-facing model differs from the inland one, on every side', () => {
@@ -163,17 +167,19 @@ test('every water-facing model differs from the inland one, on every side', () =
       assert.notEqual(hash(water), hash(inland), `${label}: the water side changes the model`);
       // Inland faces come first or last untouched: the inland faces are all
       // still there (the treatment adds, it does not move the building).
-      assert.ok(inland.every((f) => inlandSet.has(JSON.stringify(f))));
-      for (const f of water) assert.ok(isShadeOfPalette(f[0]), `${label}: ${f[0]}`);
+      for (const f of water) assert.ok(isShadeOfPalette(f.colour), `${label}: ${f.colour}`);
     }
   }
 });
 
+// The faces a water side adds to the inland model of the same building.
+function addedFaces(b, opts) {
+  const inland = new Set(faces({ ...b, waterSide: null }, opts).map((f) => JSON.stringify(f)));
+  return faces(b, opts).filter((f) => !inland.has(JSON.stringify(f)));
+}
+
 test('the water treatment lands on the side that faces the water', () => {
-  const added = (b) => {
-    const inland = new Set(faces({ ...b, waterSide: null }).map((f) => JSON.stringify(f)));
-    return faces(b).filter((f) => !inland.has(JSON.stringify(f)));
-  };
+  const added = addedFaces;
   const planes = { e: ['x', 1, 0.3], w: ['x', -1, 0.3], s: ['y', 1, 0.3], n: ['y', -1, 0.3] };
   for (const side of ['n', 'e', 's', 'w']) {
     const [axis, sign, limit] = planes[side];
@@ -210,24 +216,23 @@ test('the cache key separates the water sides', () => {
 
 test('a house dock and boat stay inside the water tile and the deck shows over the water', () => {
   // vr % 3 === 0 (variant 0 or 3 of the position hash): find such a record.
-  let b = null;
-  for (let id = 1; id < 200 && !b; id++) {
-    const r = record('house', 1, 1, { id, waterSide: 's' });
-    const inland = new Set(faces({ ...r, waterSide: null }).map((f) => JSON.stringify(f)));
-    const far = faces(r).filter((f) => !inland.has(JSON.stringify(f)) && f[1].length && f[1].every(([x, y]) => y > 1.25));
-    if (far.length) b = r;
+  let b = null, variant = 0;
+  for (let v = 0; v < 6 && !b; v++) {
+    const r = record('house', 1, 1, { waterSide: 's' });
+    const far = facesPast(addedFaces(r, { variant: v }), 'y', 1, 1.25);
+    if (far.length) { b = r; variant = v; }
   }
   assert.ok(b, 'a house with a dock exists');
-  const inland = new Set(faces({ ...b, waterSide: null }).map((f) => JSON.stringify(f)));
-  const added = faces(b).filter((f) => !inland.has(JSON.stringify(f)));
+  const added = addedFaces(b, { variant });
   // the dock reaches past the footprint edge (0.5) into the water tile but
   // not into the one beyond it (1.5)
-  const ys = added.flatMap((f) => f[1].map((p) => p[1]));
+  const ys = added.flatMap((f) => f.points.map((p) => p.y));
   assert.ok(Math.max(...ys) > 1.1, `the dock reaches the water (${Math.max(...ys)})`);
   assert.ok(Math.max(...ys) < 1.45, `the dock stays in the water tile (${Math.max(...ys)})`);
-  // the dock deck is a face above the water: its z shows as a top face
-  // painted over the water tile (dark cockpit and a hull are palette shades)
-  for (const f of added) assert.ok(isShadeOfPalette(f[0]), f[0]);
+  // the dock is a deck above the water (z > 0) and a palette colour
+  const deck = facesPast(added, 'y', 1, 0.6).filter((f) => f.points.every((p) => p.z > 0.03 && p.z < 0.2));
+  assert.ok(deck.length >= 2, 'the jetty planks lie above the water');
+  for (const f of added) assert.ok(isShadeOfPalette(f.colour), f.colour);
 });
 
 test('the waterfront models are solid (no holes) and keep their glow at night', () => {

@@ -744,10 +744,230 @@ function residential(v, era, d, w, h, wall, roof, vr) {
 }
 
 
+// -------------------------------------------------------------- waterfront
+
+// The side of a footprint that faces the water (b.waterSide, see
+// docs/waterfront.md). A treatment is built in side coordinates: `a` runs
+// along the water side, `o` runs outward from the footprint centre, so the
+// wall on the water side is the plane o = wall and the footprint edge is
+// o = edge. The camera sits toward +x, +y: the south and east walls are
+// seen, and a facade can be put on them; on the north and west sides only
+// what sticks out past the corners or rises above the roofline shows (a
+// dock, a crane, a boat), which is what the far side of a real building
+// does. Seen sides are added after the building's own volumes, hidden sides
+// before them, so the painter's algorithm keeps the order right.
+const SIDES = {
+  n: { ox: 0, oy: -1, ax: 1, ay: 0, seen: false },
+  s: { ox: 0, oy: 1, ax: 1, ay: 0, seen: true },
+  e: { ox: 1, oy: 0, ax: 0, ay: 1, seen: true },
+  w: { ox: -1, oy: 0, ax: 0, ay: 1, seen: false },
+};
+const waterSideOf = (b) => (b && SIDES[b.waterSide] ? b.waterSide : null);
+
+function sideFrame(side, w, h) {
+  const s = SIDES[side];
+  const along = s.ax ? w : h, across = s.ax ? h : w;
+  return { ...s, span: along / 2 - INSET, wall: across / 2 - INSET, edge: across / 2 };
+}
+const put = (f, a, o, z) => P(f.ax * a + f.ox * o, f.ay * a + f.oy * o, z);
+// Axis aligned box given in side coordinates (the kit's box: the two walls
+// toward the camera and the top).
+function sideBox(v, f, a0, o0, a1, o1, z0, z1, colour, top = colour) {
+  const p = put(f, a0, o0, 0), q = put(f, a1, o1, 0);
+  v.box(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y), z0, z1, colour, { top });
+}
+// Flat top in side coordinates (a deck's boards, a quay edge).
+function sideTop(v, f, a0, o0, a1, o1, z, colour) {
+  const p = put(f, a0, o0, z), q = put(f, a1, o1, z);
+  v.top(Math.min(p.x, q.x), Math.min(p.y, q.y), Math.max(p.x, q.x), Math.max(p.y, q.y), z, colour);
+}
+// Flat quad on the water wall (o = wall) of a seen side.
+function sideQuad(v, f, a0, a1, o, z0, z1, colour) {
+  if (!f.seen) return;
+  v.flat([put(f, a0, o, z0), put(f, a1, o, z0), put(f, a1, o, z1), put(f, a0, o, z1)], colour);
+}
+// Window on the water wall: dark glass by day, lit at night through the glow pass.
+function sideWin(v, f, a0, a1, o, z0, z1, colour) {
+  if (!f.seen) return;
+  if (f.ax) v.winS(a0, a1, o, z0, z1, colour); else v.winE(a0, a1, o, z0, z1, colour);
+}
+// Facade of `floors` storeys on the water wall of a seen side.
+function sideFacade(v, f, o, a0, a1, z0, floors, spec) {
+  if (!f.seen || floors < 1) return;
+  if (spec.curtain) curtain(v, f.ax ? 'S' : 'E', o, a0, a1, z0, floors, spec);
+  else facade(v, f.ax ? 'S' : 'E', o, a0, a1, z0, floors, spec);
+}
+
+// A boat hull in side coordinates from (a0, o0) to (a1, o1): a box with a
+// pointed bow toward the water (the +o end) and a darker well inside.
+function boat(v, f, a0, o0, a1, o1, z, colour, well = C.windowDark) {
+  const ob = o1 - Math.min(0.09, (o1 - o0) * 0.3), am = (a0 + a1) / 2;
+  sideBox(v, f, a0, o0, a1, ob, 0, z, colour);
+  v.face([put(f, a0, ob, z), put(f, a1, ob, z), put(f, am, o1, z)], colour, UP);
+  // the side of the bow the camera sees: the one facing +a
+  v.face([put(f, a1, ob, 0), put(f, a1, ob, z), put(f, am, o1, z), put(f, am, o1, 0)], colour, norm(f.ax, f.ay, 0.2));
+  sideTop(v, f, a0 + 0.03, o0 + 0.06, a1 - 0.03, ob - 0.03, z + 0.001, well);
+}
+
+// House: a wooden deck with a railing on the water side and steps down to
+// the bank; every third house has a small private dock with a rowing boat
+// there instead of the lawn.
+function houseWater(v, f, era, vr) {
+  const { span, wall, edge } = f;
+  if (vr % 3 === 0) {
+    // landing at the door, a jetty on posts, a rowing boat alongside
+    sideBox(v, f, -0.2, wall, 0.2, edge, 0, 0.05, C.wood);
+    sideBox(v, f, -0.13, edge - 0.02, 0.13, edge + 0.78, 0.045, 0.07, C.wood);
+    if (v.detail) {
+      for (const o of [edge + 0.2, edge + 0.48, edge + 0.74]) for (const a of [-0.11, 0.11]) {
+        const p = put(f, a, o, 0);
+        v.cyl(p.x, p.y, 0.02, 0, 0.02, 0.05, 6, C.trunk);
+      }
+      for (let o = edge + 0.04; o < edge + 0.76; o += 0.07) sideTop(v, f, -0.12, o, 0.12, o + 0.006, 0.0705, C.trunk);
+    }
+    boat(v, f, 0.17, edge + 0.28, 0.31, edge + 0.76, 0.045, vr % 2 ? C.wallWhite : C.roofRed);
+    if (v.detail) sideBox(v, f, 0.12, edge + 0.5, 0.36, edge + 0.515, 0.05, 0.056, C.trunk); // an oar
+    return 0.16;
+  }
+  // the deck: boards across, a railing on the water and a step down in the middle
+  sideBox(v, f, -span, wall, span, edge + 0.06, 0, 0.05, C.wood);
+  if (v.detail) for (let o = wall + 0.05; o < edge + 0.05; o += 0.06) sideTop(v, f, -span + 0.01, o, span - 0.01, o + 0.006, 0.0505, C.trunk);
+  for (const [a0, a1] of [[-span, -0.14], [0.14, span]]) {
+    sideBox(v, f, a0, edge + 0.035, a1, edge + 0.055, 0.05, 0.11, C.trunk);
+    sideTop(v, f, a0, edge + 0.03, a1, edge + 0.06, 0.11, C.wood);
+  }
+  for (const a of [-span, span - 0.02]) sideBox(v, f, a, wall, a + 0.02, edge + 0.055, 0.05, 0.11, C.trunk);
+  if (v.detail) for (let a = -span + 0.07; a < span; a += 0.14) {
+    if (Math.abs(a) < 0.14) continue;
+    sideBox(v, f, a - 0.012, edge + 0.03, a + 0.012, edge + 0.06, 0.05, 0.125, C.trunk);
+  }
+  sideBox(v, f, -0.14, edge + 0.06, 0.14, edge + 0.17, 0, 0.028, C.pavement);
+  sideBox(v, f, -0.14, edge + 0.17, 0.14, edge + 0.27, 0, 0.014, C.pavementDark);
+  return 0.13;
+}
+
+// Apartment or tower: the balconies turn to the water side; in 2000 and
+// 2026 the water side is a glass facade (the curtain wall of the model's
+// own volumes, on the water wall of each). `blocks` are those volumes as
+// world rects [x0, y0, x1, y1, z0, storeys] from glassBlocks().
+function towerWater(v, f, era, floors, blocks) {
+  const { span, wall } = f;
+  if (era >= 4) {
+    for (const [bx0, by0, bx1, by1, z0, n] of blocks) {
+      sideFacade(v, f, f.ax ? by1 : bx1, (f.ax ? bx0 : by0) + 0.03, (f.ax ? bx1 : by1) - 0.03, z0, n, FACADE[era]);
+    }
+  }
+  // Balconies in pairs on the odd storeys; the 2000 block has them on its
+  // hidden sides only (its seen side is the curtain wall), behind glass.
+  const rail = era === 4 ? C.glass : C.steelDark;
+  const bw = Math.min(0.42, span * 0.46);
+  for (let r = era === 4 ? 2 : 1; r < floors; r += 2) for (const sgn of [-1, 1]) {
+    const c = sgn * span * 0.5, z = r * FLOOR + 0.005;
+    sideBox(v, f, c - bw / 2, wall - 0.01, c + bw / 2, wall + 0.09, z, z + 0.022, C.wallWhite);
+    sideBox(v, f, c - bw / 2, wall + 0.072, c + bw / 2, wall + 0.09, z + 0.022, z + 0.09, rail);
+  }
+  return 0;
+}
+
+// The volumes of the 2000 and 2026 apartment and tower models that carry
+// a curtain wall (the same formulas as residential() above).
+function glassBlocks(type, era, floors, x0, y0, x1, y1) {
+  if (era === 4) {
+    const split = type === 'tower' ? Math.max(3, floors - 4) : Math.max(2, floors - 3), zs = split * FLOOR;
+    const i = type === 'tower' ? 0.26 : 0.3;
+    return [[x0, y0, x1, y1, 0, split], [x0 + i, y0 + (type === 'tower' ? 0.14 : 0.12), x1 - i, y1 - i, zs + 0.03, floors - split]];
+  }
+  if (era !== 5) return [];
+  if (type === 'tower') {
+    const tx0 = x0 + 0.12, ty0 = y0 + 0.08, tx1 = x1 - 0.12, ty1 = y1 - 0.14, zs = 2 * FLOOR + (floors - 5) * FLOOR;
+    return [[tx0, ty0, tx1, ty1, 2 * FLOOR, floors - 5], [tx0 + 0.2, ty0 + 0.1, tx1 - 0.2, ty1 - 0.2, zs + 0.025, 5]];
+  }
+  return [[x0 + 0.1, y0 + 0.06, x1 - 0.1, y1 - 0.1, 2 * FLOOR, floors - 2]];
+}
+
+// Shop, office or mall: a boardwalk café front on the water side: a wooden
+// boardwalk, a café window lit through the glow pass, a sign and an awning
+// facing the water, tables outside.
+function cafeWater(v, f, era, vr) {
+  const { span, wall, edge } = f;
+  sideBox(v, f, -span - 0.03, wall, span + 0.03, edge + 0.05, 0, 0.035, C.wood);
+  if (v.detail) for (let o = wall + 0.05; o < edge + 0.04; o += 0.07) sideTop(v, f, -span - 0.02, o, span + 0.02, o + 0.006, 0.0355, C.trunk);
+  const a0 = -span + 0.03, a1 = span - 0.03;
+  const awning = [C.roofRed, C.copper, C.roofBlue][vr % 3];
+  if (f.seen) {
+    const doorW = 0.11;
+    sideWin(v, f, a0 + 0.02, a1 - doorW - 0.04, wall, 0.04, 0.16, era >= 4 ? C.glass : C.glassDark);
+    sideQuad(v, f, a1 - doorW, a1 - 0.02, wall, 0, 0.16, C.glassDark);
+    sideQuad(v, f, a0, a1, wall, 0.17, 0.205, vr % 2 ? C.gold : C.wallCream);
+    // sloped awning over the window, out over the boardwalk
+    v.face([put(f, a0 - 0.02, wall, 0.215), put(f, a1 + 0.02, wall, 0.215), put(f, a1 + 0.02, wall + 0.13, 0.15), put(f, a0 - 0.02, wall + 0.13, 0.15)], awning, norm(f.ox * 0.06, f.oy * 0.06, 0.09));
+  } else {
+    sideBox(v, f, a0 - 0.02, wall, a1 + 0.02, wall + 0.13, 0.15, 0.16, awning);
+  }
+  if (v.detail) {
+    // tables with two chairs each, along the boardwalk
+    const n = Math.max(2, Math.round(span * 2.5));
+    for (let i = 0; i < n; i++) {
+      const a = -span * 0.7 + (i + 0.5) * (span * 1.4 / n), o = edge - 0.16;
+      const p = put(f, a, o, 0);
+      v.cyl(p.x, p.y, 0.012, 0.035, 0.012, 0.06, 6, C.steelDark);
+      v.cyl(p.x, p.y, 0.045, 0.06, 0.045, 0.072, 8, C.wallWhite);
+      for (const s of [-1, 1]) {
+        const c = put(f, a + s * 0.075, o, 0), d = put(f, a + s * 0.045, o, 0);
+        v.box(Math.min(c.x, d.x), Math.min(c.y, d.y), Math.max(c.x, d.x), Math.max(c.y, d.y), 0.035, 0.07, C.steelDark);
+      }
+    }
+  }
+  return 0.22;
+}
+
+// Warehouse, factory or refinery: a loading dock on the water side: a quay
+// with a light edge, mooring posts, a crane (a mast with a jib over the
+// water and a crate on its cable) and, for one variant, a small moored
+// cargo boat. Plain and industrial: concrete, steel, one dark hull.
+function dockWater(v, f, vr) {
+  const { span, wall, edge } = f;
+  const quay = () => {
+    sideBox(v, f, -span - 0.04, wall, span + 0.04, edge + 0.06, 0, 0.045, C.pavementDark, C.pavement);
+    sideTop(v, f, -span - 0.04, edge + 0.005, span + 0.04, edge + 0.06, 0.0455, C.curb);
+  };
+  const posts = () => {
+    const step = span > 0.6 ? span - 0.1 : span * 2;
+    for (let a = -span + 0.1; a < span; a += step) {
+      const p = put(f, a, edge + 0.03, 0);
+      v.cyl(p.x, p.y, 0.03, 0.045, 0.03, 0.13, 6, C.trunk);
+      if (v.detail) v.cyl(p.x, p.y, 0.035, 0.13, 0.035, 0.145, 6, C.wood);
+    }
+  };
+  const crane = () => {
+    const a = -span + 0.16, o = wall + 0.14;
+    sideBox(v, f, a - 0.035, o - 0.035, a + 0.035, o + 0.035, 0.045, 0.92, C.steelDark);
+    sideBox(v, f, a - 0.06, o - 0.22, a + 0.06, o - 0.1, 0.8, 0.88, C.steelDark);
+    sideBox(v, f, a - 0.025, o - 0.22, a + 0.025, edge + 0.6, 0.88, 0.92, C.steel);
+    sideBox(v, f, a - 0.005, edge + 0.5, a + 0.005, edge + 0.512, 0.56, 0.88, C.steelDark);
+    sideBox(v, f, a - 0.07, edge + 0.44, a + 0.07, edge + 0.57, 0.46, 0.56, C.trunk);
+  };
+  const cargo = () => {
+    const a0 = -Math.min(0.3, span * 0.6), a1 = -a0, o0 = edge + 0.12, o1 = Math.min(edge + 0.86, o0 + 0.75);
+    boat(v, f, a0, o0, a1, o1, 0.09, C.roofBlueDark, C.trunk);
+    // wheelhouse at the stern, a crate on the hold
+    sideBox(v, f, a0 + 0.05, o0 + 0.02, a1 - 0.05, o0 + 0.15, 0.09, 0.2, C.wallWhite);
+    if (f.seen) sideQuad(v, f, a0 + 0.08, a1 - 0.08, o0 + 0.15, 0.13, 0.17, C.glassDark);
+    if (v.detail) sideBox(v, f, -0.06, o0 + 0.22, 0.06, o0 + 0.34, 0.09, 0.17, C.sand);
+  };
+  // painter order: far to near, so the hidden sides run the list backwards
+  const parts = [quay, posts, crane];
+  if (vr % 3 === 2) parts.push(cargo);
+  for (const part of f.seen ? parts : [...parts].reverse()) part();
+  return 0.92;
+}
+
 // -------------------------------------------------------------------- models
 
-// Build the model of one building. Returns { mesh, top }.
-function buildModel(b, o) {
+// Build the model of one building (o as in modelFor: variant, detail, time,
+// joined, litSeed). Returns { mesh, top }; tests and tools read mesh.faces
+// (3D points) and compile(mesh).
+export function buildModel(b, o = {}) {
   const def = BUILDINGS[b.type] || {};
   const w = b.w || def.w || 1, h = b.h || def.h || 1;
   const era = Math.max(0, Math.min(5, b.era | 0));
@@ -762,12 +982,27 @@ function buildModel(b, o) {
   const wall = WALLS[era][variant % WALLS[era].length];
   const roof = ROOFS[era][variant % ROOFS[era].length];
   let top = 0.5;
+  // Waterfront: the side that faces the water gets its treatment, the
+  // hidden sides before the building's own volumes, the seen ones after.
+  const side = def.kind === 'zone' ? waterSideOf(b) : null;
+  const water = () => {
+    const f = sideFrame(side, w, h);
+    const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
+    if (def.zone === ZONE.RESIDENTIAL) {
+      const type = d === 1 ? 'house' : d === 2 ? 'apartment' : 'tower';
+      return d === 1 ? houseWater(v, f, era, vr) : towerWater(v, f, era, FLOORS[type][era], glassBlocks(type, era, FLOORS[type][era], x0, y0, x1, y1));
+    }
+    if (def.zone === ZONE.COMMERCIAL) return cafeWater(v, f, era, vr);
+    return dockWater(v, f, vr);
+  };
+  if (side && !SIDES[side].seen) top = Math.max(top, water());
   if (def.kind === 'landmark') top = landmark(v, b.type, w, h, vr);
   else if (def.kind === 'zone') {
     if (def.zone === ZONE.RESIDENTIAL) top = residential(v, era, d, w, h, wall, roof, vr);
     else if (def.zone === ZONE.COMMERCIAL) top = commercial(v, era, d, w, h, wall, roof, vr);
     else top = industrial(v, era, d, w, h, wall, roof, vr);
   } else top = civic(v, b.type, w, h, wall, roof, vr, o.time, o);
+  if (side && SIDES[side].seen) top = Math.max(top, water());
   return { mesh: v.m, top };
 }
 
@@ -781,7 +1016,9 @@ const MAX_CACHE = 4000;
 function modelFor(b, o) {
   // shore (water sides of the tile) and parity ((x + y) & 1) matter for
   // the promenade and the pier only; they are 0 for everything else.
-  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail, o.joined | 0, o.shore | 0, o.parity | 0].join('|');
+  // The water side (b.waterSide) is part of the key: a house facing east
+  // and one facing west are different models.
+  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail, o.joined | 0, o.shore | 0, o.parity | 0, waterSideOf(b) || '-'].join('|');
   let m = cache.get(key);
   if (!m) {
     if (cache.size >= MAX_CACHE) cache.clear();
