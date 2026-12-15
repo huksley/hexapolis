@@ -445,6 +445,12 @@ export class Scene {
   // side with no gap; their roofs then read as one wide roof unless the
   // model marks the party wall between them. Density 1 only: a house beside
   // an apartment keeps its own outline.
+  // Bits 1 N, 2 E, 4 S, 8 W: water next to the tile (x, y).
+  static _waterSides(city, x, y) {
+    const t = (tx, ty) => tx >= 0 && ty >= 0 && tx < MAP_W && ty < MAP_H && city.terrain[ty * MAP_W + tx] === TILE.WATER;
+    return (t(x, y - 1) ? 1 : 0) | (t(x + 1, y) ? 2 : 0) | (t(x, y + 1) ? 4 : 0) | (t(x - 1, y) ? 8 : 0);
+  }
+
   joinedSides(city, b) {
     let mask = 0;
     const w = b.w || 1, h = b.h || 1;
@@ -505,10 +511,13 @@ export class Scene {
         const p = isoToScreen(b.x + (w - 1) / 2, b.y + (h - 1) / 2);
         const hovered = hx >= b.x && hx < b.x + w && hy >= b.y && hy < b.y + h;
         const joined = b.type === 'house' ? this.joinedSides(city, b) : 0;
+        // Waterfront buildings (promenade, pier) learn which sides of their
+        // tile touch water, and their parity for alternating lamps.
+        const shore = BUILDINGS[b.type]?.shore ? Scene._waterSides(city, b.x, b.y) : 0;
         this._draw.drawBuilding(ctx, p.x, p.y, b, {
           time, powered: b.powered, zone: b.zone, hovered,
           night: this.nightAmount(), abandoned: b.abandoned,
-          zoom: this.camera.zoom, joined,
+          zoom: this.camera.zoom, joined, shore, parity: (b.x + b.y) & 1,
         });
       } else {
         const a = item.vehicle;

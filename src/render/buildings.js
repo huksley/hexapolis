@@ -37,6 +37,7 @@ import { BUILDINGS, ZONE } from '../sim/core.js';
 import { C, normalizeZone } from './palette.js';
 import { Mesh, contactShadow, hash01, shade } from './lowpoly.js';
 import { project, faceNormal, faceColour } from './lowpoly.js';
+import { promenadeModel, pierModel } from './shore.js';
 
 // ---------------------------------------------------------------- primitives
 
@@ -766,7 +767,7 @@ function buildModel(b, o) {
     if (def.zone === ZONE.RESIDENTIAL) top = residential(v, era, d, w, h, wall, roof, vr);
     else if (def.zone === ZONE.COMMERCIAL) top = commercial(v, era, d, w, h, wall, roof, vr);
     else top = industrial(v, era, d, w, h, wall, roof, vr);
-  } else top = civic(v, b.type, w, h, wall, roof, vr, o.time);
+  } else top = civic(v, b.type, w, h, wall, roof, vr, o.time, o);
   return { mesh: v.m, top };
 }
 
@@ -778,7 +779,9 @@ const cache = new Map();
 const MAX_CACHE = 4000;
 
 function modelFor(b, o) {
-  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail, o.joined | 0].join('|');
+  // shore (water sides of the tile) and parity ((x + y) & 1) matter for
+  // the promenade and the pier only; they are 0 for everything else.
+  const key = [b.type, b.era | 0, b.density | 0, b.w, b.h, o.variant, o.detail, o.joined | 0, o.shore | 0, o.parity | 0].join('|');
   let m = cache.get(key);
   if (!m) {
     if (cache.size >= MAX_CACHE) cache.clear();
@@ -1297,7 +1300,7 @@ function industrial(v, era, d, w, h, wall, roof, vr) {
 // -------------------------------------------------------------------- civic
 
 // Service, power, water and park buildings. Timeless shapes with era hints.
-function civic(v, type, w, h, wall, roof, vr, time) {
+function civic(v, type, w, h, wall, roof, vr, time, o = {}) {
   const x0 = -w / 2 + INSET, x1 = w / 2 - INSET, y0 = -h / 2 + INSET, y1 = h / 2 - INSET;
   const spec = FACADE[2];
   let top = 0.5;
@@ -1325,6 +1328,9 @@ function civic(v, type, w, h, wall, roof, vr, time) {
       v.tree(0, 0, 1.25, [C.foliage, C.foliageLight, C.foliageDark][vr % 3]);
       return 0.65;
     }
+    // Waterfront: the models live in shore.js (the shore bee's file).
+    case 'promenade': return promenadeModel(v, x0, y0, x1, y1, o.shore | 0, o.parity | 0);
+    case 'pier': return pierModel(v, x0, y0, x1, y1, o.shore | 0, o.parity | 0);
     case 'wind': {
       // turbine: the blades turn with time (one model per 1/12 turn)
       v.top(x0 + 0.1, y0 + 0.1, x1 - 0.1, y1 - 0.1, 0.03, C.pavement);
