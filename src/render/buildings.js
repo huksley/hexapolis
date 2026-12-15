@@ -1088,7 +1088,7 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
   if (!b) return 0;
   const def = BUILDINGS[b.type] || {};
   const w = Math.max(1, b.w || def.w || 1), h = Math.max(1, b.h || def.h || 1);
-  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0 };
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0, shore: opts.shore | 0, parity: opts.parity | 0 };
   const m = modelFor(b, o);
   if (b.id === -1 || opts.preview) ctx.globalAlpha = 0.6;
   footprintShadow(ctx, sx, sy, w, h, opts.abandoned || b.abandoned ? 0.6 : 1);
@@ -1107,7 +1107,7 @@ export function drawBuilding(ctx, sx, sy, b, opts = {}) {
 export function drawBuildingGlow(ctx, sx, sy, b, opts = {}) {
   if (!b || opts.abandoned || b.abandoned || opts.powered === false || b.powered === false) return;
   if (!((opts.night || 0) > 0.4)) return;
-  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0 };
+  const o = { ...variantOf(b), detail: detailOf(opts), time: opts.time || 0, joined: opts.joined | 0, shore: opts.shore | 0, parity: opts.parity | 0 };
   const m = modelFor(b, o);
   const g = glowFor(b, o, m);
   if (!g.length) return;

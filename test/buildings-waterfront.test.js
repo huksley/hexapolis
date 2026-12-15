@@ -249,3 +249,38 @@ test('the waterfront models are solid (no holes) and keep their glow at night', 
     }
   }
 });
+
+// The scene passes `shore` (water sides of the tile) and `parity` to
+// drawBuilding; they must reach the model of the promenade and the pier,
+// or every tile would draw the shore=0 preview. The painted faces must be
+// the faces of the model built for exactly those values.
+test('drawBuilding hands shore and parity on to the shore models', () => {
+  // What the scene hands drawBuilding, and the model built from those exact
+  // values: the painted faces must be the model's faces, face for face.
+  for (const type of ['promenade', 'pier']) {
+    const b = record(type, 1, 1);
+    const paintOf = (opts) => {
+      const ctx = recordingCtx();
+      drawBuilding(ctx, 0, 0, b, { time: 0, zoom: 2, detail: true, ...opts });
+      return ctx.fills;
+    };
+    const preview = paintOf({});
+    assert.ok(preview.length > 2, `${type}: the preview draws`);
+    for (const [shore, parity] of [[1, 0], [2, 0], [4, 0], [8, 0], [5, 0], [4, 1], [2, 1]]) {
+      const painted = paintOf({ shore, parity });
+      // the model built for these values, through buildModel (same route as
+      // drawBuilding): same compiled faces, so same painted colours
+      const built = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, shore, parity }).mesh);
+      const modelColours = built.map((f) => f.colour);
+      const paintedColours = painted.filter((f) => Array.isArray(f[1]) && f[1].length >= 3 && !String(f[0]).startsWith('rgba')).map((f) => f[0]);
+      // paint() merges consecutive faces of one colour into one fill, so
+      // compare colour runs, not single faces
+      const runs = (arr) => arr.filter((c, i) => i === 0 || arr[i - 1] !== c);
+      assert.deepEqual(runs(paintedColours), runs(modelColours), `${type} shore=${shore} parity=${parity}: paints the model built for those values`);
+      const previewBuilt = compile(buildModel(b, { variant: 0, detail: true, time: 0, joined: 0, shore: 0, parity: 0 }).mesh);
+      if (JSON.stringify(built) !== JSON.stringify(previewBuilt)) {
+        assert.notEqual(JSON.stringify(painted), JSON.stringify(preview), `${type} shore=${shore} parity=${parity}: differs from the preview`);
+      }
+    }
+  }
+});
