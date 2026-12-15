@@ -38,7 +38,7 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] start/pause menu (Esc): Resume, New game (old village / San Francisco 2026 downtown), Save now, Load, Settings (@queen)
 - [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
-- [ ] bridges: road dragged straight across water makes a bridge (perpendicular, two free tiles on each bank, a road counts as free); deck, railings and piers drawn; traffic crosses
+- [x] bridges: road dragged straight across water makes a bridge (perpendicular, two free tiles on each bank, a road counts as free); deck, railings and piers drawn; traffic crosses
 
 ## Art rework: low poly (replaces the pixel art)
 
