@@ -672,6 +672,50 @@ test('alert when funds go negative or utilities fall short', () => {
   assert.ok(a2.some((a) => /power/i.test(a.text)), a2.map((a) => a.text).join('; '));
 });
 
+// A water shortage note must say what stops and what to do, and a tower that
+// has no power of its own (outside every plant's reach) is the case a player
+// cannot see on the map: the note names it, or the player builds another
+// tower just as far away and nothing changes.
+test('a water shortage names the cause: towers without power, or no spare water', () => {
+  const game = blankGame(7);
+  game.bus = new EventBus();
+  const alerts = [];
+  game.bus.on('alert', (a) => alerts.push(a.text));
+  const { city } = game;
+  city.funds = 50000;
+  // A plant at the west of the starter area, a tower 16 tiles east of its
+  // edge (beyond the coal plant's reach of 14), and a home that needs water.
+  assert.ok(placeBuilding(city, 'coal', CX - 12, CY));
+  assert.ok(placeBuilding(city, 'watertower', CX + 5, CY));
+  assert.ok(placeBuilding(city, 'house', CX + 6, CY));
+  runDays(game, 1);
+  assert.equal(city.buildings.find((b) => b.type === 'watertower').powered, false, 'the tower is outside the plant\'s reach');
+  assert.ok(city.waterSupply.demand > city.waterSupply.supply, `water is short (${city.waterSupply.demand} > ${city.waterSupply.supply})`);
+  const note = alerts.find((t) => /water/i.test(t));
+  assert.ok(note, alerts.join('; '));
+  assert.match(note, /towers have no power/i);
+  assert.match(note, /plant|turbine/i);
+
+  // The same city with the tower inside the reach, and more homes than its
+  // water: the note asks for spare water.
+  const g2 = blankGame(7);
+  g2.bus = new EventBus();
+  const a2 = [];
+  g2.bus.on('alert', (a) => a2.push(a.text));
+  const c2 = g2.city;
+  c2.funds = 50000;
+  assert.ok(placeBuilding(c2, 'coal', CX - 12, CY));
+  assert.ok(placeBuilding(c2, 'watertower', CX + 1, CY));
+  for (let k = 0; k < 70; k++) assert.ok(placeBuilding(c2, 'house', CX + 2 + (k % 20), CY + 1 + ((k / 20) | 0)), `house ${k}`);
+  runDays(g2, 1);
+  assert.equal(c2.buildings.find((b) => b.type === 'watertower').powered, true, 'the tower has power');
+  assert.ok(c2.waterSupply.demand > c2.waterSupply.supply, `water is short (${c2.waterSupply.demand} > ${c2.waterSupply.supply})`);
+  const note2 = a2.find((t) => /water/i.test(t));
+  assert.ok(note2, a2.join('; '));
+  assert.match(note2, /spare water/i);
+  assert.match(note2, /within power's reach/i);
+});
+
 // ---------------------------------------------------------------------------
 // Commands
 
@@ -1464,10 +1508,20 @@ test('two landmarks that become available on the same day are announced in unloc
 // every street and the water tower connected to them, so a lot along any
 // street has water and power and the zones the player paints there grow.
 test('the downtown start carries water to every lot along its streets', () => {
-  const game = new Game({ seed: 7 });
+  // Built the way the game builds it (main.js): no starter town underneath,
+  // whose own power plant would power the water tower and hide a dry start.
+  const game = new Game({ seed: 7, starter: false });
   const { city } = game;
   buildDowntown(city);
   const { x, y, w, h } = city.starter;
+  const tower = city.buildings.find((b) => b.type === 'watertower');
+  assert.ok(tower, 'the start has a water tower');
+  assert.equal(tower.powered, true, 'the water tower has power (a tower without power floods no pipe)');
+  assert.ok(count(city.waterLive) > 100, `the pipes under the streets are live (${count(city.waterLive)} tiles)`);
+  // Spare water and power are what let a zone grow: the start's own buildings
+  // must leave room for the first zones a player paints.
+  assert.ok(city.waterSupply.supply - city.waterSupply.demand >= 30, `spare water for new zones (${city.waterSupply.supply} - ${city.waterSupply.demand})`);
+  assert.ok(city.power.supply - city.power.demand >= 40, `spare power for new zones (${city.power.supply} - ${city.power.demand})`);
   let streets = 0, piped = 0, lots = 0, served = 0;
   for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) {
     const i = idx(tx, ty);
@@ -1496,6 +1550,44 @@ test('the downtown start carries water to every lot along its streets', () => {
   const before = count(city.footprint);
   runDays(game, 60);
   assert.ok(count(city.footprint) > before + 4, `homes grow along the streets (${count(city.footprint) - before} new tiles built in 60 days)`);
+});
+
+// Shops and industry grow in the zones a player paints on the lots the start
+// serves (power, live water, a street): the start's own shops and offices
+// are placed, and a town whose zones never grow reads as a broken game.
+test('shops and industry grow in zones painted on the downtown start', () => {
+  const game = new Game({ seed: 7, starter: false });
+  const { city } = game;
+  buildDowntown(city);
+  const { x, y, w, h } = city.starter;
+  const free = [];
+  for (let ty = y; ty < y + h; ty++) for (let tx = x; tx < x + w; tx++) {
+    const i = idx(tx, ty);
+    if (city.road[i] || city.footprint[i] || city.zone[i] || city.terrain[i] === TILE.WATER) continue;
+    if (touchesRoad(city, tx, ty) && city.waterLive[i] && city.powerCover[i]) free.push([tx, ty]);
+  }
+  assert.ok(free.length >= 60, `served free lots along the streets (${free.length})`);
+  // Six lots per zone, as a player paints them first; the start's spare water
+  // is for the first zones, and a player who zones the whole grid at once
+  // adds a tower (the water shortage note says so).
+  const perZone = 6;
+  const zones = ['industrial', 'commercial', 'residential'];
+  zones.forEach((zone, k) => { for (const [tx, ty] of free.slice(k * perZone, (k + 1) * perZone)) game.zoneRect(tx, ty, 1, 1, zone); });
+  const ofZone = (name) => city.buildings.filter((b) => b.zone === name && b.kind === 'zone').length;
+  const before = { industrial: ofZone('industrial'), commercial: ofZone('commercial'), residential: ofZone('residential') };
+  runDays(game, 30);
+  for (const zone of zones) {
+    assert.ok(ofZone(zone) > before[zone], `${zone} grows in its zone (${ofZone(zone) - before[zone]} new in a month)`);
+  }
+  // Downtown land is valuable, so the new buildings upgrade within weeks and
+  // draw several times their water: the start's towers are then used up. The
+  // game says so (once per three months), naming the cause and the cure.
+  game.bus = new EventBus();
+  const notes = [];
+  game.bus.on('alert', (a) => notes.push(a.text));
+  runDays(game, 60);
+  assert.ok(city.waterSupply.demand > city.waterSupply.supply, `the zones use up the start's water (${city.waterSupply.demand} > ${city.waterSupply.supply})`);
+  assert.ok(notes.some((t) => /water shortage/i.test(t) && /spare water/i.test(t)), notes.join('; '));
 });
 
 function touchesRoad(city, x, y) {

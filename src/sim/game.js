@@ -188,10 +188,18 @@ export class Game {
     if (c.funds < 0) this._alertOnce('funds', 'The city is out of money! Upkeep exceeds taxes.', 'bad');
     else if (c.funds < LOW_FUNDS) this._alertOnce('lowfunds', `City funds are low ($${Math.round(c.funds)} left).`, 'warn');
     if (c.power.demand > c.power.supply) {
-      this._alertOnce('power', `Power shortage: demand ${c.power.demand} exceeds supply ${c.power.supply}. Build a power plant.`, 'warn');
+      this._alertOnce('power', `Power shortage: demand ${c.power.demand} exceeds supply ${c.power.supply}. Zones stop growing without spare power: build a power plant.`, 'warn');
     }
     if (c.waterSupply.demand > c.waterSupply.supply) {
-      this._alertOnce('water', `Water shortage: demand ${c.waterSupply.demand} exceeds supply ${c.waterSupply.supply}. Build a water tower.`, 'warn');
+      // A tower pumps only with power of its own: say so when the towers are
+      // there but dry, or the player builds another one just as far from the
+      // plants and nothing changes.
+      const towers = c.buildings.filter((b) => b.type === 'watertower' && !b.abandoned);
+      if (towers.length && !towers.some((b) => b.powered)) {
+        this._alertOnce('water', `Water towers have no power: demand ${c.waterSupply.demand}, supply ${c.waterSupply.supply}. A tower pumps only inside a power plant's reach: build a plant or a wind turbine near it.`, 'warn');
+      } else {
+        this._alertOnce('water', `Water shortage: demand ${c.waterSupply.demand} exceeds supply ${c.waterSupply.supply}. Zones stop growing without spare water: build a water tower within power's reach, with pipes to the zones.`, 'warn');
+      }
     }
   }
 

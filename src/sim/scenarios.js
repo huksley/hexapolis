@@ -40,11 +40,27 @@ export function buildDowntown(city) {
 
   // Services outside the grid.
   put('coal', cx - 9, cy + 6);
-  // The water tower stands next to the north-east corner of the street grid,
-  // with its pipe connecting it to the grid (water floods from a tower into
-  // the pipes that touch its lot).
-  put('watertower', cx + 8, cy - 8);
-  for (let y = cy - 7; y <= cy - 5; y++) city.water[y * MAP_W + cx + 8] = 1;
+  // The water tower stands on the north-east block, south of the pyramid,
+  // next to the street that crosses the grid. It must be inside the coal
+  // plant's reach (a circle of 14 tiles from the plant at the south-west
+  // corner), since a tower without power floods no pipe: the lots then have
+  // no water and nothing grows in the zones the player paints. From here its
+  // own reach (12 tiles) covers nearly the whole grid. Water floods from a
+  // tower into the pipes that touch its lot.
+  put('watertower', cx + 1, cy - 2);
+  // A second tower north of the grid's west end: one tower supplies 60 units
+  // of water and the start's own buildings draw 86, so with one tower the
+  // last of them went dry and no zone could grow for lack of spare water.
+  put('watertower', cx - 7, cy - 6);
+  // A third tower beside the coal plant: downtown land is valuable, so the
+  // first buildings a player's zones grow upgrade within weeks (a house to an
+  // apartment draws five times its water), and two towers left the start's
+  // own shops dry and abandoned soon after.
+  put('watertower', cx - 7, cy + 6);
+  // Two wind turbines on the grid's east edge, which the coal plant's reach
+  // (a circle of 14 tiles from the south-west corner) does not cover.
+  put('wind', cx + 8, cy - 4);
+  put('wind', cx + 8, cy + 4);
   put('fire', cx + 1, cy + 6);
   put('police', cx - 5, cy + 6);
   put('school', cx + 4, cy - 8);
