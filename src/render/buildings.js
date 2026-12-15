@@ -898,11 +898,14 @@ function cafeWater(v, f, era, vr) {
     const doorW = 0.11;
     sideWin(v, f, a0 + 0.02, a1 - doorW - 0.04, wall, 0.04, 0.16, era >= 4 ? C.glass : C.glassDark);
     sideQuad(v, f, a1 - doorW, a1 - 0.02, wall, 0, 0.16, C.glassDark);
-    sideQuad(v, f, a0, a1, wall, 0.17, 0.205, vr % 2 ? C.gold : C.wallCream);
-    // sloped awning over the window, out over the boardwalk
-    v.face([put(f, a0 - 0.02, wall, 0.215), put(f, a1 + 0.02, wall, 0.215), put(f, a1 + 0.02, wall + 0.13, 0.15), put(f, a0 - 0.02, wall + 0.13, 0.15)], awning, norm(f.ox * 0.06, f.oy * 0.06, 0.09));
+    sideQuad(v, f, a0, a1, wall, 0.17, 0.21, vr % 2 ? C.gold : C.wallCream);
+    // sloped awning over the window, out over the boardwalk: its front edge
+    // drops a little, so it reads as a sloped cloth from above
+    const a = a0 - 0.025, b = a1 + 0.025;
+    v.face([put(f, a, wall, 0.235), put(f, b, wall, 0.235), put(f, b, wall + 0.17, 0.17), put(f, a, wall + 0.17, 0.17)], awning, norm(f.ox * 0.2, f.oy * 0.2, 0.2));
+    v.face([put(f, a, wall + 0.17, 0.17), put(f, b, wall + 0.17, 0.17), put(f, b, wall + 0.17, 0.135), put(f, a, wall + 0.17, 0.135)], awning, norm(f.ox, f.oy, 0));
   } else {
-    sideBox(v, f, a0 - 0.02, wall, a1 + 0.02, wall + 0.13, 0.15, 0.16, awning);
+    sideBox(v, f, a0 - 0.025, wall, a1 + 0.025, wall + 0.17, 0.135, 0.18, awning);
   }
   if (v.detail) {
     // tables with two chairs each, along the boardwalk
