@@ -43,6 +43,9 @@
     const p = placeBuilding(c, 'pier', SX + 1, y);
     if (!p) console.warn('pier refused at', SX + 1, y);
   }
+  // A second pier tile continues the first pier out into the water.
+  const p2 = placeBuilding(c, 'pier', SX + 2, Y0 + 1);
+  if (!p2) console.warn('pier refused at', SX + 2, Y0 + 1);
   const s = g.scene;
   s.camera.zoom = 2;
 
