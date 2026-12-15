@@ -38,7 +38,7 @@ One line per deliverable; ticked only when merged and checked on main.
 - [x] start/pause menu (Esc): Resume, New game (old village / San Francisco 2026 downtown), Save now, Load, Settings (@queen)
 - [x] saving: autosave every 10 in-game days and on pause to localStorage, restore on boot, deterministic RNG state (@queen)
 - [x] landmarks visible: the six landmarks are solid cuboid buildings (interim style until the pixel-art rework) (@queen)
-- [ ] bridges: road dragged straight across water makes a bridge (perpendicular, 2 empty tiles on each bank); deck, railings and piers drawn; traffic crosses
+- [ ] bridges: road dragged straight across water makes a bridge (perpendicular, two free tiles on each bank, a road counts as free); deck, railings and piers drawn; traffic crosses
 
 ## Art rework: low poly (replaces the pixel art)
 
@@ -165,9 +165,11 @@ Rules (game.buildRoadLine, refused as a whole with a message):
   - the line is straight across the water (perpendicular to the river); a
     line that runs along the river or crosses it diagonally gets no bridge;
   - the water tiles on the line form a run with land on both sides;
-  - the two land tiles on each bank along the line are empty: nothing built
-    (road, pipe, building) and nothing zoned. Build the bridge first, then
-    connect roads to its ends.
+  - the two land tiles on each bank along the line are free: nothing zoned
+    or built on them, apart from a road. A street that already runs up to
+    the water is where the bridge lands (it joins it, pipe under it or
+    not); a pipe on its own, a building or a zone on one of those tiles
+    blocks the bridge.
 Renderer: a bridge tile draws the water and then a deck with road markings,
 railings on both sides and piers in the water, joined to the land road at
 its ends; agents on a bridge tile are lifted by the deck height.

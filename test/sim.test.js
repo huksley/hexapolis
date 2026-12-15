@@ -1726,15 +1726,53 @@ test('a bridge is refused as a whole, with the reason, when the drag is not a st
   refused(() => {}, (g) => g.buildRoadLine(28, 30, 35, 33), /straight line, perpendicular to the river/, 'a diagonal drag');
   refused(() => {}, (g) => g.buildRoadLine(29, 32, 32, 32), /from one bank to the other/, 'a drag that stops in the water');
   refused(() => {}, (g) => g.buildRoadLine(31, 20, 31, 40), /from one bank to the other/, 'a drag along the river');
-  refused((r) => { r.city.water[idx(34, 32)] = 1; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a pipe on a bank tile');
-  refused((r) => { r.city.road[idx(29, 32)] = 1; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a road already on a bank tile');
-  refused((r) => { r.city.zone[idx(35, 32)] = zoneId(ZONE.RESIDENTIAL); }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a zone on a bank tile');
-  refused((r) => { r.city.footprint[idx(28, 32)] = 7; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two empty tiles on each bank/, 'a building on a bank tile');
-  refused(() => {}, (g) => g.buildRoadLine(28, 32, 31, 32), /two empty tiles|from one bank/, 'a drag that begins on the bank but ends in the water');
+  refused((r) => { r.city.water[idx(34, 32)] = 1; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two free tiles on each bank/, 'a pipe on a bank tile');
+  refused((r) => { r.city.zone[idx(35, 32)] = zoneId(ZONE.RESIDENTIAL); }, (g) => g.buildRoadLine(28, 32, 35, 32), /two free tiles on each bank/, 'a zone on a bank tile');
+  refused((r) => { r.city.footprint[idx(28, 32)] = 7; }, (g) => g.buildRoadLine(28, 32, 35, 32), /two free tiles on each bank/, 'a building on a bank tile');
+  refused(() => {}, (g) => g.buildRoadLine(28, 32, 31, 32), /two free tiles|from one bank/, 'a drag that begins on the bank but ends in the water');
   const poor = riverGame({ funds: 300 });
   assert.equal(poor.game.buildRoadLine(28, 32, 35, 32), false, 'not enough funds for the whole line');
   assert.match(poor.toasts[0], /Not enough funds.*\$360/);
   assert.equal(count(poor.city.road), 0, 'a bridge is never left half-built for lack of funds');
+});
+
+test('roads already on the banks count as free: the bridge joins them', () => {
+  // The usual way a city grows: streets run up to the river on both banks,
+  // and the bridge is dragged across between them.
+  const { game, city, toasts } = riverGame();
+  assert.equal(game.buildRoadLine(24, 32, 29, 32), true, 'a street up to the near bank');
+  assert.equal(game.buildRoadLine(34, 32, 40, 32), true, 'a street from the far bank');
+  const funds = city.funds;
+  assert.equal(game.buildRoadLine(28, 32, 35, 32), true, 'the crossing between them');
+  assert.deepEqual(toasts, []);
+  assert.equal(count(city.bridge), 4);
+  assert.equal(city.funds, funds - 4 * BRIDGE_COST, 'only the deck is new: the bank tiles were roads already');
+  assert.equal(count(city.road), 17, 'one street from x = 24 to 40');
+
+  // A street along the bank (the drag meets it in a T) and a street with a
+  // pipe under it are roads as well.
+  const r = riverGame();
+  for (const y of [30, 31, 32, 33, 34]) { r.city.road[idx(29, y)] = 1; r.city.water[idx(29, y)] = 1; }
+  r.city.road[idx(34, 32)] = 1;
+  assert.equal(r.game.buildRoadLine(28, 32, 35, 32), true, 'a street along the bank, with pipes under it');
+  assert.deepEqual(r.toasts, []);
+  assert.equal(count(r.city.bridge), 4);
+  assert.equal(r.city.water[idx(29, 32)], 1, 'the pipe under the street stays');
+
+  // The drag may also start and end on those roads.
+  const q = riverGame();
+  q.city.road[idx(29, 32)] = 1;
+  q.city.road[idx(34, 32)] = 1;
+  assert.equal(q.game.buildRoadLine(29, 32, 34, 32), true);
+  assert.equal(count(q.city.bridge), 4);
+
+  // What still blocks: a pipe on its own on a bank tile (no road over it),
+  // on the second tile of the bank, which the drag does not pave itself.
+  const p = riverGame();
+  p.city.water[idx(35, 32)] = 1;
+  assert.equal(p.game.buildRoadLine(28, 32, 35, 32), false);
+  assert.match(p.toasts[0], /two free tiles on each bank/);
+  assert.equal(count(p.city.bridge), 0, 'nothing is built: the player clears the tile and drags again');
 });
 
 test('dragging again along a finished bridge changes nothing and says nothing', () => {

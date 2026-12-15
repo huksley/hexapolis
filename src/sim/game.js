@@ -453,10 +453,14 @@ function covers(x, y, w, h, b) {
   return x < b.x + b.w && b.x < x + w && y < b.y + b.h && b.y < y + h;
 }
 
-// Is this land tile empty: nothing built on it (road, pipe, building) and
-// nothing zoned?
-function isEmptyLand(city, i) {
-  return city.terrain[i] !== 'water' && !city.road[i] && !city.water[i] && !city.footprint[i] && !city.zone[i];
+// Can a bridge land on this tile: the two tiles on each bank next to the
+// water must be free. A road may already be there (the bridge joins it,
+// whatever runs under the street); a pipe on its own, a building or a zone
+// still blocks.
+function isFreeBank(city, i) {
+  if (city.terrain[i] === 'water') return false;
+  if (city.road[i]) return true;
+  return !city.water[i] && !city.footprint[i] && !city.zone[i];
 }
 
 // Why the water tiles of a road line cannot become a bridge, as a line for
@@ -491,8 +495,8 @@ export function bridgeProblem(city, tiles) {
       const [ex, ey] = tiles[end];
       for (let n = 0; n < 2; n++) {
         const tx = ex + dir * stepX * n, ty = ey + dir * stepY * n;
-        if (!onMap(tx, ty) || !isEmptyLand(city, ty * MAP_W + tx)) {
-          return 'A bridge needs two empty tiles on each bank next to the water, with nothing built or zoned on them. Build the bridge first, then join roads to its ends.';
+        if (!onMap(tx, ty) || !isFreeBank(city, ty * MAP_W + tx)) {
+          return 'A bridge needs two free tiles on each bank next to the water: nothing zoned or built on them, apart from a road. Clear those tiles, then drag the road straight across again.';
         }
       }
     }
