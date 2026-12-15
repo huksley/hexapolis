@@ -20,6 +20,7 @@
 //   left drag   tool command on pointerup (click -> one tile, rect -> zoneRect
 //               or bulldozeRect, line -> buildRoadLine / zoneLine)
 //   wheel       zoom 0.5..2 around the cursor
+//   trackpad    two-finger drag pans, pinch zooms around the cursor
 //   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
 //   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
 //
@@ -46,6 +47,7 @@
 //   left drag   tool command on pointerup (click -> one tile, rect -> zoneRect
 //               or bulldozeRect, line -> buildRoadLine / zoneLine)
 //   wheel       zoom 0.5..2 around the cursor
+//   trackpad    two-finger drag pans, pinch zooms around the cursor
 //   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
 //   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
 //
@@ -96,6 +98,8 @@ export const ZOOM_MAX = 2;
 export const ZOOM_DEFAULT = 1;
 // Wheel travel (pixels of deltaY) for one zoom step of 1.15x; a mouse notch is 100.
 export const WHEEL_STEP = 100;
+// Pinch travel (the deltaY a trackpad pinch reports) that doubles the zoom.
+export const PINCH_STEP = 150;
 
 export const OVERLAYS = Object.freeze(['none', 'power', 'water', 'landvalue', 'pollution', 'fire', 'police', 'traffic']);
 
@@ -205,6 +209,7 @@ export class Scene {
     this.dragging = false; // a tool drag is in progress
     this.panning = false; // a camera drag is in progress
     this._wheel = 0; // accumulated wheel travel toward the next zoom step
+    this._gestureScale = 0; // scale of the last Safari gesturechange (0: none)
 
     this._dpr = 1;
     this._vw = 1;
@@ -988,6 +993,10 @@ export class Scene {
     this._on(canvas, 'pointercancel', (ev) => this._onPointerUp(ev, false));
     this._on(canvas, 'pointerleave', (ev) => this._onPointerLeave(ev));
     this._on(canvas, 'wheel', (ev) => this._onWheel(ev), { passive: false });
+    // Safari: trackpad pinch and rotate arrive as gesture events.
+    this._on(canvas, 'gesturestart', (ev) => this._onGestureStart(ev));
+    this._on(canvas, 'gesturechange', (ev) => this._onGestureChange(ev));
+    this._on(canvas, 'gestureend', (ev) => this._onGestureEnd(ev));
     this._on(canvas, 'contextmenu', (ev) => ev.preventDefault && ev.preventDefault());
     if (win) {
       // Drags may end outside the canvas; keys and resize live on the window.
@@ -1162,6 +1171,13 @@ export class Scene {
     }
   }
 
+  // Wheel events come from a mouse wheel and from trackpad gestures alike:
+  //   mouse wheel       deltaY in whole notches (100 per notch), no deltaX
+  //   two-finger drag   small fractional deltas, usually both deltaX and deltaY
+  //   pinch             ctrlKey = true, deltaY scales with the pinch (Chrome,
+  //                     Edge, Firefox); Safari sends gesturechange events
+  // So the mouse wheel keeps zooming in steps, a two-finger drag pans the
+  // map, and a pinch zooms smoothly around the cursor.
   _onWheel(ev) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
@@ -1169,14 +1185,57 @@ export class Scene {
     const pt = this._eventPos(ev);
     this._pointer = pt;
     const unit = ev.deltaMode === 1 ? 16 : ev.deltaMode === 2 ? 400 : 1;
+    const dx = (Number(ev.deltaX) || 0) * unit;
     const dy = (Number(ev.deltaY) || 0) * unit;
-    // Wheel travel accumulates to whole zoom steps (one mouse notch = 100);
-    // reversing direction starts a fresh notch.
-    if (Math.sign(dy) !== Math.sign(this._wheel)) this._wheel = 0;
-    this._wheel += dy;
-    while (this._wheel >= WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1 / 1.15); this._wheel -= WHEEL_STEP; }
-    while (this._wheel <= -WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1.15); this._wheel += WHEEL_STEP; }
+    if (ev.ctrlKey) {
+      // A pinch: the zoom follows the fingers, so it feels direct. Browsers
+      // report the pinch as a deltaY in the same units as a scroll; the
+      // factor is chosen so a comfortable pinch is about one zoom step.
+      this._wheel = 0;
+      this.zoomAt(pt.x, pt.y, Math.pow(2, -dy / PINCH_STEP));
+    } else if (dx !== 0 || !Number.isInteger(dy / unit) || Math.abs(dy) < 1 && dy !== 0) {
+      // A two-finger drag on a trackpad: move the map with the fingers.
+      this._wheel = 0;
+      this.panBy(-dx / this.worldScale, -dy / this.worldScale);
+    } else {
+      // Wheel travel accumulates to whole zoom steps (one mouse notch = 100);
+      // reversing direction starts a fresh notch.
+      if (Math.sign(dy) !== Math.sign(this._wheel)) this._wheel = 0;
+      this._wheel += dy;
+      while (this._wheel >= WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1 / 1.15); this._wheel -= WHEEL_STEP; }
+      while (this._wheel <= -WHEEL_STEP) { this.zoomAt(pt.x, pt.y, 1.15); this._wheel += WHEEL_STEP; }
+    }
     this._updateHover();
+  }
+
+  // Safari reports a trackpad pinch as gesture events, not as ctrl+wheel.
+  _onGestureChange(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    claimKey(ev);
+    const scale = Number(ev.scale) || 1;
+    if (!(scale > 0)) return;
+    const pt = this._eventPos(ev);
+    this._pointer = pt;
+    const factor = this._gestureScale ? scale / this._gestureScale : 1;
+    this._gestureScale = scale;
+    if (factor !== 1) this.zoomAt(pt.x, pt.y, factor);
+    this._updateHover();
+  }
+
+  _onGestureStart(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    claimKey(ev);
+    this._gestureScale = Number(ev.scale) || 1;
+    this._pointer = this._eventPos(ev);
+  }
+
+  _onGestureEnd(ev) {
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    claimKey(ev);
+    this._gestureScale = 0;
   }
 
   _onKeyDown(ev) {

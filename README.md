@@ -55,6 +55,7 @@ Controls:
 
 - Left drag: use the selected tool. Right or middle drag, arrow keys or
   WASD: pan. Mouse wheel: zoom.
+- Trackpad: two-finger drag pans, pinch zooms around the cursor.
 - Space: pause. The speed buttons set 1x, 2x or 3x.
 - Settings (the gear button at the top right): music, sound effects,
   detailed shadows, the day/night cycle and the tile grid. Choices are

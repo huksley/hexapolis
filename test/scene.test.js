@@ -2,7 +2,7 @@
 // Node has no DOM, so the canvas is a fake with a recording 2D context.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
+import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, PINCH_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
 import { EventBus, MAP_W, MAP_H, TOOLS, TILE, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
 import { C as PALETTE_C } from '../src/render/palette.js';
 
@@ -34,7 +34,7 @@ class FakeEvent {
     this.type = type;
     Object.assign(this, {
       clientX: 0, clientY: 0, button: 0, pointerId: 1, pointerType: 'mouse',
-      key: '', ctrlKey: false, metaKey: false, altKey: false, deltaMode: 0, deltaY: 0,
+      key: '', ctrlKey: false, metaKey: false, altKey: false, deltaMode: 0, deltaX: 0, deltaY: 0, scale: 1,
       defaultPrevented: false, target: null,
     }, init);
   }
@@ -258,6 +258,76 @@ test('wheel zooms in smooth steps around the cursor and stays within ZOOM_MIN..Z
   canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: WHEEL_STEP / 2 }));
   canvas.fire('wheel', new FakeEvent('wheel', { clientY: 150, deltaY: -WHEEL_STEP }));
   assert.ok(Math.abs(scene.camera.zoom - ZOOM_MIN * 1.15 * 1.15) < 1e-9);
+});
+
+test('trackpad: a two-finger drag pans the map with the fingers and does not zoom', (t) => {
+  const { scene, canvas } = makeScene(t);
+  scene.setZoom(1.5);
+  const cam0 = { ...scene.camera };
+  const z0 = scene.camera.zoom;
+  // Trackpad scroll: fractional deltas, both axes, many small events.
+  const scroll = (dx, dy) => canvas.fire('wheel', new FakeEvent('wheel', { clientX: 300, clientY: 200, deltaX: dx, deltaY: dy }));
+  for (let i = 0; i < 10; i++) scroll(4.6, -2.3);
+  // The map follows the fingers: fingers moving right and up move the
+  // camera left and down in world space by the same screen distance.
+  const ws = scene.worldScale;
+  assert.ok(Math.abs((scene.camera.x - cam0.x) + 46 / ws) < 1e-6, 'panned horizontally with the fingers');
+  assert.ok(Math.abs((scene.camera.y - cam0.y) - 23 / ws) < 1e-6, 'panned vertically with the fingers');
+  assert.equal(scene.camera.zoom, z0, 'a two-finger drag does not zoom');
+  // A horizontal-only swipe pans too (it used to do nothing).
+  const cam1 = { ...scene.camera };
+  scroll(-30.5, 0);
+  assert.ok(Math.abs((scene.camera.x - cam1.x) - 30.5 / ws) < 1e-6, 'a horizontal swipe pans');
+  // A small vertical-only trackpad scroll pans as well.
+  const cam2 = { ...scene.camera };
+  scroll(0, 8.2);
+  assert.ok(Math.abs((scene.camera.y - cam2.y) + 8.2 / ws) < 1e-6, 'a slow vertical scroll pans');
+  assert.equal(scene.camera.zoom, z0, 'still no zoom');
+  // A mouse notch in between still zooms one step: the two never mix.
+  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 300, clientY: 200, deltaY: -WHEEL_STEP }));
+  assert.ok(Math.abs(scene.camera.zoom - z0 * 1.15) < 1e-9, 'a mouse notch zooms one step');
+});
+
+test('trackpad: a pinch zooms smoothly around the cursor (ctrl+wheel and Safari gestures)', (t) => {
+  const { scene, canvas } = makeScene(t);
+  scene.setZoom(1);
+  const under = scene.tileAtScreen(200, 150);
+  const pinch = (dy) => canvas.fire('wheel', new FakeEvent('wheel', { clientX: 200, clientY: 150, deltaY: dy, ctrlKey: true }));
+  // Fingers apart: the browser reports a negative deltaY; zoom in.
+  pinch(-PINCH_STEP / 2);
+  const z1 = scene.camera.zoom;
+  assert.ok(z1 > 1 && z1 < 1.5, 'half a pinch travel zooms in by less than a step of 2x');
+  assert.ok(Math.abs(z1 - Math.SQRT2) < 1e-9, 'half the travel is the square root of 2');
+  pinch(-PINCH_STEP / 2);
+  assert.ok(Math.abs(scene.camera.zoom - 2) < 1e-9, 'a full pinch travel doubles the zoom');
+  assert.deepEqual(scene.tileAtScreen(200, 150), under, 'the tile under the cursor stays put');
+  assert.equal(scene.camera.zoom, ZOOM_MAX, 'clamped at ZOOM_MAX');
+  // Fingers together: zoom out again.
+  pinch(PINCH_STEP);
+  assert.ok(Math.abs(scene.camera.zoom - 1) < 1e-9, 'zooms out with the pinch');
+  // Pinch and scroll never mix: a pinch resets the zoom step accumulator,
+  // so a half notch before and a half notch after it do not make a step.
+  scene.setZoom(1);
+  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 200, clientY: 150, deltaY: -WHEEL_STEP / 2 }));
+  assert.equal(scene.camera.zoom, 1, 'half a notch does nothing yet');
+  pinch(-1);
+  const zAfterPinch = scene.camera.zoom;
+  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 200, clientY: 150, deltaY: -WHEEL_STEP / 2 }));
+  assert.equal(scene.camera.zoom, zAfterPinch, 'the pinch threw the half notch away');
+  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 200, clientY: 150, deltaY: -WHEEL_STEP / 2 }));
+  canvas.fire('wheel', new FakeEvent('wheel', { clientX: 200, clientY: 150, deltaY: -WHEEL_STEP / 2 }));
+  assert.ok(scene.camera.zoom > zAfterPinch, 'a whole notch after the pinch zooms a step');
+  // Safari: gesturestart / gesturechange / gestureend with a scale.
+  scene.setZoom(1);
+  canvas.fire('gesturestart', new FakeEvent('gesturestart', { clientX: 200, clientY: 150, scale: 1 }));
+  for (const scale of [1.05, 1.12, 1.2]) canvas.fire('gesturechange', new FakeEvent('gesturechange', { clientX: 200, clientY: 150, scale }));
+  assert.ok(Math.abs(scene.camera.zoom - 1.2) < 1e-9, 'gesturechange scales the zoom with the fingers');
+  assert.deepEqual(scene.tileAtScreen(200, 150), under, 'around the cursor');
+  canvas.fire('gestureend', new FakeEvent('gestureend', { clientX: 200, clientY: 150, scale: 1 }));
+  // A new gesture starts from its own scale, not from the last one.
+  canvas.fire('gesturestart', new FakeEvent('gesturestart', { clientX: 200, clientY: 150, scale: 1 }));
+  canvas.fire('gesturechange', new FakeEvent('gesturechange', { clientX: 200, clientY: 150, scale: 1.1 }));
+  assert.ok(Math.abs(scene.camera.zoom - 1.2 * 1.1) < 1e-9, 'a second gesture continues from the new zoom');
 });
 
 test('pointer drag with the road tool calls buildRoadLine with integer tiles inside the map', (t) => {
