@@ -80,6 +80,12 @@
 //   wheel       zoom 1..3 around the cursor
 //   middle or right drag, Space + left drag, or a 'pan' tool: camera pan
 //   arrows/WASD pan, +/- zoom, 1..9 and 0 pick tools, Escape deselects
+//   touch       (phones: no right button, no wheel; docs/phone-touch.md)
+//     one finger  drag pans (any tool); a quick, still release taps: the
+//                 tool on one tile, or a selection with inspect
+//     two fingers pinch (distance +-12%) zooms around the midpoint; moving
+//                 together pans, or with a line tool lays the line along the
+//                 midpoint's path (tileLine preview, applied on release)
 //
 // The module is DOM-free apart from the canvas and window listeners it binds,
 // so tests drive it with a fake canvas and synthetic events.
@@ -102,6 +108,18 @@ export const ZOOM_DEFAULT = 1;
 export const WHEEL_STEP = 100;
 // Pinch travel (the deltaY a trackpad pinch reports) that doubles the zoom.
 export const PINCH_STEP = 150;
+// Touch gestures (docs/phone-touch.md). A release is a tap when the finger
+// moved less than TAP_SLOP CSS px and was down for less than TAP_MS (or was
+// held still past LONG_PRESS_MS). Two fingers pinch when the distance between
+// them changes by PINCH_RATIO from the start of the gesture, and stays past
+// it for PINCH_EVENTS move events in a row: one finger's move arrives before
+// the other's, which changes the distance for a moment in any two-finger
+// drag. Otherwise the fingers are a two-finger drag.
+export const TAP_SLOP = 10;
+export const TAP_MS = 400;
+export const LONG_PRESS_MS = 500;
+export const PINCH_RATIO = 1.12;
+export const PINCH_EVENTS = 2;
 
 export const OVERLAYS = Object.freeze(['none', 'power', 'water', 'landvalue', 'pollution', 'fire', 'police', 'traffic']);
 
@@ -198,12 +216,37 @@ function claimKey(ev) {
   if (typeof ev.preventDefault === 'function') ev.preventDefault();
 }
 
+// Event time on the performance.now() clock: the event's own timeStamp (DOM
+// events carry one) or now (synthetic events without one).
+function eventTime(ev) {
+  const ts = Number(ev && ev.timeStamp);
+  if (Number.isFinite(ts) && ts > 0) return ts;
+  return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+}
+
+// The touches of a touch event as a plain array (a TouchList is array-like
+// and, in old browsers, not iterable).
+function touchList(list) {
+  const out = [];
+  for (let i = 0; list && i < list.length; i++) out.push(list[i]);
+  return out;
+}
+
 export class Scene {
   constructor(canvas, game, bus) {
     this.canvas = canvas;
     this.game = game;
     this.bus = bus;
     this.ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+    // Touches on the map must never scroll or zoom the page behind it, pick
+    // text or pop up iOS's selection magnifier. Those are CSS rules, but the
+    // stylesheet is not this module's to change, so the canvas carries them.
+    if (canvas && canvas.style) {
+      canvas.style.touchAction = 'none';
+      canvas.style.userSelect = 'none';
+      canvas.style.webkitUserSelect = 'none'; // iOS before 16.4
+      canvas.style.webkitTouchCallout = 'none'; // iOS long-press callout
+    }
     this.camera = { x: 0, y: 0, zoom: ZOOM_DEFAULT }; // world point at the viewport centre; integer art scale
     this.tool = 'inspect';
     this.pipeToolActive = false; // the pipe tool is selected: pipes stand out
@@ -222,6 +265,12 @@ export class Scene {
     this.panning = false; // a camera drag is in progress
     this._wheel = 0; // accumulated wheel travel toward the next zoom step
     this._gestureScale = 0; // scale of the last Safari gesturechange (0: none)
+    // Touch gestures (see "touch" under input): the active fingers by pointer
+    // id, the two-finger gesture in progress, and which event family feeds
+    // them (pointer events or touch events; a browser sends both).
+    this._touches = new Map();
+    this._gesture = null;
+    this._touchFeed = null;
 
     this._dpr = 1;
     this._vw = 1;
@@ -1135,6 +1184,13 @@ export class Scene {
     this._on(canvas, 'pointerup', (ev) => this._onPointerUp(ev, true));
     this._on(canvas, 'pointercancel', (ev) => this._onPointerUp(ev, false));
     this._on(canvas, 'pointerleave', (ev) => this._onPointerLeave(ev));
+    // Touch events: cancelled (non-passive) so the browser adds nothing of
+    // its own to a gesture on the map, and followed where a browser leaves
+    // the pointer events for a finger out (see _onTouchStart).
+    this._on(canvas, 'touchstart', (ev) => this._onTouchStart(ev), { passive: false });
+    this._on(canvas, 'touchmove', (ev) => this._onTouchMove(ev), { passive: false });
+    this._on(canvas, 'touchend', (ev) => this._onTouchEnd(ev, true), { passive: false });
+    this._on(canvas, 'touchcancel', (ev) => this._onTouchEnd(ev, false), { passive: false });
     this._on(canvas, 'wheel', (ev) => this._onWheel(ev), { passive: false });
     // Safari: trackpad pinch and rotate arrive as gesture events.
     this._on(canvas, 'gesturestart', (ev) => this._onGestureStart(ev));
@@ -1144,7 +1200,7 @@ export class Scene {
     if (win) {
       // Drags may end outside the canvas; keys and resize live on the window.
       // Outside an active gesture the canvas listener is enough.
-      const active = (fn) => (ev) => { if (this._drag || this._pan) fn(ev); };
+      const active = (fn) => (ev) => { if (this._drag || this._pan || this._touches.size) fn(ev); };
       this._on(win, 'pointermove', active((ev) => this._onPointerMove(ev)));
       this._on(win, 'pointerup', active((ev) => this._onPointerUp(ev, true)));
       this._on(win, 'pointercancel', active((ev) => this._onPointerUp(ev, false)));
@@ -1198,6 +1254,12 @@ export class Scene {
   _onPointerDown(ev) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
+    if (ev.pointerType === 'touch') {
+      claimKey(ev);
+      this._capture(ev);
+      this._touchDown(ev.pointerId, this._eventPos(ev), eventTime(ev));
+      return;
+    }
     const pt = this._eventPos(ev);
     this._pointer = pt;
     const button = Number(ev.button) || 0;
@@ -1229,6 +1291,10 @@ export class Scene {
   _onPointerMove(ev) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
+    if (ev.pointerType === 'touch') {
+      this._touchMove(ev.pointerId, this._eventPos(ev));
+      return;
+    }
     const pt = this._eventPos(ev);
     if (this._pan) {
       const ws = this.worldScale;
@@ -1254,6 +1320,10 @@ export class Scene {
   _onPointerUp(ev, commit) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
+    if (ev.pointerType === 'touch') {
+      this._touchUp(ev.pointerId, this._eventPos(ev), commit, eventTime(ev));
+      return;
+    }
     if (this._pan) {
       this._pan = null;
       this.panning = false;
@@ -1267,6 +1337,7 @@ export class Scene {
 
   _onPointerLeave(ev) {
     if (this._drag || this._pan) return; // captured: keep the last position
+    if (ev.pointerType === 'touch') return; // a lifted finger: _touchUp closed it
     this._pointer = null;
     this.hover.x = -1;
     this.hover.y = -1;
@@ -1314,6 +1385,245 @@ export class Scene {
     }
   }
 
+  // ---------- touch ----------
+  //
+  // Phones have no right button and no wheel, so the map is driven by touch
+  // gestures (docs/phone-touch.md). Every finger is a pointer event with
+  // pointerType 'touch' (iOS 13+ and Android send them for each finger); the
+  // touch events of the same gesture are cancelled, and only where a browser
+  // leaves the pointer events out do they feed the gesture instead. The
+  // state is this._touches (finger -> { x, y, sx, sy, t0, ... }) and
+  // this._gesture (the two-finger gesture in progress, or null).
+  //
+  //   one finger   the camera follows the finger from the first pixel; a
+  //                release that moved < TAP_SLOP px within TAP_MS (or after a
+  //                still LONG_PRESS_MS) is a tap: the tool on that one tile
+  //   two fingers  the map follows the midpoint; when the fingers' distance
+  //                changes by PINCH_RATIO the gesture is a pinch and zooms
+  //                around the midpoint; with a line tool selected and no
+  //                pinch, the midpoint's path lays the line instead
+  //   tap          the same call the desktop click makes (_commitDrag)
+
+  _onTouchStart(ev) {
+    ev.preventDefault(); // non-passive: no scroll, double-tap zoom or text selection
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    // Browsers send pointer events and touch events for one and the same
+    // finger (pointerdown first). Whichever family reports the gesture
+    // first drives it; the other is only cancelled, so nothing counts twice.
+    if (this._touchFeed === null) this._touchFeed = this._touches.size ? 'pointer' : 'touch';
+    if (this._touchFeed !== 'touch') return;
+    const now = eventTime(ev);
+    for (const t of touchList(ev.touches)) {
+      const pt = this._eventPos(t);
+      if (this._touches.has(t.identifier)) this._touchMove(t.identifier, pt);
+      else this._touchDown(t.identifier, pt, now);
+    }
+  }
+
+  _onTouchMove(ev) {
+    ev.preventDefault();
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    if (this._touchFeed !== 'touch') return;
+    for (const t of touchList(ev.touches)) this._touchMove(t.identifier, this._eventPos(t));
+  }
+
+  _onTouchEnd(ev, commit) {
+    ev.preventDefault();
+    if (ev.__sceneHandled) return;
+    ev.__sceneHandled = true;
+    if (this._touchFeed !== 'touch') return;
+    // Fingers still down may have moved since the last touchmove; the ones
+    // that lifted (changedTouches) end.
+    for (const t of touchList(ev.touches)) this._touchMove(t.identifier, this._eventPos(t));
+    for (const t of touchList(ev.changedTouches)) this._touchUp(t.identifier, this._eventPos(t), commit, eventTime(ev));
+  }
+
+  // A finger landed at (pt). One finger pans from here; the second starts the
+  // two-finger gesture; a third changes nothing (the first two own it).
+  _touchDown(id, pt, now) {
+    const t = { id, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0: now, long: false, tap: true, moved: 0, timer: null };
+    this._touches.set(id, t);
+    this._pointer = { x: pt.x, y: pt.y };
+    this._updateHover();
+    if (this._touches.size === 1) {
+      this.panning = true;
+      t.timer = setTimeout(() => this._longPress(id), LONG_PRESS_MS);
+    } else if (this._touches.size === 2) {
+      this._beginTwoFinger();
+    }
+  }
+
+  // 500 ms without moving: the ghost under the finger is a placement preview
+  // and letting go places, however long the finger was down.
+  _longPress(id) {
+    const t = this._touches.get(id);
+    if (!t) return;
+    t.timer = null;
+    if (this._touches.size === 1 && Math.hypot(t.x - t.sx, t.y - t.sy) < TAP_SLOP) t.long = true;
+  }
+
+  // The two fingers the gesture belongs to (the first two that landed).
+  _pair() {
+    return [...this._touches.values()].slice(0, 2);
+  }
+
+  _midpoint(a, b) {
+    return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  }
+
+  _beginTwoFinger() {
+    const [a, b] = this._pair();
+    for (const t of [a, b]) {
+      t.tap = false; // a two-finger gesture never taps
+      if (t.timer) clearTimeout(t.timer);
+      t.timer = null;
+    }
+    const mid = this._midpoint(a, b);
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    const tool = TOOL_BY_ID.get(this.tool);
+    const g = { dist0: dist, baseDist: dist, lastMid: mid, streak: 0, pinched: false, line: false };
+    this._gesture = g;
+    this.panning = true;
+    if (tool && tool.kind === 'line') {
+      // The line runs from where the gesture began along the midpoint's path;
+      // the preview is the scene's ordinary line drag (tileLine), applied on
+      // release like a mouse drag.
+      const c = this._clampTile(mid);
+      const onMap = this.tileAtScreen(mid.x, mid.y).x >= 0;
+      g.line = true;
+      this._drag = {
+        kind: 'line', tool, touch: true,
+        x0: c.x, y0: c.y, x1: c.x, y1: c.y, // tiles, clamped to the map
+        sx: mid.x, sy: mid.y, moved: false,
+        startOnMap: onMap, onMap,
+      };
+      this.dragging = true;
+      this.panning = false;
+    }
+  }
+
+  _touchMove(id, pt) {
+    const t = this._touches.get(id);
+    if (!t) return;
+    const px = t.x, py = t.y;
+    t.x = pt.x; t.y = pt.y;
+    // The furthest the finger got from where it landed: a tap is a release
+    // that never moved away, even if it wandered and came back.
+    t.moved = Math.max(t.moved, Math.hypot(t.x - t.sx, t.y - t.sy));
+    if (this._touches.size === 1) {
+      // One finger: the camera follows it with no lag, like a right drag.
+      this.panBy(-(t.x - px) / this.worldScale, -(t.y - py) / this.worldScale);
+      this._pointer = { x: t.x, y: t.y };
+      this._updateHover();
+      return;
+    }
+    if (!this._gesture) this._beginTwoFinger(); // fingers left over from an ended gesture
+    const g = this._gesture;
+    const [a, b] = this._pair();
+    const mid = this._midpoint(a, b);
+    const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+    if (!g.pinched) {
+      // Past the ratio for PINCH_EVENTS moves in a row: a pinch from now on.
+      // (One finger's move arriving before the other's changes the distance
+      // for a moment in any two-finger drag, so one event proves nothing.) A
+      // line in progress gives way to it (a pinch never builds), and the
+      // wheel's half notch is thrown away, as for a trackpad pinch.
+      const r = dist / g.dist0;
+      g.streak = (r >= PINCH_RATIO || r <= 1 / PINCH_RATIO) ? g.streak + 1 : 0;
+      if (g.streak >= PINCH_EVENTS) {
+        g.pinched = true;
+        this._wheel = 0;
+        this._cancelTouchDrag();
+      }
+    }
+    if (g.line) {
+      const c = this._clampTile(mid);
+      const d = this._drag;
+      if (d && d.touch) {
+        if (c.x !== d.x1 || c.y !== d.y1) d.moved = true;
+        d.x1 = c.x; d.y1 = c.y;
+        d.onMap = this.tileAtScreen(mid.x, mid.y).x >= 0;
+      }
+    } else {
+      // The map follows the midpoint; a pinch zooms around it, by the change
+      // since the zoom last matched the fingers (so the change that made it a
+      // pinch is included).
+      this.panBy(-(mid.x - g.lastMid.x) / this.worldScale, -(mid.y - g.lastMid.y) / this.worldScale);
+      if (g.pinched && dist !== g.baseDist) {
+        this.zoomAt(mid.x, mid.y, dist / g.baseDist);
+        g.baseDist = dist;
+      }
+    }
+    g.lastMid = mid;
+    this._pointer = mid;
+    this._updateHover();
+  }
+
+  _cancelTouchDrag() {
+    const g = this._gesture;
+    if (!g || !g.line) return;
+    g.line = false;
+    if (this._drag && this._drag.touch) {
+      this._drag = null;
+      this.dragging = false;
+    }
+    this.panning = true;
+  }
+
+  // A finger lifted. The two-finger gesture ends as soon as one of its
+  // fingers does (a line still in progress is applied); a finger left down
+  // goes on panning and never becomes a tap. The last finger to leave may
+  // tap.
+  _touchUp(id, pt, commit, now) {
+    const t = this._touches.get(id);
+    if (!t) return;
+    this._touches.delete(id);
+    if (t.timer) clearTimeout(t.timer);
+    if (this._gesture) {
+      const g = this._gesture;
+      this._gesture = null;
+      const d = this._drag;
+      if (d && d.touch) {
+        this._drag = null;
+        this.dragging = false;
+        if (g.line && commit) this._commitDrag(d);
+      }
+      const rest = this._pair();
+      for (const r of rest) r.tap = false;
+      this.panning = rest.length > 0;
+      if (rest.length === 1) {
+        this._pointer = { x: rest[0].x, y: rest[0].y };
+        this._updateHover();
+      } else if (rest.length === 0) {
+        this._touchEnded();
+      }
+      return;
+    }
+    if (this._touches.size) return; // a finger left over: not the one that pans
+    this.panning = false;
+    const moved = Math.max(t.moved, Math.hypot(pt.x - t.sx, pt.y - t.sy));
+    const held = now - t.t0;
+    if (commit && t.tap && moved < TAP_SLOP && (held < TAP_MS || t.long)) {
+      this._pointer = { x: pt.x, y: pt.y };
+      this._updateHover();
+      const tool = TOOL_BY_ID.get(this.tool);
+      const c = this._clampTile(pt);
+      const onMap = this.hover.x >= 0;
+      this._commitDrag({ kind: tool ? tool.kind : 'click', tool, x0: c.x, y0: c.y, x1: c.x, y1: c.y, startOnMap: onMap, onMap });
+    }
+    this._touchEnded();
+  }
+
+  // No finger is down: there is no hover on a touch screen.
+  _touchEnded() {
+    this._touchFeed = null;
+    this._pointer = null;
+    this.hover.x = -1;
+    this.hover.y = -1;
+  }
+
   // Wheel events come from a mouse wheel and from trackpad gestures alike:
   //   mouse wheel       deltaY in whole notches (100 per notch), no deltaX
   //   two-finger drag   small fractional deltas, usually both deltaX and deltaY
@@ -1352,9 +1662,12 @@ export class Scene {
   }
 
   // Safari reports a trackpad pinch as gesture events, not as ctrl+wheel.
+  // (A finger pinch never reaches here: it is a touch gesture, and while
+  // fingers are down the touch path owns the zoom.)
   _onGestureChange(ev) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
+    if (this._touches.size) return;
     claimKey(ev);
     const scale = Number(ev.scale) || 1;
     if (!(scale > 0)) return;
@@ -1369,6 +1682,7 @@ export class Scene {
   _onGestureStart(ev) {
     if (ev.__sceneHandled) return;
     ev.__sceneHandled = true;
+    if (this._touches.size) return;
     claimKey(ev);
     this._gestureScale = Number(ev.scale) || 1;
     this._pointer = this._eventPos(ev);
@@ -1439,6 +1753,11 @@ export class Scene {
     this.panning = false;
     this._drag = null;
     this.dragging = false;
+    // Fingers still down when the window lost focus are forgotten.
+    for (const t of this._touches.values()) if (t.timer) clearTimeout(t.timer);
+    this._touches.clear();
+    this._gesture = null;
+    this._touchFeed = null;
   }
 
   _applyKeys(dt) {
