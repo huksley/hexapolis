@@ -74,10 +74,12 @@ test('analytics: no tracker unless PLAUSIBLE_URL is set at build time', async ()
 
 test('analytics: with PLAUSIBLE_URL the built page loads the collector for the APP_URL hostname', async () => {
   const html = await buildPage({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'https://hexapolis.example.com/play?x=1' });
-  // The tag comes before the game's script, as in index.html's order.
-  const at = html.indexOf('<script defer data-domain="hexapolis.example.com" src="https://stats.example.com/js/collecte.js"></script>');
-  assert.ok(at >= 0, 'the tracker tag');
-  assert.ok(at < html.indexOf('<script src="app.js" defer></script>'), 'loaded with the page, before the game script');
+  // The tag is the last element of the head: it is tied to </head> alone,
+  // not to the swap of the game's script tag, so a change there cannot drop it.
+  const tag = '<script defer data-domain="hexapolis.example.com" src="https://stats.example.com/js/collecte.js"></script>';
+  assert.ok(html.includes(`  ${tag}\n</head>`), 'the tracker tag sits right before </head>');
+  assert.ok(html.indexOf(tag) > html.indexOf('<link rel="stylesheet"'), 'after the stylesheet');
+  assert.ok(html.indexOf(tag) < html.indexOf('<script src="app.js" defer></script>'), 'and before the game script');
   // A path in the setting is ignored for the script (the collector lives at
   // the host's root), and a port in APP_URL is dropped from the hostname.
   const other = plausibleTag({ PLAUSIBLE_URL: 'https://stats.example.com/some/path/', APP_URL: 'https://city.example.org:8443/' });

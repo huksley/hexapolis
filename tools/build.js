@@ -229,8 +229,15 @@ export async function buildPage(env = process.env) {
   let html = await readFile(join(root, 'index.html'), 'utf8');
   const tag = /<script type="module" src="src\/main\.js"><\/script>/;
   if (!tag.test(html)) fail('index.html: module script tag not found');
+  html = html.replace(tag, '<script src="app.js" defer></script>');
+  // The tracker is its own step, tied only to the page's </head>, so a
+  // change to the script swap above cannot drop it. A page without
+  // </head> stops the build rather than building without the tracker.
   const tracker = plausibleTag(env);
-  html = html.replace(tag, `${tracker ? tracker + '\n  ' : ''}<script src="app.js" defer></script>`);
+  if (tracker) {
+    if (!html.includes('</head>')) fail('index.html: no </head> to put the tracker script before');
+    html = html.replace('</head>', `  ${tracker}\n</head>`);
+  }
   if (/src="src\//.test(html) || /href="(?!data:)/.test(html.replace(/href="styles\/main.css"/, ''))) fail('index.html: unexpected external reference');
   return html;
 }
