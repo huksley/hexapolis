@@ -56,6 +56,20 @@ try {
   const closed = await evalJs(`(() => { const m = window.citysim.menu; return { open: m.isOpen, speed: window.citysim.game.speed }; })()`);
   check('Esc again resumes', !closed.open && closed.speed === 1, JSON.stringify(closed));
 
+  // With a build tool selected, the first Esc returns to Inspect and keeps
+  // the menu closed; the next Esc opens it (no tool left to leave).
+  await evalJs(`window.citysim.hud.selectTool('road')`);
+  await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await sleep(150);
+  const backToInspect = await evalJs(`({ tool: window.citysim.hud.activeTool, open: window.citysim.menu.isOpen })`);
+  check('Esc with a tool selected returns to Inspect, menu closed', backToInspect.tool === 'inspect' && !backToInspect.open, JSON.stringify(backToInspect));
+  await evalJs(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+  await sleep(150);
+  const menuNow = await evalJs(`({ tool: window.citysim.hud.activeTool, open: window.citysim.menu.isOpen })`);
+  check('the next Esc opens the menu', menuNow.tool === 'inspect' && menuNow.open, JSON.stringify(menuNow));
+  await evalJs(`window.citysim.menu.close()`);
+  await sleep(100);
+
   // New game -> downtown.
   const down = await evalJs(`(async () => {
     const g = window.citysim; const before = g.game;

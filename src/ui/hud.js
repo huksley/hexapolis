@@ -1228,10 +1228,14 @@ export class Hud {
         e.__claimed = true;
         this._togglePause();
       } else if (k === 'Escape') {
-        // Close an open phone sheet, the settings sheet, or go back to the
-        // normal view. The scene also listens for Escape (deselect) and does
-        // not claim it, so both happen; the HUD only acts when it has
-        // something to close and never inside a text input.
+        // Escape backs out one step at a time, and the menu opens only when
+        // there is nothing left to close: an open phone sheet, the settings
+        // sheet, a data view, then the tool. With a build tool selected the
+        // first press returns to Inspect; the next press (or the first one
+        // with Inspect or no tool selected, and no view showing) opens the
+        // menu, which listens for the key after the HUD and only acts when
+        // the HUD did not claim it. The scene also listens (deselect) and
+        // never claims, so the tile selection clears on every press.
         if (this.sheet) {
           e.__claimed = true;
           this.closeSheet();
@@ -1241,6 +1245,9 @@ export class Hud {
         } else if (this.view && this.view !== 'none') {
           e.__claimed = true;
           this.selectView('none');
+        } else if (this.activeTool && this.activeTool !== 'inspect') {
+          e.__claimed = true;
+          this.selectTool('inspect');
         }
       }
     };
