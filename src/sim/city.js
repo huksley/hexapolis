@@ -701,6 +701,74 @@ function weightOf(b) { return residentsOf(b) + (BUILDINGS[b.type]?.jobs || 0) * 
 const NEIGHBOURS = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
 
 // ---------------------------------------------------------------------------
+// The city's worst problems
+//
+// Happiness reads as one number; this says what moves it. An ordered list,
+// the most important problem first, each { id, text, count }, at most
+// MAX_PROBLEMS long. The list is read by the HUD's Problems panel.
+//
+//   jobs       fewer jobs than half the workforce: the first thing a new
+//              village lacks, so it comes first
+//   fire, police, school, health   fewer than half the residents are covered
+//   power      zoned lots outside every power plant's reach
+//   water      zoned lots no pipe reaches
+//   parks      few homes near a park
+//   abandoned  buildings standing empty
+//   loan       a loan is being repaid (a warning, not a shortage)
+export const MAX_PROBLEMS = 4;
+export const SERVICE_PROBLEM_TEXT = Object.freeze({
+  fire: 'Few homes have fire cover.',
+  police: 'Few homes have police cover.',
+  school: 'Few homes are near a school.',
+  health: 'Few homes have health cover.',
+});
+export const PROBLEM_ORDER = Object.freeze(['jobs', 'fire', 'police', 'school', 'health', 'power', 'water', 'parks', 'abandoned', 'loan']);
+
+export function cityProblems(city) {
+  if (!city) return [];
+  const out = [];
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+  const population = num(city.population);
+
+  // Jobs: the workforce is population * 0.6; below half of it, homes have
+  // nowhere to work.
+  const workforce = population * 0.6;
+  const missingJobs = Math.ceil(workforce * 0.5 - num(city.jobs));
+  if (missingJobs > 0) {
+    out.push({ id: 'jobs', text: 'Not enough jobs: zone shops or industry.', count: missingJobs });
+  }
+
+  // Services: the share of residents inside each service's cover.
+  const services = city.services || {};
+  for (const k of ['fire', 'police', 'school', 'health']) {
+    const share = num(services[k]);
+    if (population > 0 && share < 0.5) out.push({ id: k, text: SERVICE_PROBLEM_TEXT[k], count: Math.round(population * (1 - share)) });
+  }
+
+  // Power and water: zoned lots (empty or built) outside the cover.
+  const zoned = (i) => city.zone[i] !== 0;
+  let noPower = 0, noWater = 0;
+  for (let i = 0; i < N; i++) {
+    if (!zoned(i)) continue;
+    if (!city.powerCover[i]) noPower++;
+    if (!city.waterLive[i]) noWater++;
+  }
+  if (noPower > 0) out.push({ id: 'power', text: 'Some lots have no power.', count: noPower });
+  if (noWater > 0) out.push({ id: 'water', text: 'Some lots have no water.', count: noWater });
+
+  if (num(services.parks) < 0.2) out.push({ id: 'parks', text: 'Few homes are near a park.', count: 0 });
+
+  const abandoned = (city.buildings || []).filter((b) => b && b.abandoned).length;
+  if (abandoned > 0) out.push({ id: 'abandoned', text: 'Buildings are being abandoned.', count: abandoned });
+
+  if (loanRunning(city)) out.push({ id: 'loan', text: 'A loan is being repaid.', count: city.loan.months });
+
+  // Most important first, then the order above; the four worst are kept.
+  out.sort((a, b) => PROBLEM_ORDER.indexOf(a.id) - PROBLEM_ORDER.indexOf(b.id));
+  return out.slice(0, MAX_PROBLEMS);
+}
+
+// ---------------------------------------------------------------------------
 // Recompute derived state: utilities, population, jobs, land value, happiness.
 
 export function recompute(city) {
