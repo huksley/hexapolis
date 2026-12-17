@@ -401,16 +401,21 @@ import {
 // number (styles/main.css, PHONE_BREAKPOINT); the tests pin both.
 export const PHONE_BREAKPOINT = 760;
 
-// True when the HUD should use the phone layout for a viewport. Narrow
-// screens always do; wide ones only when the pointer is coarse (a finger,
-// so the desktop's small targets would not work). Pure, so it is tested
-// without a browser.
+// True when the HUD should use the phone layout for a viewport: narrow
+// windows (a phone in portrait, small windows up to the breakpoint), and
+// short landscape screens up to a small tablet's width. A wide screen with
+// a coarse pointer (a tablet in landscape, a touch laptop) and a short but
+// wide desktop window keep the desktop layout, which has room there.
+// Pure, so it is tested without a browser.
 export function phoneLayout(width, height, coarse = false) {
   const w = Number(width) || 0;
   const h = Number(height) || 0;
   if (w <= 0 || h <= 0) return false;
-  if (w <= PHONE_BREAKPOINT || h <= 500) return true;
-  return !!coarse;
+  if (w <= PHONE_BREAKPOINT) return true;
+  // A phone or a small tablet in landscape: as wide as a small desktop
+  // window but only about 400 px tall, too little for the desktop HUD's
+  // toolbar and coach card.
+  return h <= 500 && w <= 1000;
 }
 
 // The sheets a phone can open over the tool sheet. 'stats' is the small

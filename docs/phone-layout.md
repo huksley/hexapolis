@@ -1,9 +1,13 @@
 # Phone layout
 
-Below 760 px wide, or on any screen with a coarse pointer (a phone or
-tablet), the HUD switches to its phone layout (`body.is-phone`, chosen by
-`phoneLayout()` in src/ui/hud.js; a forced class wins for shots and tests).
-The desktop layout is unchanged above that.
+The HUD switches to its phone layout (`body.is-phone`, chosen by
+`phoneLayout()` in src/ui/hud.js; a forced class wins for shots and tests)
+when the window is 760 px wide or less (a phone in portrait, a small
+window), or a short landscape screen up to 1000 px wide and 500 px tall (a
+phone or a small tablet held sideways). Anything wider keeps the desktop
+layout, including a tablet in landscape or a touch laptop. The desktop
+layout is unchanged; its right column (problems, last month, notifications)
+is the City sheet, shown in place.
 
 | Part | Phone |
 |---|---|

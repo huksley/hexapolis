@@ -402,10 +402,13 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
 .hud-problem.is-parks::before { background: var(--hud-good); }
 .hud-problem.is-loan::before { background: var(--hud-warn); }
 
-/* ---------- Right column: budget + notifications ---------- */
-/* The column stops above the info panel's reserved height (260px + gaps),
-   so notifications can never cover the tile info. */
-.hud-right {
+/* ---------- Right column: problems, budget and notifications ---------- */
+/* On the desktop the City sheet is the right column (it only becomes a
+   sheet over the map on the phone). It stops above the info panel's
+   reserved height (260px + gaps), so notifications can never cover the
+   tile info. The sheet's header (the phone's title and close button) is
+   not shown here, and its body lays the panels out as the column did. */
+body:not(.is-phone) #hud-sheet-city {
   position: absolute;
   right: 10px;
   top: var(--hud-top);
@@ -416,6 +419,9 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   gap: 8px;
 }
 .hud-budget { flex: 0 0 auto; }
+body:not(.is-phone) #hud-sheet-city .hud-sheet-head { display: none; }
+body:not(.is-phone) #hud-sheet-city .hud-sheet-body { display: contents; }
+body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
 .hud-notes {
   min-height: 0;
   flex: 1 1 auto;
@@ -631,7 +637,7 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   .hud-toolbar, .hud-views { width: 220px; }
   .hud-legend { left: 240px; right: 218px; }
   .hud-tool-label { font-size: 10.5px; }
-  .hud-right, .hud-info { width: 200px; }
+  body:not(.is-phone) #hud-sheet-city, .hud-info { width: 200px; }
   .hud-coach { width: min(440px, calc(100vw - 2 * 240px)); }
 }
 
@@ -657,7 +663,7 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
    run (and if it never does); hud.js then sets body.is-phone with the same
    rules (phoneLayout, the single switch the tests check). body.is-desktop
    opts out, for a tablet with a mouse that wants the desktop HUD. */
-@media (max-width: 760px), (pointer: coarse) and (max-width: 1100px) {
+@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {
   body:not(.is-desktop) .hud-top { flex-wrap: nowrap; overflow: hidden; }
   body:not(.is-desktop) .hud-toolbar {
     left: 0; right: 0; top: auto; bottom: env(safe-area-inset-bottom, 0px);

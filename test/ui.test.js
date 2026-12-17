@@ -8,6 +8,7 @@ import {
   problemRows, problemText,
   DATA_VIEWS, dataViews, viewForOverlay, activeViewName,
   COACH_KEY, COACH_STEPS, shouldShowCoach, formatKeyRange, coachStepText,
+  phoneLayout, phoneLabel, PHONE_BREAKPOINT,
 } from '../src/ui/hud.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
 import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS, TICKS_PER_DAY } from '../src/sim/core.js';
@@ -483,4 +484,40 @@ test('the GitHub link sits right after the settings button and opens the repo in
   assert.ok(link.includes('fill="currentColor"'), 'single colour: the text colour');
   assert.ok(link.includes('aria-hidden="true"'), 'the mark is decoration; the label names the link');
   assert.ok(!/<img\b/.test(link), 'no image file');
+});
+
+test('the phone layout: narrow windows and short landscape ones, never a wide screen even with touch', () => {
+  // The breakpoint the CSS media query uses as well (checked below).
+  assert.equal(PHONE_BREAKPOINT, 760);
+  assert.equal(phoneLayout(390, 844), true, 'a phone, portrait');
+  assert.equal(phoneLayout(500, 844), true, 'a 500 px window is a phone too');
+  assert.equal(phoneLayout(760, 600), true, 'the breakpoint itself');
+  assert.equal(phoneLayout(844, 390), true, 'a phone, landscape (short)');
+  assert.equal(phoneLayout(1024, 500), false, 'a short window wider than a tablet: desktop');
+  assert.equal(phoneLayout(1280, 500), false, 'a desktop window that is not tall');
+  assert.equal(phoneLayout(1280, 800), false, 'a desktop window');
+  assert.equal(phoneLayout(1024, 768), false, 'a tablet in landscape keeps the desktop HUD');
+  // A wide window with a coarse pointer (a touch laptop, a tablet) is not
+  // a phone: the desktop layout has room there.
+  assert.equal(phoneLayout(1024, 768, true), false, 'wide and coarse: desktop');
+  assert.equal(phoneLayout(800, 600, true), false, '800 px with touch: desktop');
+  assert.equal(phoneLayout(0, 0), false, 'no viewport yet');
+  assert.equal(phoneLayout(NaN, 800), false);
+  // The CSS switches on width alone, with the same number.
+  const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('@media (max-width: 760px), (max-height: 500px) and (max-width: 1000px) {'), 'the media query uses the breakpoint');
+  assert.ok(!/\(pointer: coarse\)/.test(css), 'a coarse pointer alone does not switch the layout');
+  // The desktop's right column is the City sheet, and only when the phone
+  // layout is off (it is a sheet over the map on the phone).
+  assert.ok(css.includes('body:not(.is-phone) #hud-sheet-city {'), 'the City sheet is the desktop right column');
+});
+
+test('phoneLabel: short tool labels for the 56 px buttons', () => {
+  const road = HUD_TOOLS.find((t) => t.id === 'road');
+  const zone = HUD_TOOLS.find((t) => t.id === 'zone-residential');
+  assert.ok(phoneLabel(road).length <= 8, `road: ${phoneLabel(road)}`);
+  assert.ok(phoneLabel(zone).length <= 8, `homes: ${phoneLabel(zone)}`);
+  for (const t of HUD_TOOLS) {
+    assert.ok(phoneLabel(t).length > 0 && phoneLabel(t).length <= 10, `${t.id}: "${phoneLabel(t)}"`);
+  }
 });
