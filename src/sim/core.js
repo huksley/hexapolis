@@ -156,8 +156,9 @@ export const START_FUNDS = 20000;
 // in LOAN_MONTHS: 12,000 over 24 months is exactly $500 a month.
 export const LOAN_PRINCIPAL = 10000;   // what the city receives
 export const LOAN_INTEREST = 0.2;      // 20%: the city pays back 12,000 in all
+export const LOAN_TOTAL = LOAN_PRINCIPAL + Math.round(LOAN_PRINCIPAL * LOAN_INTEREST); // 12,000
 export const LOAN_MONTHS = 24;
-export const LOAN_PAYMENT = 500;       // per month, LOAN_PRINCIPAL * (1 + LOAN_INTEREST) / LOAN_MONTHS
+export const LOAN_PAYMENT = 500;       // per month, LOAN_TOTAL / LOAN_MONTHS
 export const LOAN_THRESHOLD = 2000;    // the Loan button is offered below this
 
 // Toolbar tools. 'kind' says how the scene turns drags into commands:
