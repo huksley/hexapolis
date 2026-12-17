@@ -848,7 +848,7 @@ body.is-phone .hud-toolbar {
   display: flex;
   flex-direction: row;
   align-items: stretch;
-  gap: 0;
+  gap: 4px; /* a little air between the rounded buttons, so they do not read as merged */
   padding: 4px 6px;
   margin: 0;
   border-radius: 0;
