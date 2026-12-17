@@ -345,6 +345,25 @@ export function budgetRowClass(row) {
   return row?.kind === 'bad' ? 'is-bad' : row?.kind === 'good' ? 'is-good' : '';
 }
 
+// Rows of the Problems panel for a city: { id, text, count } from the sim's
+// cityProblems (at most four), or an empty list when the city has nothing to
+// report and the panel hides. A pure reader, so the DOM code and the tests
+// share it.
+export function problemRows(city) {
+  if (!city || typeof cityMod.cityProblems !== 'function') return [];
+  return cityMod.cityProblems(city).map((p) => ({ id: p.id, text: String(p.text), count: Math.max(0, Math.trunc(Number(p.count) || 0)) }));
+}
+
+// The text of one problem row: the sim's sentence, plus the count where it
+// says something ("Not enough jobs: zone shops or industry. (24 missing)").
+export function problemText(row) {
+  if (!row) return '';
+  const base = String(row.text || '').trim();
+  if (!row.count) return base;
+  const words = { jobs: ['missing', 'missing'], power: ['lot', 'lots'], water: ['lot', 'lots'], abandoned: ['building', 'buildings'], loan: ['payment left', 'payments left'] }[row.id];
+  return words ? `${base} (${row.count} ${row.count === 1 ? words[0] : words[1]})` : base;
+}
+
 import {
   DEFAULT_SETTINGS, SETTINGS_META, loadSettings, saveSettings,
 } from './settings.js';
@@ -371,6 +390,7 @@ export class Hud {
   setGame(game) {
     this.game = game;
     this.selected = null;
+    this.cache.delete('problems');
     this.update();
   }
 
@@ -392,6 +412,7 @@ export class Hud {
       toolbar: q('.js-toolbar'),
       info: q('.hud-info'), infoBody: q('.js-info-body'),
       budget: q('.js-budget'), notes: q('.js-notes'), toasts: q('.js-toasts'),
+      problems: q('.js-problems'), problemsList: q('.js-problems-list'),
       views: q('.js-views'), legend: q('.js-legend'), coach: q('.js-coach'),
       coachSteps: q('.js-coach-steps'), coachOk: q('.js-coach-ok'),
       gear: q('.js-gear'), settings: q('.js-settings'), settingsBody: q('.js-settings-body'),
@@ -453,6 +474,10 @@ export class Hud {
       </header>
       <nav class="hud-toolbar js-toolbar" aria-label="Build tools"></nav>
       <aside class="hud-right">
+        <section class="hud-panel hud-problems js-problems" hidden aria-label="Problems">
+          <h3>Problems</h3>
+          <ul class="js-problems-list"></ul>
+        </section>
         <section class="hud-panel hud-budget">
           <h3>Last month</h3>
           <div class="js-budget"></div>
@@ -781,6 +806,7 @@ export class Hud {
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
     this._syncLoan();
+    this._renderProblems();
     this._syncView();
     this._syncLandmarks();
     this._renderCoach();
@@ -920,6 +946,20 @@ export class Hud {
       return `<div class="hud-budget-row${row.detail ? ' is-detail' : ''}${row.total ? ' is-total' : ''}"><span>${escapeHtml(row.label)}</span><b class="${zero ? 'is-zero' : cls}">${signed}</b></div>`;
     });
     box.innerHTML = rows.join('') + `<div class="hud-budget-date">${formatDate(m.month, m.year)}</div>`;
+  }
+
+  // The Problems panel: the sim's worst problems (problemRows), rebuilt only
+  // when the list changes, hidden while it is empty.
+  _renderProblems() {
+    const panel = this.ui.problems;
+    const list = this.ui.problemsList;
+    if (!panel || !list) return;
+    const rows = problemRows(this.game?.city);
+    const key = rows.map((r) => `${r.id}:${r.count}`).join('|');
+    if (this.cache.get('problems') === key) return;
+    this.cache.set('problems', key);
+    panel.hidden = rows.length === 0;
+    list.innerHTML = rows.map((r) => `<li class="hud-problem is-${escapeHtml(r.id)}">${escapeHtml(problemText(r))}</li>`).join('');
   }
 
   _renderNotes() {

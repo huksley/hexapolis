@@ -362,6 +362,44 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
 .hud-legend p { margin: 0; font-size: 12px; line-height: 1.35; color: var(--hud-dim); }
 .hud-legend[hidden] { display: none; }
 
+/* ---------- Problems (top of the right column) ---------- */
+/* Up to four lines, each with a small marker in the problem's colour; the
+   panel hides while the list is empty. */
+.hud-problems { flex: 0 0 auto; }
+.hud-problems[hidden] { display: none; }
+.hud-problems ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hud-problem {
+  position: relative;
+  padding: 3px 4px 3px 16px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.3;
+  color: var(--hud-text);
+  background: rgba(255, 255, 255, 0.05);
+}
+.hud-problem::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 9px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--hud-warn);
+}
+.hud-problem.is-fire::before, .hud-problem.is-police::before, .hud-problem.is-health::before { background: var(--hud-bad); }
+.hud-problem.is-abandoned::before { background: var(--hud-bad); }
+.hud-problem.is-power::before, .hud-problem.is-water::before { background: var(--hud-accent); }
+.hud-problem.is-parks::before { background: var(--hud-good); }
+.hud-problem.is-loan::before { background: var(--hud-warn); }
+
 /* ---------- Right column: budget + notifications ---------- */
 /* The column stops above the info panel's reserved height (260px + gaps),
    so notifications can never cover the tile info. */
@@ -587,7 +625,6 @@ canvas#scene { position: absolute; inset: 0; width: 100%; height: 100%; display:
   .hud-top { height: auto; min-height: 44px; flex-wrap: wrap; padding: 6px 10px; gap: 4px 8px; }
   .hud-stats { order: 3; width: 100%; justify-content: space-between; }
   .hud-stat { min-width: 0; flex: 1 1 auto; }
-  .hud-loan { order: -1; margin-left: 0; margin-right: 4px; }
   .hud-toolbar, .hud-views { width: 220px; }
   .hud-legend { left: 240px; right: 218px; }
   .hud-tool-label { font-size: 10.5px; }

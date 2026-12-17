@@ -5,11 +5,13 @@ import {
   MONTHS, HUD_TOOLS, toolGroups, groupOfTool, keyForTool, keyForIndex,
   formatMoney, formatSigned, formatPercent, formatDate, terrainLabel, zoneLabel,
   formatSupply, describeTile, readStats, readReport, budgetLines, budgetRowClass, loanRowLabel, loanOffer,
+  problemRows, problemText,
   DATA_VIEWS, dataViews, viewForOverlay, activeViewName,
   COACH_KEY, COACH_STEPS, shouldShowCoach, formatKeyRange, coachStepText,
 } from '../src/ui/hud.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
-import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS } from '../src/sim/core.js';
+import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS, TICKS_PER_DAY } from '../src/sim/core.js';
+import { Game } from '../src/sim/game.js';
 import * as cityMod from '../src/sim/city.js';
 import { DEFAULT_SETTINGS, loadSettings, SETTINGS_KEY } from '../src/ui/settings.js';
 
@@ -366,6 +368,64 @@ test('the Loan button sits right after the funds and calls takeLoan', () => {
   const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
   assert.ok(css.includes('\n.hud-loan {'), 'the button is styled');
   assert.match(css.slice(css.indexOf('\n.hud-loan {')), /height:\s*22px/, 'smaller than the 28px HUD buttons, so the top bar holds at 800 px');
+});
+
+test('problemRows and problemText render the sim\'s worst problems as the panel shows them', () => {
+  // A real village: the starter town after a month, with no jobs and no
+  // services. The rows are the sim's list (at most four), with a count.
+  const game = new Game({ seed: 7 });
+  for (let d = 0; d < 30; d++) game.update(TICKS_PER_DAY * 250);
+  const rows = problemRows(game.city);
+  assert.deepEqual(rows.map((r) => r.id), ['jobs', 'fire', 'police', 'school']);
+  for (const r of rows) {
+    assert.equal(typeof r.text, 'string');
+    assert.ok(r.text.length > 10);
+    assert.ok(Number.isInteger(r.count) && r.count >= 0);
+  }
+  assert.equal(problemText(rows[0]), `Not enough jobs: zone shops or industry. (${rows[0].count} missing)`);
+  assert.match(problemText(rows[0]), /missing\)/);
+  assert.equal(problemText(rows[1]), 'Few homes have fire cover.', 'a service problem adds no count');
+  // The counts read as what they count.
+  assert.equal(problemText({ id: 'power', text: 'Some lots have no power.', count: 3 }), 'Some lots have no power. (3 lots)');
+  assert.equal(problemText({ id: 'power', text: 'Some lots have no power.', count: 1 }), 'Some lots have no power. (1 lot)');
+  assert.equal(problemText({ id: 'abandoned', text: 'Buildings are being abandoned.', count: 2 }), 'Buildings are being abandoned. (2 buildings)');
+  assert.equal(problemText({ id: 'loan', text: 'A loan is being repaid.', count: 24 }), 'A loan is being repaid. (24 payments left)');
+  assert.equal(problemText({ id: 'loan', text: 'A loan is being repaid.', count: 1 }), 'A loan is being repaid. (1 payment left)');
+  assert.equal(problemText({ id: 'parks', text: 'Few homes are near a park.', count: 0 }), 'Few homes are near a park.');
+  assert.equal(problemText(null), '');
+  // An empty list for a well-served city; nothing for no city.
+  const city = cityMod.createCity(9, { starter: false });
+  const CX = MAP_W / 2, CY = MAP_H / 2, idx = (x, y) => y * MAP_W + x;
+  for (let y = CY - 8; y <= CY + 8; y++) for (let x = CX - 8; x <= CX + 8; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = CX - 8; x <= CX + 8; x++) { city.road[idx(x, CY)] = 1; city.water[idx(x, CY)] = 1; }
+  for (let i = 0; i < 6; i++) assert.ok(cityMod.placeBuilding(city, 'house', CX - 6 + i, CY + 1));
+  assert.ok(cityMod.placeBuilding(city, 'factory', CX - 3, CY - 3));
+  assert.ok(cityMod.placeBuilding(city, 'hospital', CX + 1, CY + 2));
+  assert.ok(cityMod.placeBuilding(city, 'fire', CX + 5, CY + 2));
+  assert.ok(cityMod.placeBuilding(city, 'police', CX + 2, CY + 6));
+  assert.ok(cityMod.placeBuilding(city, 'school', CX + 5, CY + 6));
+  assert.ok(cityMod.placeBuilding(city, 'park', CX - 4, CY + 2));
+  for (const x of [CX + 1, CX + 5, CX + 2]) city.water[idx(x, CY + 1)] = 1;
+  city.water[idx(CX - 4, CY + 1)] = 1;
+  assert.ok(cityMod.placeBuilding(city, 'coal', CX - 2, CY + 6));
+  assert.ok(cityMod.placeBuilding(city, 'watertower', CX - 1, CY + 4));
+  for (const y of [1, 2, 3]) city.water[idx(CX - 1, CY + y)] = 1;
+  for (const x of [CX - 2, CX - 1]) city.water[idx(x, CY + 5)] = 1;
+  cityMod.recompute(city);
+  assert.deepEqual(problemRows(city), []);
+  assert.deepEqual(problemRows(null), []);
+});
+
+test('the Problems panel is in the HUD template, hidden until it has rows, above the budget', () => {
+  const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  const panel = hud.indexOf('<section class="hud-panel hud-problems js-problems" hidden');
+  const budget = hud.indexOf('<section class="hud-panel hud-budget">');
+  assert.ok(panel >= 0, 'the panel is in the template');
+  assert.ok(panel < budget, 'it comes before the budget panel');
+  assert.match(hud, /panel\.hidden = rows\.length === 0/, 'hidden while the list is empty');
+  const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('\n.hud-problems {'), 'the panel is styled');
+  assert.ok(css.includes('.hud-problems[hidden] { display: none; }'), 'and really hides');
 });
 
 test('the menu panel is nearly opaque and carries its own colours (it is mounted beside the HUD, not inside it)', () => {
