@@ -11,7 +11,10 @@
 // test/ui.test.js (Node has no DOM, so nothing here touches `document`
 // until the constructor runs).
 
-import { TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS, BRIDGE_COST } from '../sim/core.js';
+import {
+  TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS, BRIDGE_COST,
+  LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_PAYMENT, LOAN_MONTHS, LOAN_THRESHOLD,
+} from '../sim/core.js';
 import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 
@@ -298,8 +301,43 @@ export function budgetLines(report) {
   }
   rows.push(...detail.map((d) => ({ ...d, detail: true })));
   rows.push({ label: 'Expenses', amount: -r.expenses, kind: 'bad' });
+  // A running loan is part of the expenses: its payment gets a row under
+  // Expenses that says how many payments are still to come.
+  const payment = Number(src.loanPayment) || 0;
+  if (payment > 0) rows.push({ label: loanRowLabel(src.loanPaymentsLeft), amount: -Math.abs(payment), kind: 'bad', detail: true, loan: true });
   rows.push({ label: 'Net', amount: r.net, kind: r.net < 0 ? 'bad' : 'good', total: true });
   return rows;
+}
+
+// "Loan (18 payments left)": the label of the budget panel's loan row.
+export function loanRowLabel(paymentsLeft) {
+  const n = Math.trunc(Number(paymentsLeft));
+  if (!(n > 0)) return 'Loan';
+  return `Loan (${n} payment${n === 1 ? '' : 's'} left)`;
+}
+
+// The Loan button of the top bar for a city: `offered` (enabled) when funds
+// are below LOAN_THRESHOLD and no loan is running; `running` while one is
+// being repaid. `title` explains the button in each state.
+export function loanOffer(city, threshold = LOAN_THRESHOLD) {
+  const terms = `A loan of ${formatMoney(LOAN_PRINCIPAL)}, repaid ${formatMoney(LOAN_PAYMENT)} a month for ${LOAN_MONTHS} months (${formatMoney(LOAN_TOTAL)} in all).`;
+  if (!city) return { offered: false, running: false, funds: 0, left: 0, months: 0, title: `A loan is offered when funds fall below ${formatMoney(threshold)}. ${terms}` };
+  const c = city;
+  const funds = Number(c.funds) || 0;
+  const loan = c.loan;
+  const running = !!(loan && loan.left > 0 && loan.months > 0);
+  if (running) {
+    return {
+      offered: false, running: true, funds, left: loan.left, months: loan.months,
+      title: `The city is repaying its loan: ${formatMoney(loan.left)} left, ${loan.months} payments of ${formatMoney(LOAN_PAYMENT)} to go. A new loan can be taken once this one is paid off.`,
+    };
+  }
+  return {
+    offered: funds < threshold, running: false, funds, left: 0, months: 0,
+    title: funds < threshold
+      ? `Take a loan. ${terms}`
+      : `A loan is offered when funds fall below ${formatMoney(threshold)}. ${terms}`,
+  };
 }
 
 // CSS class for a budget row.
@@ -348,7 +386,7 @@ export class Hud {
 
     const q = (sel) => hud.querySelector(sel);
     this.ui = {
-      funds: q('.js-funds'), population: q('.js-pop'), jobs: q('.js-jobs'),
+      funds: q('.js-funds'), loan: q('.js-loan'), population: q('.js-pop'), jobs: q('.js-jobs'),
       happiness: q('.js-happy'), power: q('.js-power'), water: q('.js-water'),
       date: q('.js-date'), speed: q('.js-speed'),
       toolbar: q('.js-toolbar'),
@@ -363,6 +401,7 @@ export class Hud {
     this._buildToolbar();
     this._buildSpeed();
     this._buildSettings();
+    this._buildLoan();
     this.applySettings();
     this._buildViews();
     this._buildCoach();
@@ -398,6 +437,7 @@ export class Hud {
         <div class="hud-brand"><span class="hud-logo">⬡</span><span class="hud-city">Hexapolis</span></div>
         <div class="hud-stats">
           <div class="hud-stat" title="City treasury"><span class="hud-k">Funds</span><span class="hud-v js-funds">—</span></div>
+          <button class="hud-btn hud-loan js-loan" type="button" disabled>Loan</button>
           <div class="hud-stat" title="Residents"><span class="hud-k">Population</span><span class="hud-v js-pop">—</span></div>
           <div class="hud-stat" title="Jobs filled"><span class="hud-k">Jobs</span><span class="hud-v js-jobs">—</span></div>
           <div class="hud-stat" title="Average happiness"><span class="hud-k">Happiness</span><span class="hud-v js-happy">—</span></div>
@@ -578,6 +618,42 @@ export class Hud {
     this.ui.coachOk.addEventListener('click', () => this.dismissCoach());
   }
 
+  // The Loan button beside the funds: offered (enabled) when funds run low
+  // and no loan is running; a click borrows the money (game.takeLoan), and
+  // a refusal comes back as a toast from the game. Mouse focus stays off the
+  // button so the scene's shortcuts keep working.
+  _buildLoan() {
+    const b = this.ui.loan;
+    if (!b) return;
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('click', () => {
+      if (typeof this.game?.takeLoan !== 'function') return;
+      this.game.takeLoan();
+      this._syncLoan(true);
+    });
+  }
+
+  _syncLoan(force = false) {
+    const b = this.ui.loan;
+    const stat = this.ui.funds?.closest('.hud-stat');
+    if (!b) return;
+    const city = this.game?.city;
+    const offer = loanOffer(city);
+    const key = [offer.offered, offer.running, offer.left, offer.months, offer.funds < 0].join('/');
+    if (!force && this.cache.get('loan') === key) return;
+    this.cache.set('loan', key);
+    b.disabled = !offer.offered;
+    b.classList.toggle('is-offered', offer.offered);
+    b.classList.toggle('is-running', offer.running);
+    b.title = offer.title;
+    b.setAttribute('aria-label', offer.offered ? 'Take a loan' : offer.running ? 'Loan being repaid' : 'Loan (not offered)');
+    if (stat) {
+      stat.title = offer.running
+        ? `City treasury — repaying a loan: ${formatMoney(offer.left)} left, ${offer.months} payments to go`
+        : 'City treasury';
+    }
+  }
+
   // ---------- public API ----------
 
   // Reflect a tool change (called by the 'tool' bus event). Does not emit.
@@ -704,6 +780,7 @@ export class Hud {
     // Power/water shortage tinting.
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
+    this._syncLoan();
     this._syncView();
     this._syncLandmarks();
     this._renderCoach();
