@@ -10,6 +10,8 @@ import {
   GROWTH, ZONE_IDS, RES_DEMAND_FLOOR, HOUSE_SIZES, HOUSE_SHAPES, houseShares,
   createCity, inBounds, placeBuilding, removeBuilding, recompute, growStep, buildingAt,
   unitsOf, residentsOf, powerNeed, waterNeed, lotProblem, WATER_REACH,
+  residentsNear, lotDemand, WORKFORCE_REACH, WORKFORCE_REACH_MIN, WORKFORCE_DEMAND_FLOOR,
+  cityProblems, makeLoan, MAX_PROBLEMS,
 } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 import { saveGame, loadGame, SAVE_KEY } from '../src/sim/save.js';
@@ -526,4 +528,213 @@ test('lotProblem says why a zoned lot is not growing: road, then power, then wat
   assert.ok(placeBuilding(city, 'house', 26, 22) || true);
   city.footprint[idx(26, 22)] = 1;
   assert.equal(lotProblem(city, 26, 22), null, 'a built lot');
+});
+
+// ---------------------------------------------------------------------------
+// The first shop
+
+// A piped street with four commercial lots on its north side, four houses
+// beside them (`near`) or twenty tiles west of them (`far`: the same
+// residents, out of the lot's reach), and a powered landmark with 60 jobs
+// far to the east. With 32 residents (a workforce of 19) against 60 jobs the
+// city-wide commercial demand sits at its minimum (0.1), so only the
+// workforce floor (WORKFORCE_DEMAND_FLOOR, for a lot with 20+ residents
+// within WORKFORCE_REACH tiles) tells the two towns apart.
+function shopTown(seed, near) {
+  const city = createCity(seed, { starter: false });
+  for (let y = 22; y <= 40; y++) for (let x = 1; x <= 52; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 1; x <= 52; x++) { city.road[idx(x, 30)] = 1; city.water[idx(x, 30)] = 1; }
+  for (let x = 24; x <= 27; x++) city.zone[idx(x, 29)] = ZONE_IDS.commercial;
+  const hx = near ? 24 : 4;
+  for (let i = 0; i < 4; i++) assert.ok(placeBuilding(city, 'house', hx + i, 31), 'a house');
+  for (let x = hx; x <= 10; x++) city.water[idx(x, 31)] = 1; // the houses' pipe, joined to the street's
+  assert.ok(placeBuilding(city, 'wind', 23, 27), 'a turbine over the shop lots');
+  assert.ok(placeBuilding(city, 'watertower', 22, 26), 'a tower');
+  for (let y = 27; y <= 29; y++) city.water[idx(22, y)] = 1; // its pipe, down to the street
+  assert.ok(placeBuilding(city, 'wind', hx - 1, 31), 'a turbine over the houses');
+  assert.ok(placeBuilding(city, 'transamerica', 45, 24), 'the job source, far from the lots');
+  assert.ok(placeBuilding(city, 'wind', 48, 24), 'powering it');
+  recompute(city);
+  return city;
+}
+
+test('a commercial lot with 20+ residents within 8 tiles grows its shop even when the city has too many jobs', () => {
+  const near = shopTown(1, true);
+  assert.equal(near.population, 32, 'four houses');
+  assert.ok(near.jobs >= 60, 'the landmark provides the jobs');
+  assert.ok(residentsNear(near, 25, 29) >= 20, 'the residents are within reach of the lots');
+  assert.equal(lotDemand(near, 25, 29, ZONE_IDS.commercial), WORKFORCE_DEMAND_FLOOR, 'the floor lifts the lot above the minimum');
+  assert.ok(lotDemand(near, 25, 29, ZONE_IDS.residential) >= RES_DEMAND_FLOOR, 'homes take the city-wide factor');
+  const far = shopTown(1, false);
+  assert.equal(far.population, near.population, 'the same residents');
+  assert.equal(far.jobs, near.jobs, 'and the same jobs');
+  assert.ok(residentsNear(far, 25, 29) < WORKFORCE_REACH_MIN, 'but out of reach of the lots');
+  assert.ok(lotDemand(far, 25, 29, ZONE_IDS.commercial) < WORKFORCE_DEMAND_FLOOR, 'no floor there');
+  assert.equal(lotProblem(far, 25, 29), 'demand', 'the marker says why the lot waits');
+
+  // The same seed and the same days: the lots beside the houses grow their
+  // first shop within days, the others wait far longer or never.
+  const firstShopDay = (city, days) => {
+    for (let d = 1; d <= days; d++) {
+      growStep(city); recompute(city);
+      if (city.buildings.some((b) => b.zone === 'commercial')) return d;
+    }
+    return null;
+  };
+  const a = firstShopDay(near, 40), b = firstShopDay(shopTown(1, false), 40);
+  assert.ok(a !== null && a <= 10, `the first shop beside the houses: day ${a}`);
+  assert.ok(b === null || b >= 2 * a, `without residents in reach: day ${b} (or never)`);
+
+  // Over several seeds, the lots with residents in reach grow about three
+  // times as many shops in 15 days as the others.
+  let nearShops = 0, farShops = 0;
+  for (let seed = 1; seed <= 7; seed++) {
+    for (const [isNear, count] of [[true, (n) => { nearShops += n; }], [false, (n) => { farShops += n; }]]) {
+      const city = shopTown(seed, isNear);
+      for (let d = 1; d <= 15; d++) { growStep(city); recompute(city); }
+      count(city.buildings.filter((bb) => bb.zone === 'commercial').length);
+    }
+  }
+  assert.ok(nearShops >= 2.5 * farShops, `shops in 15 days: ${nearShops} beside the houses vs ${farShops} far from them`);
+});
+
+test('a commercial lot next to about eight houses grows a shop within 40 days with no other jobs', () => {
+  // The brief's case: a street of eight houses and a shop lot beside them,
+  // nothing else in the city. No job shortage here either way; the point is
+  // that the shop comes, and quickly.
+  const city = createCity(3, { starter: false });
+  for (let y = 24; y <= 36; y++) for (let x = 20; x <= 44; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 20; x <= 44; x++) { city.road[idx(x, 30)] = 1; city.water[idx(x, 30)] = 1; }
+  for (let i = 0; i < 8; i++) assert.ok(placeBuilding(city, 'house', 24 + i, 31), 'a house');
+  city.zone[idx(33, 29)] = ZONE_IDS.commercial;
+  city.zone[idx(34, 29)] = ZONE_IDS.commercial;
+  assert.ok(placeBuilding(city, 'wind', 28, 28), 'a turbine');
+  assert.ok(placeBuilding(city, 'watertower', 29, 26), 'a tower');
+  for (let y = 27; y <= 29; y++) city.water[idx(29, y)] = 1;
+  recompute(city);
+  assert.ok(residentsNear(city, 33, 29) >= 20, `${residentsNear(city, 33, 29)} residents within reach`);
+  assert.equal(city.jobs, 2 + BUILDINGS.house.jobs, 'only the water tower offers jobs');
+  let day = null;
+  for (let d = 1; d <= 40 && day === null; d++) {
+    growStep(city); recompute(city);
+    if (city.buildings.some((b) => b.zone === 'commercial')) day = d;
+  }
+  assert.ok(day !== null, 'a shop grew within 40 days');
+  assert.ok(day <= 10, `and quickly: day ${day}`);
+});
+
+// ---------------------------------------------------------------------------
+// The worst problems
+
+const problemIds = (city) => cityProblems(city).map((p) => p.id);
+
+test('cityProblems: jobs first in a village with no jobs, then fire, police, school and health', () => {
+  // The starter village after a month: about 150 residents, two jobs (the
+  // water tower), no services.
+  const game = new Game({ seed: 7 });
+  for (let d = 0; d < 30; d++) game.update(TICKS_PER_DAY * 250);
+  const city = game.city;
+  assert.ok(city.population >= 100, `population ${city.population}`);
+  const list = cityProblems(city);
+  assert.equal(list.length, 4, 'the four worst are kept');
+  assert.equal(list[0].id, 'jobs', 'jobs come first');
+  assert.equal(list[0].text, 'Not enough jobs: zone shops or industry.');
+  assert.equal(list[0].count, Math.ceil(city.population * 0.6 * 0.5 - city.jobs));
+  assert.ok(list[0].count > 0);
+  // The four worst are kept, in order: jobs, fire, police, school (health
+  // is fifth and drops off).
+  assert.deepEqual(list.map((p) => p.id), ['jobs', 'fire', 'police', 'school']);
+  assert.equal(list[1].text, 'Few homes have fire cover.');
+  for (const p of list) assert.ok(Number.isInteger(p.count) && p.count >= 0, `${p.id} carries a count`);
+  for (const p of list.slice(1, 4)) assert.ok(p.count > 0, 'a service problem counts the residents without cover');
+  // Every entry has the shape the HUD renders.
+  for (const p of list) assert.deepEqual(Object.keys(p).sort(), ['count', 'id', 'text']);
+});
+
+test('cityProblems: power and water when zoned lots are out of cover; parks; abandoned; a loan', () => {
+  const city = createCity(5, { starter: false });
+  const i = idx(CX, CY);
+  city.zone[i] = ZONE_IDS.residential;
+  recompute(city);
+  assert.ok(problemIds(city).includes('power'), 'a zoned lot with no power plant in reach');
+  assert.ok(problemIds(city).includes('water'), 'and no water');
+  const power = cityProblems(city).find((p) => p.id === 'power');
+  assert.equal(power.text, 'Some lots have no power.');
+  assert.equal(power.count, 1, 'one lot');
+  assert.equal(cityProblems(city).find((p) => p.id === 'water').count, 1);
+
+  // Parks: a share of 0 is below 0.2.
+  const parks = cityProblems(city).find((p) => p.id === 'parks');
+  assert.equal(parks.text, 'Few homes are near a park.');
+
+  // A powered, watered lot drops both problems.
+  assert.ok(placeBuilding(city, 'wind', CX + 3, CY));
+  assert.ok(placeBuilding(city, 'watertower', CX, CY + 3));
+  city.water[idx(CX, CY + 2)] = 1;
+  recompute(city);
+  assert.ok(city.powerCover[i] && city.waterLive[i], 'the lot is covered now');
+  assert.ok(!problemIds(city).includes('power'));
+  assert.ok(!problemIds(city).includes('water'));
+
+  // Abandoned buildings.
+  const house = placeBuilding(city, 'house', CX + 1, CY);
+  house.abandoned = true;
+  recompute(city);
+  const abandoned = cityProblems(city).find((p) => p.id === 'abandoned');
+  assert.equal(abandoned.count, 1);
+  assert.equal(abandoned.text, 'Buildings are being abandoned.');
+
+  // A loan being repaid is a problem of its own, with the payments left.
+  city.loan = makeLoan();
+  const loan = cityProblems(city).find((p) => p.id === 'loan');
+  assert.equal(loan.text, 'A loan is being repaid.');
+  assert.equal(loan.count, 24);
+  city.loan = null;
+  assert.ok(!problemIds(city).includes('loan'));
+});
+
+test('cityProblems: an empty list for a well-served city; at most four entries', () => {
+  // A well-served city: every resident covered by all four services, jobs
+  // for more than half the workforce, a park, every lot powered and watered.
+  const city = createCity(9, { starter: false });
+  for (let y = CY - 8; y <= CY + 8; y++) for (let x = CX - 8; x <= CX + 8; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = CX - 8; x <= CX + 8; x++) { city.road[idx(x, CY)] = 1; city.water[idx(x, CY)] = 1; }
+  for (let i = 0; i < 6; i++) assert.ok(placeBuilding(city, 'house', CX - 6 + i, CY + 1));
+  assert.ok(placeBuilding(city, 'shop', CX - 6, CY - 1));
+  assert.ok(placeBuilding(city, 'factory', CX - 3, CY - 3)); // 60 jobs for 48 residents: more than enough
+  // Services and the park south of the street, each with a pipe stub to the
+  // street (water) and inside the coal plant's reach (power): a 3x3
+  // hospital, a 2x2 fire station, police station and school, a park.
+  assert.ok(placeBuilding(city, 'hospital', CX + 1, CY + 2), 'hospital');
+  assert.ok(placeBuilding(city, 'fire', CX + 5, CY + 2), 'fire');
+  assert.ok(placeBuilding(city, 'police', CX + 2, CY + 6), 'police');
+  assert.ok(placeBuilding(city, 'school', CX + 5, CY + 6), 'school');
+  assert.ok(placeBuilding(city, 'park', CX - 4, CY + 2), 'park');
+  for (const x of [CX + 1, CX + 5, CX + 2]) city.water[idx(x, CY + 1)] = 1;
+  for (const x of [CX - 2, CX - 1]) city.water[idx(x, CY + 5)] = 1; // the plant's and the tower's stubs
+  city.water[idx(CX - 4, CY + 1)] = 1;
+  assert.ok(placeBuilding(city, 'coal', CX - 2, CY + 6), 'a coal plant south of the street, its reach (14) covering both ends of the block');
+  assert.ok(placeBuilding(city, 'watertower', CX - 1, CY + 4));
+  city.water[idx(CX - 1, CY + 3)] = 1; city.water[idx(CX - 1, CY + 2)] = 1; city.water[idx(CX - 1, CY + 1)] = 1;
+  recompute(city);
+  assert.ok(city.population >= 48, `population ${city.population}`);
+  for (const k of ['fire', 'police', 'school', 'health']) assert.ok(city.services[k] >= 0.5, `${k} ${city.services[k]}`);
+  assert.ok(city.services.parks >= 0.2, `parks ${city.services.parks}`);
+  assert.ok(city.jobs >= city.population * 0.6 * 0.5, 'enough jobs');
+  // Lots: the built ones were zoned; the water reaches them through the
+  // street pipe; the power plant covers the whole block.
+  for (const b of city.buildings) if (b.kind === 'zone') assert.ok(b.powered && b.watered, `${b.type} at ${b.x},${b.y} served (power ${b.powered}, water ${b.watered})`);
+  assert.deepEqual(cityProblems(city), [], 'no problems at all');
+
+  // At most four: a city with everything wrong keeps the four worst.
+  const bad = createCity(4, { starter: false });
+  for (const [x, y] of [[CX, CY], [CX + 1, CY], [CX + 2, CY]]) bad.zone[idx(x, y)] = ZONE_IDS.residential;
+  assert.ok(placeBuilding(bad, 'house', CX, CY + 2), 'two homes, so jobs and services are missing');
+  for (const b of [placeBuilding(bad, 'house', CX + 1, CY + 2), placeBuilding(bad, 'house', CX + 2, CY + 2)]) b.abandoned = true;
+  bad.loan = makeLoan();
+  recompute(bad);
+  const list = cityProblems(bad);
+  assert.ok(list.length >= 4, 'plenty of problems');
+  assert.equal(list.length, MAX_PROBLEMS);
+  assert.deepEqual(list.map((p) => p.id), ['jobs', 'fire', 'police', 'school']);
 });

@@ -5,7 +5,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventBus, MAP_W, MAP_H, TICKS_PER_DAY, TILE } from '../src/sim/core.js';
-import { ZONE_IDS } from '../src/sim/city.js';
+import { ZONE_IDS, loanRunning, monthlyBudget } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 import {
   saveGame, loadGame, hasSave, clearSave, SAVE_KEY, AUTOSAVE_DAYS, AUTOSAVE_MS,
@@ -483,4 +483,48 @@ test('bridge tiles are saved and loaded; a save from before bridges loads with a
   assert.equal(old.city.road[i], 1, 'its road is kept');
   assert.equal(Array.from(old.city.bridge).reduce((n, v) => n + v, 0), 0, 'and no tile is a bridge');
   assert.equal(old.city.bridge.length, MAP_W * MAP_H, 'the grid exists, empty');
+});
+
+test('a loan round-trips through save/load; a save from before loans loads with no loan', () => {
+  const game = new Game({ seed: 7, bus: new EventBus() });
+  assert.equal(game.city.loan, null, 'a fresh city owes nothing');
+  runDays(game, 5);
+  assert.equal(game.takeLoan(), true);
+  runDays(game, 31); // one month rollover: one payment made
+  assert.deepEqual(game.city.loan, { principal: 10000, left: 11500, months: 23 });
+  assert.equal(saveGame(game), true);
+  const doc = JSON.parse(store.getItem(SAVE_KEY));
+  assert.deepEqual(doc.city.loan, { principal: 10000, left: 11500, months: 23 }, 'the loan is in the document');
+
+  const loaded = loadGame(game.bus);
+  assert.ok(loaded, 'the save loads');
+  assert.deepEqual(loaded.city.loan, { principal: 10000, left: 11500, months: 23 }, 'and the loan with it');
+  assert.equal(loaded.city.funds, game.city.funds);
+  // A loaded loan keeps being repaid the same way.
+  runDays(game, 61); runDays(loaded, 61);
+  assert.deepEqual(loaded.city.loan, game.city.loan, 'two more payments on both sides');
+  assert.equal(loaded.city.loan.months, 21);
+  assert.equal(loaded.city.loan.left, 10500);
+  assert.equal(loaded.city.funds, game.city.funds, 'the same payments from the treasury');
+  // A second loan is still refused on the loaded city.
+  assert.equal(loaded.takeLoan(), false);
+
+  // A save written before loans existed has no loan field: it loads with no
+  // loan, and that city can take one.
+  delete doc.city.loan;
+  store.setItem(SAVE_KEY, JSON.stringify(doc));
+  const old = loadGame(game.bus);
+  assert.ok(old, 'the old save still loads');
+  assert.equal(old.city.loan, null, 'and owes nothing');
+  assert.equal(loanRunning(old.city), false);
+  assert.equal(monthlyBudget(old.city).loanPayment, 0);
+  const funds = old.city.funds;
+  assert.equal(old.takeLoan(), true, 'the old city can borrow');
+  assert.equal(old.city.funds, funds + 10000);
+
+  // A loan record that was paid off in a save (nothing left) is no loan.
+  doc.city.loan = { principal: 10000, left: 0, months: 3 };
+  store.setItem(SAVE_KEY, JSON.stringify(doc));
+  const done = loadGame(game.bus);
+  assert.equal(done.city.loan, null);
 });

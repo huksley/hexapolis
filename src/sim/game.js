@@ -13,11 +13,11 @@
 // are left untouched.
 import {
   MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, BRIDGE_COST, PIPE_COST, BULLDOZE_COST,
-  LANDMARKS, UNLOCKS,
+  LANDMARKS, UNLOCKS, LOAN_PAYMENT, LOAN_MONTHS,
 } from './core.js';
 import {
   createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName, waterNeed,
-  lockedReason, landmarkUnlocked,
+  lockedReason, landmarkUnlocked, loanRunning, makeLoan, payLoanMonth,
 } from './city.js';
 import { TrafficSystem } from './traffic.js';
 
@@ -262,7 +262,11 @@ export class Game {
   _endOfMonth() {
     const city = this.city;
     const report = monthlyBudget(city);
+    // The loan payment is part of report.net (an expense), so the treasury
+    // has paid it once funds change; the debt itself is booked here.
+    const hadLoan = loanRunning(city);
     city.funds += report.net;
+    payLoanMonth(city);
     report.funds = city.funds;
     city.stats.history.push({
       month: city.month, year: city.year,
@@ -271,6 +275,24 @@ export class Game {
     });
     if (city.stats.history.length > 240) city.stats.history.splice(0, city.stats.history.length - 240);
     this._emit('month', { month: city.month, year: city.year, report });
+    if (hadLoan && !city.loan) this._emit('toast', { text: 'The loan is fully repaid.', level: 'info' });
+  }
+
+  // Take the loan: LOAN_PRINCIPAL at once, repaid from the monthly budget
+  // (loanPayment) over LOAN_MONTHS months. One loan at a time: while one is
+  // being repaid the request is refused and the player hears why, like the
+  // other refusals. Returns true when the money arrived.
+  takeLoan() {
+    const city = this.city;
+    if (loanRunning(city)) {
+      const left = Math.round(city.loan.left);
+      this._emit('toast', { text: `The city is still repaying its loan ($${left.toLocaleString('en-US')} left). It can borrow again once that is paid off.`, level: 'warn' });
+      return false;
+    }
+    city.loan = makeLoan();
+    city.funds += city.loan.principal;
+    this._emit('toast', { text: `Loan taken: $${city.loan.principal.toLocaleString('en-US')}, repaid $${LOAN_PAYMENT} a month for ${LOAN_MONTHS} months ($${city.loan.left.toLocaleString('en-US')} in all).`, level: 'info' });
+    return true;
   }
 
   // -------------------------------------------------------------------------

@@ -32,7 +32,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, ERAS, UNLOCKS, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_MONTHS, LOAN_PAYMENT, makeRng,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
@@ -307,6 +307,9 @@ export function createCity(seed = 1, { starter = true } = {}) {
     buildings: [],
     nextId: 1,
     funds: START_FUNDS,
+    // The loan being repaid ({ principal, left, months }) or null; see
+    // Game.takeLoan and the Budget section below.
+    loan: null,
     population: 0,
     jobs: 0,
     happiness: 60,
@@ -698,6 +701,74 @@ function weightOf(b) { return residentsOf(b) + (BUILDINGS[b.type]?.jobs || 0) * 
 const NEIGHBOURS = Object.freeze([[1, 0], [-1, 0], [0, 1], [0, -1]]);
 
 // ---------------------------------------------------------------------------
+// The city's worst problems
+//
+// Happiness reads as one number; this says what moves it. An ordered list,
+// the most important problem first, each { id, text, count }, at most
+// MAX_PROBLEMS long. The list is read by the HUD's Problems panel.
+//
+//   jobs       fewer jobs than half the workforce: the first thing a new
+//              village lacks, so it comes first
+//   fire, police, school, health   fewer than half the residents are covered
+//   power      zoned lots outside every power plant's reach
+//   water      zoned lots no pipe reaches
+//   parks      few homes near a park
+//   abandoned  buildings standing empty
+//   loan       a loan is being repaid (a warning, not a shortage)
+export const MAX_PROBLEMS = 4;
+export const SERVICE_PROBLEM_TEXT = Object.freeze({
+  fire: 'Few homes have fire cover.',
+  police: 'Few homes have police cover.',
+  school: 'Few homes are near a school.',
+  health: 'Few homes have health cover.',
+});
+export const PROBLEM_ORDER = Object.freeze(['jobs', 'fire', 'police', 'school', 'health', 'power', 'water', 'parks', 'abandoned', 'loan']);
+
+export function cityProblems(city) {
+  if (!city) return [];
+  const out = [];
+  const num = (v) => (Number.isFinite(v) ? v : 0);
+  const population = num(city.population);
+
+  // Jobs: the workforce is population * 0.6; below half of it, homes have
+  // nowhere to work.
+  const workforce = population * 0.6;
+  const missingJobs = Math.ceil(workforce * 0.5 - num(city.jobs));
+  if (missingJobs > 0) {
+    out.push({ id: 'jobs', text: 'Not enough jobs: zone shops or industry.', count: missingJobs });
+  }
+
+  // Services: the share of residents inside each service's cover.
+  const services = city.services || {};
+  for (const k of ['fire', 'police', 'school', 'health']) {
+    const share = num(services[k]);
+    if (population > 0 && share < 0.5) out.push({ id: k, text: SERVICE_PROBLEM_TEXT[k], count: Math.round(population * (1 - share)) });
+  }
+
+  // Power and water: zoned lots (empty or built) outside the cover.
+  const zoned = (i) => city.zone[i] !== 0;
+  let noPower = 0, noWater = 0;
+  for (let i = 0; i < N; i++) {
+    if (!zoned(i)) continue;
+    if (!city.powerCover[i]) noPower++;
+    if (!city.waterLive[i]) noWater++;
+  }
+  if (noPower > 0) out.push({ id: 'power', text: 'Some lots have no power.', count: noPower });
+  if (noWater > 0) out.push({ id: 'water', text: 'Some lots have no water.', count: noWater });
+
+  if (num(services.parks) < 0.2) out.push({ id: 'parks', text: 'Few homes are near a park.', count: 0 });
+
+  const abandoned = (city.buildings || []).filter((b) => b && b.abandoned).length;
+  if (abandoned > 0) out.push({ id: 'abandoned', text: 'Buildings are being abandoned.', count: abandoned });
+
+  if (loanRunning(city)) out.push({ id: 'loan', text: 'A loan is being repaid.', count: city.loan.months });
+
+  // Most important first, then the order above; the four worst are kept.
+  out.sort((a, b) => PROBLEM_ORDER.indexOf(a.id) - PROBLEM_ORDER.indexOf(b.id));
+  return out.slice(0, MAX_PROBLEMS);
+}
+
+// ---------------------------------------------------------------------------
 // Recompute derived state: utilities, population, jobs, land value, happiness.
 
 export function recompute(city) {
@@ -952,7 +1023,7 @@ export function lotProblem(city, x, y) {
   if (!roadAccess(city, x, y, 1, 1)) return 'road';
   if (!city.powerCover[i] || city.power.supply - city.power.demand < 1) return 'power';
   if (!city.waterLive[i] || city.waterSupply.supply - city.waterSupply.demand < 1) return 'water';
-  if (demandFactors(city)[city.zone[i]] < 0.2) return 'demand';
+  if (lotDemand(city, x, y, city.zone[i]) < 0.2) return 'demand';
   return null;
 }
 
@@ -1103,6 +1174,42 @@ function demandFactors(city) {
   };
 }
 
+// The first shop. Shops and factories need a workforce (population * 0.6)
+// and grow slowly until it exists, so a village of a few dozen people with
+// two jobs never saw a shop: with jobs = 2 and workforce = 96 the factors
+// above are 0.7 and 0.6, and a lot grows with a chance of a few percent a
+// day, but only while the balance holds, and it tips back as soon as one
+// warehouse (12 jobs) stands. A commercial or industrial lot therefore has
+// a floor when enough customers and workers live within reach: with
+// WORKFORCE_REACH_MIN residents within WORKFORCE_REACH tiles, its demand is
+// at least WORKFORCE_DEMAND_FLOOR. About eight houses make that many
+// residents, so a street of houses can grow its first shop. Once jobs exist
+// the factors above take over again (the floor only lifts a lot's demand,
+// it never lowers it).
+export const WORKFORCE_REACH = 8;        // tiles around the lot
+export const WORKFORCE_REACH_MIN = 20;   // residents within that reach
+export const WORKFORCE_DEMAND_FLOOR = 0.5;
+export function residentsNear(city, x, y, radius = WORKFORCE_REACH) {
+  let n = 0;
+  const r2 = radius * radius;
+  for (const b of city.buildings) {
+    if (b.abandoned) continue;
+    const residents = residentsOf(b);
+    if (!residents) continue;
+    // Distance from the lot to the footprint (0 when the lot is inside it).
+    const dx = Math.max(0, x - b.x, b.x - x), dy = Math.max(0, y - b.y, b.y - y);
+    if (dx * dx + dy * dy <= r2) n += residents;
+  }
+  return n;
+}
+// The demand of one zoned lot: the city-wide factor, with the workforce
+// floor for a commercial or industrial lot with enough residents in reach.
+export function lotDemand(city, x, y, zone) {
+  const d = demandFactors(city)[zone] ?? 0;
+  if (zone !== ZONE_IDS.commercial && zone !== ZONE_IDS.industrial) return d;
+  return Math.max(d, residentsNear(city, x, y) >= WORKFORCE_REACH_MIN ? WORKFORCE_DEMAND_FLOOR : 0);
+}
+
 export function growStep(city) {
   const changes = [];
   const rng = city.rng;
@@ -1167,7 +1274,10 @@ export function growStep(city) {
       if (!z || city.footprint[i]) continue;
       // The growth draw, one per free zoned tile per day; a 2-tile house may
       // draw once more for its orientation (pickHouseSize).
-      const chance = chanceScale * demand[z];
+      // The lot's demand: the city-wide factor, with the workforce floor
+      // for a shop or factory lot with enough residents in reach (see
+      // lotDemand). Residential lots take the factor as it is.
+      const chance = chanceScale * (z === ZONE_IDS.residential ? demand[z] : lotDemand(city, x, y, z));
       const roll = rng();
       const types = ZONE_BUILDINGS[zoneName(z)];
       if (!types) continue;
@@ -1257,6 +1367,40 @@ export function growStep(city) {
 // ---------------------------------------------------------------------------
 // Budget
 
+// Is a loan being repaid? (A loan record with nothing left, or no months
+// left, counts as repaid: the Game clears it at the month rollover.)
+export function loanRunning(city) {
+  const loan = city?.loan;
+  return !!(loan && loan.left > 0 && loan.months > 0);
+}
+
+// A fresh loan record: what the city received (principal) and the debt it
+// repays, the principal plus the interest, over `months` monthly payments.
+export function makeLoan() {
+  return { principal: LOAN_PRINCIPAL, left: LOAN_TOTAL, months: LOAN_MONTHS };
+}
+
+// The payment due at the end of this month: LOAN_PAYMENT, or what is left
+// of the debt when that is less (the last payment); 0 without a loan.
+export function loanPaymentOf(loan) {
+  if (!loan || !(loan.left > 0) || !(loan.months > 0)) return 0;
+  return Math.min(LOAN_PAYMENT, Math.round(loan.left));
+}
+
+// One month's repayment, applied by the Game at the month rollover after
+// the payment was charged through the budget: the debt and the counter of
+// payments left go down, and a loan that is repaid is gone (city.loan is
+// null again, so a new one can be taken).
+export function payLoanMonth(city) {
+  const loan = city?.loan;
+  if (!loan) return 0;
+  const paid = loanPaymentOf(loan);
+  loan.left = Math.max(0, Math.round(loan.left) - paid);
+  loan.months = Math.max(0, loan.months - 1);
+  if (loan.left <= 0 || loan.months <= 0) city.loan = null;
+  return paid;
+}
+
 export function countRoads(city) {
   let n = 0;
   for (let i = 0; i < N; i++) n += city.road[i];
@@ -1264,8 +1408,10 @@ export function countRoads(city) {
 }
 
 // Taxes from residents and jobs (happier citizens pay more of their dues)
-// minus the upkeep of buildings and roads. Does not change city.funds; the
-// Game applies report.net at the month rollover.
+// minus the upkeep of buildings and roads and the monthly payment of a
+// running loan (loanPayment, 0 when there is none). Does not change
+// city.funds or the loan; the Game applies report.net at the month rollover
+// and pays the loan down then (see Game._endOfMonth).
 export function monthlyBudget(city, report) {
   let buildingUpkeep = 0;
   for (const b of city.buildings) {
@@ -1275,15 +1421,19 @@ export function monthlyBudget(city, report) {
   const taxFactor = 0.5 + city.happiness / 200;
   const taxes = Math.round((city.population * TAX_PER_PERSON + city.jobs * TAX_PER_JOB) * taxFactor);
   const upkeep = Math.round(buildingUpkeep + roadUpkeep);
+  const loanPayment = loanPaymentOf(city.loan);
   const r = report || {};
   Object.assign(r, {
     income: taxes,
-    expenses: upkeep,
-    net: taxes - upkeep,
+    expenses: upkeep + loanPayment,
+    net: taxes - upkeep - loanPayment,
     taxes,
     upkeep,
     buildingUpkeep,
     roadUpkeep,
+    loanPayment,
+    // The payments still to come, for the "Loan (18 payments left)" row.
+    loanPaymentsLeft: city.loan?.months ?? 0,
     funds: city.funds,
     population: city.population,
     jobs: city.jobs,
