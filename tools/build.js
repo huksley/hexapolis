@@ -271,8 +271,18 @@ __req(${JSON.stringify(modKey(join(root, ENTRY)))});
   await writeFile(join(dist, 'app.js'), final);
 
   // The page: the same document, pointing at the bundle (and at the
-  // tracker's script when PLAUSIBLE_URL is set).
-  await writeFile(join(dist, 'index.html'), await buildPage());
+  // tracker's script when PLAUSIBLE_URL is set). The build says whether
+  // the tracker is in the page it is about to write, so a build that was
+  // meant to carry it cannot pass silently without it.
+  const page = await buildPage();
+  const domain = process.env.APP_URL ? new URL(process.env.APP_URL).hostname : null;
+  if (process.env.PLAUSIBLE_URL) {
+    if (!page.includes('data-domain=')) fail('PLAUSIBLE_URL is set but the built page has no tracker');
+    console.log(`analytics: tracker for ${domain} from ${process.env.PLAUSIBLE_URL}`);
+  } else {
+    console.log('analytics: off (PLAUSIBLE_URL not set in this build environment)');
+  }
+  await writeFile(join(dist, 'index.html'), page);
 
   // The stylesheet.
   await mkdir(join(dist, 'styles'), { recursive: true });
