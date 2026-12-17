@@ -87,6 +87,7 @@
 import * as draw from './draw.js';
 import { fillDiamond, bridgeLift, bridgePitch } from './tiles.js';
 import { C } from './palette.js';
+import { drawLotMarker } from './lowpoly.js';
 import * as cityMod from '../sim/city.js';
 import { lineTiles } from '../sim/game.js';
 import {
@@ -130,6 +131,26 @@ export const OVERLAY_FIELDS = Object.freeze({
   police: ['.police', 'policeCoverage', 'policeCover', 'police'],
   traffic: ['traffic', 'trafficDensity', 'congestion'],
 });
+
+// Zoned lots that cannot grow get a marker after this many in-game days, so a
+// freshly zoned lot does not light up at once (design review §1).
+export const LOT_MARKER_AFTER_DAYS = 3;
+
+// What the HUD shows while the pointer is over a stuck lot: why it is stuck
+// and what to build. scene.lotHint holds the string (null when over nothing
+// stuck); the scene only sets it, the HUD owns displaying it.
+export const LOT_HINTS = Object.freeze({
+  road: 'No road: zone next to a road, or drag a road to this lot.',
+  power: 'No power: build a wind turbine or a power plant within reach of this lot.',
+  water: 'No water: lay a pipe next to this lot, connected to a powered water tower.',
+  demand: 'Not in demand yet: the city wants other zones more for now.',
+});
+
+// The power and water data views tint every empty zoned lot they do not reach
+// in this palette colour (a muted brick red), so the whole area to fix shows
+// at a glance. The legend colours of the views themselves are unchanged.
+export const UNCOVERED_LOT_COLOR = C.brick;
+export const UNCOVERED_LOT_ALPHA = 0.62;
 
 const HW = TILE_W / 2;
 const HH = TILE_H / 2;
@@ -212,6 +233,11 @@ export class Scene {
     this._space = false;
     this._lastTime = null;
     this._offs = [];
+    this.lotHint = null; // text for the HUD while the pointer is over a stuck lot
+    // Tile index -> in-game day the lot was first seen stuck (cannot grow).
+    // Entries go when the lot is served, built on or unzoned.
+    this._stuckSince = new Map();
+    this._stuckSweptDay = -1; // the day of the last sweep over every entry
 
     this._bind();
     this.resize();
@@ -221,6 +247,9 @@ export class Scene {
   setGame(game) {
     this.game = game;
     this.hover.x = -1; this.hover.y = -1;
+    this.lotHint = null;
+    this._stuckSince.clear();
+    this._stuckSweptDay = -1;
   }
 
 
@@ -426,10 +455,15 @@ export class Scene {
     const range = this._visibleRange();
     this._drawTiles(city, range);
     if (this.overlay !== 'none') this._drawOverlay(city, range);
-    this._drawBuildingsAndTraffic(city, range);
+    // Stuck lots (zoned, empty, cannot grow) are found before the sprites so
+    // their markers join the depth-sorted pass at their tile's depth.
+    const stuck = this._updateStuckLots(city, range);
+    this._drawBuildingsAndTraffic(city, range, stuck);
     this._drawNight(range);
     this._drawWindowGlow(city, range);
     this._drawVehicleGlow(range);
+    // The markers are information: they stay bright above the night tint.
+    if (this.nightAmount() > 0) this._drawLotMarkers(stuck);
     this._drawCursor(range);
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
@@ -478,11 +512,15 @@ export class Scene {
     return mask;
   }
 
-  _drawBuildingsAndTraffic(city, range) {
+  _drawBuildingsAndTraffic(city, range, stuck = []) {
     const ctx = this.ctx; // world space
     const time = this.time / 1000;
     const hx = this.hover.x, hy = this.hover.y;
     const list = [];
+    // A marker floats above its lot, so it takes its tile's place in the
+    // depth order: buildings behind it are covered by it, buildings in front
+    // of it cover it, like any other sprite standing on that tile.
+    for (const s of stuck) list.push({ depth: s.x + s.y + 0.5, marker: s });
     const canBuild = typeof this._draw.drawBuilding === 'function';
     const canTraffic = typeof this._draw.drawVehicle === 'function';
     if (canBuild) {
@@ -506,6 +544,10 @@ export class Scene {
     // Back to front.
     list.sort((p, q) => p.depth - q.depth);
     for (const item of list) {
+      if (item.marker) {
+        this._drawLotMarker(item.marker);
+        continue;
+      }
       if (item.building) {
         const b = item.building;
         const w = b.w || 1, h = b.h || 1;
@@ -533,6 +575,83 @@ export class Scene {
         this._draw.drawVehicle(ctx, p.x, p.y, a, opts);
       }
     }
+  }
+
+  // ---------- stuck lots ----------
+  //
+  // Every visible empty zoned tile is asked through the sim's lotProblem()
+  // why nothing grows on it. The scene remembers the in-game day each lot was
+  // first seen stuck (this._stuckSince); a lot stuck for LOT_MARKER_AFTER_DAYS
+  // days gets a marker with the reason. A lot that is served, built on or
+  // unzoned is forgotten, so a lot that gets stuck again starts counting
+  // anew. Returns the lots to mark, and sets scene.lotHint while the pointer
+  // is over a stuck lot (from the first day on, so a player who asks early
+  // still gets the answer).
+
+  _updateStuckLots(city, range) {
+    const game = this.game;
+    const day = Math.floor((game && Number.isFinite(game.tick) ? game.tick : 0) / TICKS_PER_DAY);
+    const since = this._stuckSince;
+    // Once a day, drop the entries whose lot is no longer stuck, including
+    // the ones off-screen that the per-frame pass below does not visit.
+    if (day !== this._stuckSweptDay) {
+      this._stuckSweptDay = day;
+      for (const i of since.keys()) {
+        const x = i % MAP_W, y = (i - x) / MAP_W;
+        if (this._lotProblem(city, x, y) === null) since.delete(i);
+      }
+    }
+    const zone = city.zone, footprint = city.footprint;
+    if (!zone || !footprint) { this.lotHint = null; return []; }
+    const hx = this.hover.x, hy = this.hover.y;
+    const marked = [];
+    let hint = null;
+    const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
+    const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
+    for (let ty = ty0; ty <= ty1; ty++) {
+      const span = Scene._rowSpan(range, ty);
+      if (!span) continue;
+      const row = ty * MAP_W;
+      for (let tx = span[0]; tx <= span[1]; tx++) {
+        const i = row + tx;
+        if (!zone[i] || footprint[i]) { since.delete(i); continue; }
+        const reason = this._lotProblem(city, tx, ty);
+        if (reason === null) { since.delete(i); continue; }
+        if (!since.has(i)) since.set(i, day);
+        if (tx === hx && ty === hy) hint = LOT_HINTS[reason] || null;
+        if (day - since.get(i) >= LOT_MARKER_AFTER_DAYS) marked.push({ x: tx, y: ty, i, reason });
+      }
+    }
+    this.lotHint = hint;
+    return marked;
+  }
+
+  // lotProblem() on a city that has the grids it reads; a stub city without
+  // them (older tests, previews) has no stuck lots.
+  _lotProblem(city, x, y) {
+    if (typeof cityMod.lotProblem !== 'function') return null;
+    if (!city.powerCover || !city.waterLive || !city.power || !city.waterSupply) return null;
+    try {
+      return cityMod.lotProblem(city, x, y);
+    } catch {
+      return null;
+    }
+  }
+
+  // The marker of one stuck lot, at its tile's centre (world space).
+  _drawLotMarker(lot) {
+    const ctx = this.ctx;
+    const p = isoToScreen(lot.x, lot.y);
+    ctx.globalAlpha = 1;
+    if (typeof this._draw.drawLotMarker === 'function') {
+      this._draw.drawLotMarker(ctx, p.x, p.y, lot.reason);
+      return;
+    }
+    drawLotMarker(ctx, p.x, p.y, lot.reason);
+  }
+
+  _drawLotMarkers(stuck) {
+    for (const lot of stuck) this._drawLotMarker(lot);
   }
 
   // Which tiles can touch the viewport. In tile space relative to the
@@ -829,6 +948,16 @@ export class Scene {
       }
     }
     ctx.fillStyle = color;
+    // Power and water views: the grid that says whether a lot is reached.
+    // An empty zoned lot outside it is what the player must fix, so it is
+    // marked in UNCOVERED_LOT_COLOR whatever else the view tints it with.
+    const reach = name === 'power' ? city.powerCover || null : name === 'water' ? city.waterLive || null : null;
+    const uncoveredLot = reach ? this._uncoveredLot(city) : null;
+    const mark = (tx, ty) => {
+      ctx.globalAlpha = UNCOVERED_LOT_ALPHA;
+      fillDiamond(ctx, (tx - ty) * HW, (tx + ty) * HH, UNCOVERED_LOT_COLOR);
+      ctx.fillStyle = color;
+    };
     const ty0 = Math.max(0, Math.ceil(range.cy - range.r));
     const ty1 = Math.min(MAP_H - 1, Math.floor(range.cy + range.r));
     for (let ty = ty0; ty <= ty1; ty++) {
@@ -837,13 +966,31 @@ export class Scene {
       const row = ty * MAP_W;
       for (let tx = span[0]; tx <= span[1]; tx++) {
         const v = values ? values[row + tx] : 0;
-        if (values && !(v > 0)) continue; // nothing to show on this tile
+        const uncovered = uncoveredLot && !reach[row + tx] && uncoveredLot[row + tx];
+        if (values && !(v > 0)) {
+          if (uncovered) mark(tx, ty);
+          continue; // nothing else to show on this tile
+        }
         ctx.globalAlpha = values ? 0.18 + 0.55 * clamp(v / max, 0, 1) : 0.12;
         // the same scanline rows as the tile, so the tint has crisp 2:1 edges
         fillDiamond(ctx, (tx - ty) * HW, (tx + ty) * HH, color);
+        if (uncovered) mark(tx, ty);
       }
     }
     ctx.globalAlpha = 1;
+  }
+
+  // 1 on the empty zoned land tiles of the city (a lot that wants a building
+  // and has none), 0 elsewhere.
+  _uncoveredLot(city) {
+    const zone = city.zone, terrain = city.terrain, road = city.road;
+    if (!zone || !terrain || !road) return null;
+    const footprint = city.footprint || null;
+    const out = new Uint8Array(MAP_W * MAP_H);
+    for (let i = 0; i < out.length; i++) {
+      out[i] = zone[i] && !(footprint && footprint[i]) && terrain[i] !== TILE.WATER && !road[i] ? 1 : 0;
+    }
+    return out;
   }
 
   // Selection, hover diamond and the tool preview, in world space.

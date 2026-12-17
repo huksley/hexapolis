@@ -246,3 +246,111 @@ export function hash01(n) {
   x ^= x >>> 15;
   return (x >>> 0) / 4294967296;
 }
+
+// ---------------------------------------------------------------------------
+// Lot markers: the small sign above a zoned lot that cannot grow, saying why
+// (design review §1: "the game does not say why a lot stays empty").
+//
+// A billboard in world pixels at zoom 1 (the scene has already applied the
+// camera transform): a round badge about 13 px wide with a short tail pointing
+// at the lot, flat-shaded in a palette colour per reason, with one glyph:
+//   road    a light badge (curb) with an asphalt road stub and its lane dash
+//   power   a gold badge with a dark lightning bolt
+//   water   a blue badge (water) with a light droplet
+//   demand  a steel badge with a dark downward arrow
+// The badge is flat against the camera, three tones (light rim on top, dark
+// rim below) from the same upper-left light as every building; no outlines.
+export const LOT_MARKER_REASONS = Object.freeze(['road', 'power', 'water', 'demand']);
+
+// Palette colour of the badge for each reason.
+export const LOT_MARKER_COLOURS = Object.freeze({
+  road: C.curb, power: C.gold, water: C.water, demand: C.steel,
+});
+
+// Height of the badge's underside above the lot's diamond centre, in world
+// px: above the roof of a 1x1 house beside it (about 20 px) and clear of the
+// road tile north of the lot, so the tail points into the lot itself.
+export const LOT_MARKER_LIFT = 30;
+
+// Width of the badge, in world px.
+export const LOT_MARKER_SIZE = 13;
+
+// The marker for `reason` over the lot whose diamond centre is (sx, sy).
+export function drawLotMarker(ctx, sx, sy, reason) {
+  const base = LOT_MARKER_COLOURS[reason] || C.steel;
+  const r = LOT_MARKER_SIZE / 2;
+  const cy = sy - LOT_MARKER_LIFT - r;
+  // Tail: a small triangle under the badge, pointing at the lot.
+  ctx.fillStyle = shade(base, 0.78);
+  ctx.beginPath();
+  ctx.moveTo(sx - 2.5, cy + r - 3);
+  ctx.lineTo(sx + 2.5, cy + r - 3);
+  ctx.lineTo(sx, cy + r + 4.5);
+  ctx.closePath();
+  ctx.fill();
+  // Badge: a flat disc, light on top and shaded below, with a small offset
+  // highlight so it reads as a lit button.
+  const disc = (colour, grow) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.arc(sx, cy, r + grow, 0, Math.PI * 2);
+    ctx.fill();
+  };
+  disc(shade(base, 0.8), 0);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(sx, cy, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.fillStyle = base;
+  ctx.fillRect(sx - r, cy - r, LOT_MARKER_SIZE, LOT_MARKER_SIZE * 0.62);
+  ctx.fillStyle = shade(base, 1.12);
+  ctx.fillRect(sx - r, cy - r, LOT_MARKER_SIZE, 3);
+  ctx.restore();
+  drawLotGlyph(ctx, sx, cy + 0.3, reason);
+}
+
+// The glyph of a reason, centred on (cx, cy), about 7 x 8 px.
+function drawLotGlyph(ctx, cx, cy, reason) {
+  const poly = (pts, colour) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.moveTo(cx + pts[0][0], cy + pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(cx + pts[i][0], cy + pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+  if (reason === 'road') {
+    // A short road stub with its lane dashes: asphalt slab, yellow centre line.
+    poly([[-4, -1.6], [4, -1.6], [4, 1.6], [-4, 1.6]], C.road);
+    poly([[-3.3, -0.4], [-1.2, -0.4], [-1.2, 0.4], [-3.3, 0.4]], C.lane);
+    poly([[1.2, -0.4], [3.3, -0.4], [3.3, 0.4], [1.2, 0.4]], C.lane);
+  } else if (reason === 'power') withBolt(ctx, cx, cy);
+  else if (reason === 'water') withDroplet(ctx, cx, cy);
+  else {
+    // Demand: a downward arrow.
+    poly([[-1.1, -4], [1.1, -4], [1.1, 0.6], [-1.1, 0.6]], C.outline);
+    poly([[-2.9, 0.4], [2.9, 0.4], [0, 4]], C.outline);
+  }
+}
+
+function withBolt(ctx, cx, cy) {
+  const poly = (pts, colour) => {
+    ctx.fillStyle = colour;
+    ctx.beginPath();
+    ctx.moveTo(cx + pts[0][0], cy + pts[0][1]);
+    for (let i = 1; i < pts.length; i++) ctx.lineTo(cx + pts[i][0], cy + pts[i][1]);
+    ctx.closePath();
+    ctx.fill();
+  };
+  poly([[1.4, -4.2], [-2.6, 0.4], [-0.4, 0.4], [-1.4, 4.2], [2.6, -0.6], [0.4, -0.6]], C.outline);
+}
+
+function withDroplet(ctx, cx, cy) {
+  ctx.fillStyle = C.wave;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - 4.2);
+  ctx.quadraticCurveTo(cx + 3.4, cy + 0.2, cx + 2.3, cy + 2.4);
+  ctx.arc(cx, cy + 1.4, 2.35, 0.25, Math.PI - 0.25);
+  ctx.quadraticCurveTo(cx - 3.4, cy + 0.2, cx, cy - 4.2);
+  ctx.fill();
+}
