@@ -60,6 +60,26 @@ export function keyForTool(toolId) {
   return HUD_TOOLS.find((t) => t.id === toolId)?.key ?? null;
 }
 
+// The label a tool button shows on the phone: the 56 px icon buttons have
+// room for one short word under the icon. Known long names get a shorter
+// one; the others keep their label.
+export const PHONE_LABELS = Object.freeze({
+  pipe: 'Pipe',
+  'zone-residential': 'Homes',
+  'zone-commercial': 'Shops',
+  'zone-industrial': 'Industry',
+  'place-wind': 'Wind',
+  'place-watertower': 'Tower',
+  'place-fire': 'Fire',
+  'place-paintedladies': 'Ladies',
+  'place-palace': 'Palace',
+  'place-salesforce': 'Salesforce',
+});
+export function phoneLabel(tool) {
+  const id = typeof tool === 'string' ? tool : tool?.id;
+  return PHONE_LABELS[id] || (typeof tool === 'object' && tool ? tool.label : id) || '';
+}
+
 export function toolGroups() {
   return TOOL_GROUPS.map((g) => ({ ...g, tools: HUD_TOOLS.filter((t) => t.group === g.id) })).filter((g) => g.tools.length);
 }
@@ -172,6 +192,11 @@ export function formatSigned(n) {
 
 export function formatPercent(n) {
   return (Math.round((Number(n) || 0) * 10) / 10).toLocaleString('en-US') + '%';
+}
+
+// "Jan 1" — the date for the phone's narrow top bar.
+export function formatShortDate(month, year) {
+  return formatDate(month, year).replace(/^([A-Z][a-z]{2})[a-z]+/, '$1');
 }
 
 export function formatDate(month, year) {
@@ -368,6 +393,31 @@ import {
   DEFAULT_SETTINGS, SETTINGS_META, loadSettings, saveSettings,
 } from './settings.js';
 
+// ---------- phone layout ----------
+
+// Below this width (or on any coarse pointer, a phone or tablet) the HUD
+// switches to its phone layout: one compact top bar, the tools in a sheet
+// at the bottom, the panels as sheets. The CSS media query uses the same
+// number (styles/main.css, PHONE_BREAKPOINT); the tests pin both.
+export const PHONE_BREAKPOINT = 760;
+
+// True when the HUD should use the phone layout for a viewport. Narrow
+// screens always do; wide ones only when the pointer is coarse (a finger,
+// so the desktop's small targets would not work). Pure, so it is tested
+// without a browser.
+export function phoneLayout(width, height, coarse = false) {
+  const w = Number(width) || 0;
+  const h = Number(height) || 0;
+  if (w <= 0 || h <= 0) return false;
+  if (w <= PHONE_BREAKPOINT || h <= 500) return true;
+  return !!coarse;
+}
+
+// The sheets a phone can open over the tool sheet. 'stats' is the small
+// dropdown under the top bar; the others are bottom sheets. Only one is
+// open at a time.
+export const PHONE_SHEETS = Object.freeze(['stats', 'city', 'info']);
+
 export class Hud {
   constructor(root, game, bus) {
     this.root = root;
@@ -410,14 +460,20 @@ export class Hud {
       happiness: q('.js-happy'), power: q('.js-power'), water: q('.js-water'),
       date: q('.js-date'), speed: q('.js-speed'),
       toolbar: q('.js-toolbar'),
-      info: q('.hud-info'), infoBody: q('.js-info-body'),
+      info: q('#hud-sheet-info'), infoBody: q('.js-info-body'),
       budget: q('.js-budget'), notes: q('.js-notes'), toasts: q('.js-toasts'),
       problems: q('.js-problems'), problemsList: q('.js-problems-list'),
       views: q('.js-views'), legend: q('.js-legend'), coach: q('.js-coach'),
       coachSteps: q('.js-coach-steps'), coachOk: q('.js-coach-ok'),
       gear: q('.js-gear'), settings: q('.js-settings'), settingsBody: q('.js-settings-body'),
       settingsReset: q('.js-settings-reset'), settingsClose: q('.js-settings-close'),
+      // Phone layout: the sheets and their buttons (see openSheet).
+      sheets: { stats: q('#hud-sheet-stats'), city: q('#hud-sheet-city'), info: q('#hud-sheet-info') },
+      sheetBtns: { stats: q('.js-sheet-stats'), city: q('.js-sheet-city'), info: q('.js-sheet-info') },
+      backdrop: q('.js-backdrop'), sheetClose: [...hud.querySelectorAll('.js-sheet-close')],
+      stats: q('.hud-stats'),
     };
+    this.sheet = null; // the open phone sheet (null when none)
 
     this._buildToolbar();
     this._buildSpeed();
@@ -426,7 +482,11 @@ export class Hud {
     this.applySettings();
     this._buildViews();
     this._buildCoach();
+    this._bindSheets();
     this._bindKeys();
+    this._syncPhone(true);
+    window.addEventListener('resize', this._onResize);
+    this._offs.push(() => window.removeEventListener('resize', this._onResize));
 
     this.bus.on('alert', (a) => this.notify(a?.text ?? String(a), a?.level || 'info'));
     this.bus.on('toast', (t) => this.toast(String(t?.text ?? t ?? ''), t?.level || 'info'));
@@ -460,39 +520,53 @@ export class Hud {
           <div class="hud-stat" title="City treasury"><span class="hud-k">Funds</span><span class="hud-v js-funds">—</span></div>
           <button class="hud-btn hud-loan js-loan" type="button" disabled>Loan</button>
           <div class="hud-stat" title="Residents"><span class="hud-k">Population</span><span class="hud-v js-pop">—</span></div>
+        </div>
+        <div class="hud-statsheet js-sheet" id="hud-sheet-stats" data-sheet="stats" role="dialog" aria-label="City statistics" hidden>
           <div class="hud-stat" title="Jobs filled"><span class="hud-k">Jobs</span><span class="hud-v js-jobs">—</span></div>
           <div class="hud-stat" title="Average happiness"><span class="hud-k">Happiness</span><span class="hud-v js-happy">—</span></div>
           <div class="hud-stat" title="Power demand / supply (MW)"><span class="hud-k">Power</span><span class="hud-v js-power">—</span></div>
           <div class="hud-stat" title="Water demand / supply"><span class="hud-k">Water</span><span class="hud-v js-water">—</span></div>
+          <p class="hud-statsheet-note">A loan is offered when funds run low.</p>
         </div>
         <div class="hud-clock">
-          <span class="hud-date js-date">—</span>
+          <span class="hud-date js-date"><span class="hud-date-long">—</span><span class="hud-date-short" aria-hidden="true">—</span></span>
           <div class="hud-speed js-speed" role="group" aria-label="Game speed"></div>
+          <button class="hud-btn hud-phone-btn js-sheet-stats" type="button" title="Jobs, happiness, power and water" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-stats">▾</button>
           <button class="hud-btn hud-gear js-gear" type="button" title="Settings" aria-haspopup="dialog" aria-expanded="false">⚙️</button>
           <a class="hud-btn hud-github" href="https://github.com/huksley/hexapolis" target="_blank" rel="noopener noreferrer" aria-label="Hexapolis on GitHub" title="Hexapolis on GitHub"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg></a>
         </div>
       </header>
-      <nav class="hud-toolbar js-toolbar" aria-label="Build tools"></nav>
-      <aside class="hud-right">
-        <section class="hud-panel hud-problems js-problems" hidden aria-label="Problems">
-          <h3>Problems</h3>
-          <ul class="js-problems-list"></ul>
-        </section>
-        <section class="hud-panel hud-budget">
-          <h3>Last month</h3>
-          <div class="js-budget"></div>
-        </section>
-        <section class="hud-panel hud-notes">
-          <h3>Notifications</h3>
-          <ul class="js-notes"></ul>
-        </section>
-      </aside>
-      <section class="hud-panel hud-info">
-        <h3>Tile info</h3>
+      <div class="hud-quick" role="group" aria-label="City and tile info">
+        <button class="hud-btn hud-phone-btn js-sheet-city" type="button" title="Problems, last month and notifications" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-city">City</button>
+        <button class="hud-btn hud-phone-btn js-sheet-info" type="button" title="Tile info" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-info">Info</button>
+      </div>
+      <div class="hud-backdrop js-backdrop" hidden></div>
+      <div class="hud-bottombar">
+        <section class="hud-legend js-legend" hidden aria-live="polite"></section>
+        <nav class="hud-toolbar js-toolbar" aria-label="Build tools"></nav>
+        <div class="hud-views js-views" role="group" aria-label="Data views"></div>
+      </div>
+      <section class="hud-sheet js-sheet" id="hud-sheet-city" data-sheet="city" role="dialog" aria-label="City: problems, last month, notifications" hidden>
+        <header class="hud-sheet-head"><h3>City</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city sheet">✕</button></header>
+        <div class="hud-sheet-body">
+          <section class="hud-panel hud-problems js-problems" hidden aria-label="Problems">
+            <h3>Problems</h3>
+            <ul class="js-problems-list"></ul>
+          </section>
+          <section class="hud-panel hud-budget">
+            <h3>Last month</h3>
+            <div class="js-budget"></div>
+          </section>
+          <section class="hud-panel hud-notes">
+            <h3>Notifications</h3>
+            <ul class="js-notes"></ul>
+          </section>
+        </div>
+      </section>
+      <section class="hud-sheet js-sheet hud-info" id="hud-sheet-info" data-sheet="info" role="dialog" aria-label="Tile info">
+        <header class="hud-sheet-head"><h3>Tile info</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the tile info">✕</button></header>
         <div class="js-info-body"></div>
       </section>
-      <div class="hud-views js-views" role="group" aria-label="Data views"></div>
-      <section class="hud-legend js-legend" hidden aria-live="polite"></section>
       <section class="hud-settings js-settings" role="dialog" aria-label="Settings" hidden>
         <h3>
           <span>Settings</span>
@@ -526,9 +600,10 @@ export class Hud {
         b.type = 'button';
         b.className = 'hud-tool';
         b.dataset.tool = t.id;
-        b.innerHTML = `<span class="hud-tool-icon" aria-hidden="true"></span><span class="hud-tool-label"></span><span class="hud-tool-key" aria-hidden="true"></span>`;
+        b.innerHTML = `<span class="hud-tool-icon" aria-hidden="true"></span><span class="hud-tool-label"></span><span class="hud-tool-label hud-tool-label-phone" aria-hidden="true"></span><span class="hud-tool-key" aria-hidden="true"></span>`;
         b.querySelector('.hud-tool-icon').textContent = t.icon;
-        b.querySelector('.hud-tool-label').textContent = t.label;
+        b.querySelector('.hud-tool-label:not(.hud-tool-label-phone)').textContent = t.label;
+        b.querySelector('.hud-tool-label-phone').textContent = phoneLabel(t);
         if (t.key) b.querySelector('.hud-tool-key').textContent = t.key;
         else b.querySelector('.hud-tool-key').remove();
         // The road tool builds bridges too: dragged straight across water it
@@ -698,6 +773,92 @@ export class Hud {
     this.bus.emit('tool', { tool: toolId });
   }
 
+  // ---------- phone layout ----------
+
+  // The viewport decides: narrow or coarse-pointer screens get the phone
+  // layout (body.is-phone). One switch, so the CSS and the tests agree; a
+  // forced class (headless shots, a player's preference) wins over the
+  // viewport until it is removed again.
+  _onResize = () => {
+    this._syncPhone();
+  };
+
+  _syncPhone(force = false) {
+    if (typeof window === 'undefined' || !document.body) return;
+    const coarse = !!(window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+    const on = document.body.classList.contains('is-phone')
+      ? true // already forced (a shot script or a test set it): keep it
+      : phoneLayout(window.innerWidth, window.innerHeight, coarse);
+    if (!force && this._phone === on) return;
+    this._phone = on;
+    document.body.classList.toggle('is-phone', on);
+    if (!on) this.closeSheet();
+    // Desktop shows the tile info where it always was (bottom right) and
+    // the city panels in the right column; the phone hides them until
+    // their sheet opens.
+    for (const name of ['city', 'info']) {
+      const panel = this.ui.sheets[name];
+      if (panel) panel.hidden = on && this.sheet !== name;
+    }
+    this.el.setAttribute('data-phone', on ? 'true' : 'false');
+  }
+
+  // True while the HUD is in its phone layout.
+  get isPhone() {
+    return !!this._phone;
+  }
+
+  // Open one phone sheet ('stats', 'city' or 'info'); any other open sheet
+  // closes first. Opening the sheet that is already open closes it.
+  openSheet(name) {
+    if (!PHONE_SHEETS.includes(name)) return false;
+    if (this.sheet === name) return this.closeSheet(), true;
+    this.closeSheet();
+    const panel = this.ui.sheets[name];
+    if (!panel) return false;
+    this.sheet = name;
+    panel.hidden = false;
+    this.ui.sheetBtns[name]?.classList.add('is-active');
+    this.ui.sheetBtns[name]?.setAttribute('aria-expanded', 'true');
+    // A dimmed backdrop closes the sheet on tap; the bottom sheets sit
+    // over the tool sheet, the stats dropdown covers the City/Info pills.
+    this.ui.backdrop.hidden = false;
+    if (name !== 'stats') document.body.classList.add('has-sheet');
+    else document.body.classList.add('has-stats-sheet');
+    return true;
+  }
+
+  closeSheet() {
+    const name = this.sheet;
+    if (!name) return;
+    this.sheet = null;
+    const panel = this.ui.sheets[name];
+    if (panel) panel.hidden = true;
+    this.ui.sheetBtns[name]?.classList.remove('is-active');
+    this.ui.sheetBtns[name]?.setAttribute('aria-expanded', 'false');
+    this.ui.backdrop.hidden = true;
+    document.body.classList.remove('has-sheet', 'has-stats-sheet');
+  }
+
+  toggleSheet(name) {
+    return this.sheet === name ? this.closeSheet() : this.openSheet(name);
+  }
+
+  _bindSheets() {
+    for (const name of PHONE_SHEETS) {
+      const b = this.ui.sheetBtns[name];
+      if (!b) continue;
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => this.toggleSheet(name));
+    }
+    // Close buttons and the dimmed backdrop close whichever sheet is open.
+    for (const b of this.ui.sheetClose) {
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => this.closeSheet());
+    }
+    this.ui.backdrop.addEventListener('click', () => this.closeSheet());
+  }
+
   // ---------- data views ----------
 
   _scene() {
@@ -792,7 +953,12 @@ export class Hud {
     this._set('happy', s.happiness, () => { this.ui.happiness.textContent = formatPercent(s.happiness); });
     this._set('power', [s.powerDemand, s.powerSupply].join('/'), () => { this.ui.power.textContent = formatSupply(s.powerDemand, s.powerSupply) + ' MW'; });
     this._set('water', [s.waterDemand, s.waterSupply].join('/'), () => { this.ui.water.textContent = formatSupply(s.waterDemand, s.waterSupply); });
-    this._set('date', formatDate(s.month, s.year), () => { this.ui.date.textContent = formatDate(s.month, s.year); });
+    this._set('date', formatDate(s.month, s.year), () => {
+      const long = formatDate(s.month, s.year);
+      this.ui.date.querySelector('.hud-date-long').textContent = long;
+      this.ui.date.querySelector('.hud-date-short').textContent = formatShortDate(s.month, s.year);
+      this.ui.date.setAttribute('aria-label', long);
+    });
     const speed = this.game.speed | 0;
     if (this.cache.get('speed') !== speed) {
       this.cache.set('speed', speed);
@@ -801,6 +967,7 @@ export class Hud {
         b.classList.toggle('is-active', on);
         b.setAttribute('aria-pressed', on ? 'true' : 'false');
       }
+      this._syncSpeedLabel(speed);
     }
     // Power/water shortage tinting.
     this._shortage('power', s.powerDemand, s.powerSupply);
@@ -820,6 +987,17 @@ export class Hud {
     this.cache.set(key, value);
     write();
     return true;
+  }
+
+  // The phone shows one speed button; it carries the current speed's label
+  // ("1x", "2x", "3x"; "1x" while paused, the speed play resumes at).
+  _syncSpeedLabel(speed) {
+    const b = this.ui.speed.querySelector('[data-speed="1"]');
+    if (!b) return;
+    const n = speed >= 1 ? speed : 1;
+    const label = SPEEDS[n].label;
+    if (b.textContent !== label) b.textContent = label;
+    b.title = this.isPhone ? `Speed ${label} — tap for ${SPEEDS[n >= 3 ? 1 : n + 1].label}` : SPEEDS[1].title;
   }
 
   _shortage(kind, demand, supply) {
@@ -842,6 +1020,12 @@ export class Hud {
   // from the pause button); any other button simply selects that speed.
   _clickSpeed(n) {
     const current = this.game.speed | 0;
+    // On the phone only the pause button and one speed button fit in the
+    // bar: that button cycles 1x -> 2x -> 3x -> 1x.
+    if (this.isPhone && n === 1) {
+      const next = current >= 3 ? 1 : current + 1;
+      return this._setSpeed(next);
+    }
     if (n !== 0 && n === current) this._togglePause();
     else if (n === 0 && current === 0) this._setSpeed(this.cache.get('lastSpeed') || 1);
     else this._setSpeed(n);
@@ -1044,11 +1228,14 @@ export class Hud {
         e.__claimed = true;
         this._togglePause();
       } else if (k === 'Escape') {
-        // Back to the normal view, or close the settings sheet. The scene
-        // also listens for Escape (deselect) and does not claim it, so both
-        // happen; the HUD only acts when a data view is showing and never
-        // inside a text input.
-        if (!this.ui.settings.hidden) {
+        // Close an open phone sheet, the settings sheet, or go back to the
+        // normal view. The scene also listens for Escape (deselect) and does
+        // not claim it, so both happen; the HUD only acts when it has
+        // something to close and never inside a text input.
+        if (this.sheet) {
+          e.__claimed = true;
+          this.closeSheet();
+        } else if (!this.ui.settings.hidden) {
           e.__claimed = true;
           this._showSettings(false);
         } else if (this.view && this.view !== 'none') {
