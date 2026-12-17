@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { bundle, resolveImport } from '../tools/build.js';
+import { bundle, resolveImport, buildPage, plausibleTag } from '../tools/build.js';
 import { resolve, dirname } from 'node:path';
 
 // The bundler turns the game's ES modules into one classic script. These
@@ -59,4 +59,39 @@ test('every imported name exists in the module it comes from', () => {
     for (const imp of mod.imports) check(imp.from, imp.names);
     for (const re of mod.reexports) check(re.from, re.names);
   }
+});
+
+test('analytics: no tracker unless PLAUSIBLE_URL is set at build time', async () => {
+  // The page as built without the setting: unchanged, nothing from outside.
+  const plain = await buildPage({});
+  assert.ok(!/collecte\.js/.test(plain), 'no tracker script');
+  assert.ok(!/data-domain/.test(plain), 'no data-domain');
+  assert.ok(plain.includes('<script src="app.js" defer></script>'), 'the game script is there');
+  assert.equal(plausibleTag({}), null);
+  assert.equal(plausibleTag({ PLAUSIBLE_URL: '' }), null, 'an empty setting is off');
+  assert.equal(plausibleTag({ APP_URL: 'https://hexapolis.example.com' }), null, 'APP_URL alone does nothing');
+});
+
+test('analytics: with PLAUSIBLE_URL the built page loads the collector for the APP_URL hostname', async () => {
+  const html = await buildPage({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'https://hexapolis.example.com/play?x=1' });
+  // The tag comes before the game's script, as in index.html's order.
+  const at = html.indexOf('<script defer data-domain="hexapolis.example.com" src="https://stats.example.com/js/collecte.js"></script>');
+  assert.ok(at >= 0, 'the tracker tag');
+  assert.ok(at < html.indexOf('<script src="app.js" defer></script>'), 'loaded with the page, before the game script');
+  // A path in the setting is ignored for the script (the collector lives at
+  // the host's root), and a port in APP_URL is dropped from the hostname.
+  const other = plausibleTag({ PLAUSIBLE_URL: 'https://stats.example.com/some/path/', APP_URL: 'https://city.example.org:8443/' });
+  assert.equal(other, '<script defer data-domain="city.example.org" src="https://stats.example.com/js/collecte.js"></script>');
+  // Hostnames and URLs with characters that matter in HTML are escaped.
+  const odd = plausibleTag({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'https://x"y.example.com' });
+  assert.ok(odd.includes('data-domain="x&quot;y.example.com"'), odd);
+});
+
+test('analytics: a setting that would count nothing stops the build with a reason', () => {
+  const bad = (env, re) => assert.throws(() => plausibleTag(env), re);
+  bad({ PLAUSIBLE_URL: 'not a url', APP_URL: 'https://x.example' }, /PLAUSIBLE_URL is not a URL/);
+  bad({ PLAUSIBLE_URL: 'ftp://stats.example.com', APP_URL: 'https://x.example' }, /http\(s\)/);
+  bad({ PLAUSIBLE_URL: 'https://stats.example.com' }, /APP_URL is not/);
+  bad({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'nope' }, /APP_URL is not a URL/);
+  bad({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'file:///tmp/x.html' }, /no hostname/);
 });

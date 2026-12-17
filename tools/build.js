@@ -14,6 +14,12 @@
 //      generated in code, and the page loads nothing from outside.
 // Every path in dist/ is relative, so the folder can be served from any
 // directory, or opened directly (file://dist/index.html).
+//
+// Analytics (optional): with PLAUSIBLE_URL set at build time the page gets
+// the tracker's script tag, pointing at <PLAUSIBLE_URL>/js/collecte.js and
+// reporting the hostname of APP_URL as its data-domain. Without
+// PLAUSIBLE_URL the page is written unchanged and loads nothing from
+// outside. The dev page (npm start) never carries the tracker.
 import { readFile, writeFile, mkdir, rm, readdir, stat } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -189,6 +195,46 @@ async function walk(dir) {
 return out;
 }
 
+// The tracker's script tag for the built page, or null when analytics is
+// off (no PLAUSIBLE_URL). The script is loaded from PLAUSIBLE_URL (the
+// scheme and host of the collector, e.g. https://stats.example.com) at
+// its /js/collecte.js path, and reports the hostname of APP_URL. A value
+// that is not a URL, or a missing APP_URL, throws: the build stops rather
+// than write a tag that would silently count nothing.
+export function plausibleTag(env = process.env) {
+  const base = env.PLAUSIBLE_URL;
+  if (!base) return null;
+  let script;
+  try {
+    script = new URL('/js/collecte.js', base).toString();
+  } catch {
+    throw new Error(`PLAUSIBLE_URL is not a URL: ${base}`);
+  }
+  if (!/^https?:$/.test(new URL(script).protocol)) throw new Error(`PLAUSIBLE_URL must be http(s): ${base}`);
+  if (!env.APP_URL) throw new Error('PLAUSIBLE_URL is set but APP_URL is not: the tracker needs the site hostname (data-domain)');
+  let domain;
+  try {
+    domain = new URL(env.APP_URL).hostname;
+  } catch {
+    throw new Error(`APP_URL is not a URL: ${env.APP_URL}`);
+  }
+  if (!domain) throw new Error(`APP_URL has no hostname: ${env.APP_URL}`);
+  const attr = (v) => v.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+  return `<script defer data-domain="${attr(domain)}" src="${attr(script)}"></script>`;
+}
+
+// The page for dist/: index.html with the bundle's script tag in place of
+// the module tag, and the tracker's tag before it when analytics is on.
+export async function buildPage(env = process.env) {
+  let html = await readFile(join(root, 'index.html'), 'utf8');
+  const tag = /<script type="module" src="src\/main\.js"><\/script>/;
+  if (!tag.test(html)) fail('index.html: module script tag not found');
+  const tracker = plausibleTag(env);
+  html = html.replace(tag, `${tracker ? tracker + '\n  ' : ''}<script src="app.js" defer></script>`);
+  if (/src="src\//.test(html) || /href="(?!data:)/.test(html.replace(/href="styles\/main.css"/, ''))) fail('index.html: unexpected external reference');
+  return html;
+}
+
 async function main() {
   const { code, order } = await bundle();
   await rm(dist, { recursive: true, force: true });
@@ -217,13 +263,9 @@ __req(${JSON.stringify(modKey(join(root, ENTRY)))});
 `;
   await writeFile(join(dist, 'app.js'), final);
 
-  // The page: the same document, pointing at the bundle.
-  let html = await readFile(join(root, 'index.html'), 'utf8');
-  const tag = /<script type="module" src="src\/main\.js"><\/script>/;
-  if (!tag.test(html)) fail('index.html: module script tag not found');
-  html = html.replace(tag, '<script src="app.js" defer></script>');
-  if (/src="src\//.test(html) || /href="(?!data:)/.test(html.replace(/href="styles\/main.css"/, ''))) fail('index.html: unexpected external reference');
-  await writeFile(join(dist, 'index.html'), html);
+  // The page: the same document, pointing at the bundle (and at the
+  // tracker's script when PLAUSIBLE_URL is set).
+  await writeFile(join(dist, 'index.html'), await buildPage());
 
   // The stylesheet.
   await mkdir(join(dist, 'styles'), { recursive: true });

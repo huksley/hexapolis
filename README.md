@@ -28,6 +28,20 @@ anywhere (GitHub Pages, nginx, `python3 -m http.server -d dist`) or open
 `dist/index.html` directly. `npm run smoke:build` builds it and runs the
 headless check on the built copy.
 
+**Analytics (optional).** The page loads nothing from outside unless you
+ask for it. To add a Plausible tracker to the built page, set two
+variables when you build:
+
+```
+PLAUSIBLE_URL=https://stats.example.com APP_URL=https://your-site.example npm run build
+```
+
+`dist/index.html` then carries
+`<script defer data-domain="your-site.example" src="https://stats.example.com/js/collecte.js"></script>`
+before the game's script. Without `PLAUSIBLE_URL` nothing is added, and
+the dev page (`npm start`) never carries the tracker. A value that is not
+a web address stops the build with the reason.
+
 ## Play
 
 You start with a small village core: a road, a few zoned lots, a wind
