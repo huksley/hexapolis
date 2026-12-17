@@ -1197,3 +1197,19 @@ test('the water view marks a dry zoned lot in the brick colour', (t) => {
   const brick = ctx.calls.filter((k) => k[0] === 'fillStyle' && k[1] === PALETTE_C.brick);
   assert.equal(brick.length, 1, 'one lot marked as uncovered');
 });
+
+test('lot markers draw palette colours only (badge, tail, glyph)', async () => {
+  const { drawLotMarker, LOT_MARKER_REASONS } = await import('../src/render/lowpoly.js');
+  const { PALETTE_COLORS, isAllowedColor } = await import('../src/render/palette.js');
+  const { shade } = await import('../src/render/lowpoly.js');
+  const colours = new Set();
+  const ctx = {
+    set fillStyle(v) { colours.add(v); }, get fillStyle() { return ''; },
+    save() {}, restore() {}, clip() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {},
+    arc() {}, arcTo() {}, quadraticCurveTo() {}, fillRect() {}, fill() {},
+  };
+  for (const reason of LOT_MARKER_REASONS) drawLotMarker(ctx, 100, 100, reason);
+  const isShade = (c) => [...PALETTE_COLORS].some((p) => { const a = parseInt(c.slice(1), 16), b = parseInt(p.slice(1), 16); return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255)) + Math.abs((a & 255) - (b & 255)) < 4 || c === shade(p, 0.78) || c === shade(p, 0.8) || c === shade(p, 1.12); });
+  for (const c of colours) assert.ok(isAllowedColor(c) || isShade(c), c);
+  assert.ok(colours.size >= 6, 'badge tones and glyphs');
+});
