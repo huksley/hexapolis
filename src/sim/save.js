@@ -49,6 +49,8 @@ export function serializeCity(city) {
   out.power = { ...city.power };
   out.waterSupply = { ...city.waterSupply };
   out.services = { ...city.services };
+  // The loan being repaid, or null when there is none.
+  out.loan = city.loan && typeof city.loan === 'object' ? { ...city.loan } : null;
   out.stats = { history: (city.stats.history || []).slice(-24) };
   if (typeof city.rng?.state === 'function') out.rngState = city.rng.state();
   return out;
@@ -80,6 +82,18 @@ export function applySave(city, data) {
   if (data.power) city.power = { ...data.power };
   if (data.waterSupply) city.waterSupply = { ...data.waterSupply };
   if (data.services) city.services = { ...data.services };
+  // A save from before loans has no loan: the city owes nothing.
+  city.loan = null;
+  if (data.loan && typeof data.loan === 'object') {
+    const left = Number(data.loan.left), months = Number(data.loan.months);
+    if (left > 0 && months > 0) {
+      city.loan = {
+        principal: Number.isFinite(Number(data.loan.principal)) ? Number(data.loan.principal) : left,
+        left: Math.round(left),
+        months: Math.trunc(months),
+      };
+    }
+  }
   city.stats = { history: Array.isArray(data.stats?.history) ? data.stats.history : [] };
   if (typeof data.rngState === 'number' && typeof city.rng?.setState === 'function') city.rng.setState(data.rngState);
   return city;
