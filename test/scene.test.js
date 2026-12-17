@@ -859,15 +859,31 @@ test('render() draws the world with a smooth, anti-aliased camera transform (no 
   assert.equal(scene.camera.x, cx + 2, 'two world units');
 });
 
-test('tileLine matches the 8-connected line between two tiles', (t) => {
+test('tileLine follows a drag at an angle through corner tiles, so every tile shares an edge with the next', () => {
+  // Straight drags are one tile wide.
   assert.deepEqual(tileLine(0, 0, 3, 0), [[0, 0], [1, 0], [2, 0], [3, 0]]);
   assert.deepEqual(tileLine(2, 2, 2, 5), [[2, 2], [2, 3], [2, 4], [2, 5]]);
-  assert.deepEqual(tileLine(0, 0, 3, 3), [[0, 0], [1, 1], [2, 2], [3, 3]]);
   assert.deepEqual(tileLine(1, 1, 1, 1), [[1, 1]]);
-  const l = tileLine(0, 0, 6, 2);
-  assert.equal(l.length, 7);
-  for (let i = 1; i < l.length; i++) {
-    assert.ok(Math.abs(l[i][0] - l[i - 1][0]) <= 1 && Math.abs(l[i][1] - l[i - 1][1]) <= 1);
+  // A diagonal drag does not jump corner to corner (which traffic and
+  // water cannot follow): it steps through one of the two tiles between,
+  // so the road is a staircase that connects at every step.
+  const diag = tileLine(0, 0, 3, 3);
+  assert.equal(diag.length, 7, 'four tiles on the diagonal and three corner tiles');
+  for (let i = 1; i < diag.length; i++) {
+    assert.equal(Math.abs(diag[i][0] - diag[i - 1][0]) + Math.abs(diag[i][1] - diag[i - 1][1]), 1, `step ${i} shares an edge`);
+  }
+  assert.deepEqual(diag.filter(([x, y]) => x === y), [[0, 0], [1, 1], [2, 2], [3, 3]], 'the diagonal tiles are all there');
+  assert.ok(diag.some(([x, y]) => x !== y), 'and corner tiles between them');
+  // Shallow angles and drags that go back and up connect the same way.
+  for (const [x0, y0, x1, y1] of [[0, 0, 6, 2], [6, 2, 0, 0], [0, 5, 3, 0], [5, 5, 1, 2], [0, 0, 1, 4]]) {
+    const l = tileLine(x0, y0, x1, y1);
+    assert.deepEqual(l[0], [x0, y0], `${x0},${y0} -> ${x1},${y1}: starts at the drag start`);
+    assert.deepEqual(l[l.length - 1], [x1, y1], 'and ends at its end');
+    for (let i = 1; i < l.length; i++) {
+      assert.equal(Math.abs(l[i][0] - l[i - 1][0]) + Math.abs(l[i][1] - l[i - 1][1]), 1, `${x0},${y0} -> ${x1},${y1}: step ${i} shares an edge`);
+    }
+    // No tile twice.
+    assert.equal(new Set(l.map(([x, y]) => y * 100 + x)).size, l.length, 'no tile twice');
   }
 });
 

@@ -69,6 +69,7 @@ export const GROWTH = Object.freeze({
   RAZE_AFTER_DAYS: 20,          // abandoned days before the ruin is demolished
 });
 export const WATER_PER_TOWER = 60;     // water units supplied by one water tower
+export const WATER_REACH = 2;         // tiles from a live pipe that get water (both sides of a street)
 
 // Multi-tile houses. A new house takes 1x1, 2x1 (either way round) or 2x2
 // zoned tiles; which one is drawn from these shares, interpolated between
@@ -665,18 +666,31 @@ function floodWater(city, tower, radius, live) {
       queue.push(ni);
     }
   }
-  // Tiles next to a live pipe are served too: roads, zoned lots and the
-  // built lots (whose zoning was cleared when the building appeared). Pipe
-  // tiles are left alone here: they are live only through the flood, so a
-  // pipe beyond the tower's reach stays dry.
-  for (const i of frontier) {
-    const x = i % MAP_W, y = (i - x) / MAP_W;
-    for (const [dx, dy] of NEIGHBOURS) {
-      const nx = x + dx, ny = y + dy;
-      if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
-      const ni = ny * MAP_W + nx;
-      if (!live[ni] && !city.water[ni] && city.terrain[ni] !== TILE.WATER) live[ni] = 1;
+  // Tiles within WATER_REACH of a live pipe are served too: roads, zoned
+  // lots and the built lots (whose zoning was cleared when the building
+  // appeared). Two tiles, so a pipe under a street waters the lots on
+  // both sides of it, which is what a player expects; with one, the far
+  // side of every street stayed dry for no visible reason. Pipe tiles are
+  // left alone here: they are live only through the flood, so a pipe
+  // beyond the tower's reach stays dry. Water spreads around a corner of
+  // the reach but never onto water terrain.
+  const near = frontier.map((i) => i);
+  for (let step = 1; step <= WATER_REACH; step++) {
+    const next = [];
+    for (const i of near) {
+      const x = i % MAP_W, y = (i - x) / MAP_W;
+      for (const [dx, dy] of NEIGHBOURS) {
+        const nx = x + dx, ny = y + dy;
+        if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
+        const ni = ny * MAP_W + nx;
+        if (live[ni] || city.water[ni] || city.terrain[ni] === TILE.WATER) continue;
+        live[ni] = 1;
+        next.push(ni);
+      }
     }
+    if (!next.length) break;
+    near.length = 0;
+    near.push(...next);
   }
 }
 function weightOf(b) { return residentsOf(b) + (BUILDINGS[b.type]?.jobs || 0) * unitsOf(b); }
@@ -920,7 +934,29 @@ function computeHappiness(city) {
 //   { kind: 'grown' | 'levelup' | 'abandoned' | 'demolished', b, type, x, y }
 //   { kind: 'era', b, type, x, y, era }   a zone building moved to a new era
 
-function roadAccess(city, x, y, w, h) {
+// Why a zoned, empty lot is not growing, for the marker over it and the
+// tile info panel. One of:
+//   'road'    no road tile touches the lot
+//   'power'   no power plant reaches it (or the city has no spare power)
+//   'water'   no powered water tower reaches it through pipes, or no spare water
+//   'demand'  everything is there; the zone is simply not in demand now
+//   null      the lot can grow (or is not an empty zoned lot)
+// The order is the order a player fixes them in: road, then power, then
+// water. The sim's own growth draw uses the same grids, so what this
+// reports is what stopped the growth.
+export function lotProblem(city, x, y) {
+  if (!inBounds(x, y)) return null;
+  const i = y * MAP_W + x;
+  if (!city.zone[i] || city.footprint[i]) return null;
+  if (city.terrain[i] === TILE.WATER || city.road[i]) return null;
+  if (!roadAccess(city, x, y, 1, 1)) return 'road';
+  if (!city.powerCover[i] || city.power.supply - city.power.demand < 1) return 'power';
+  if (!city.waterLive[i] || city.waterSupply.supply - city.waterSupply.demand < 1) return 'water';
+  if (demandFactors(city)[city.zone[i]] < 0.2) return 'demand';
+  return null;
+}
+
+export function roadAccess(city, x, y, w, h) {
   for (let ty = y - 1; ty <= y + h; ty++) {
     for (let tx = x - 1; tx <= x + w; tx++) {
       const edge = tx < x || tx >= x + w || ty < y || ty >= y + h;

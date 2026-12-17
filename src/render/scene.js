@@ -88,6 +88,7 @@ import * as draw from './draw.js';
 import { fillDiamond, bridgeLift, bridgePitch } from './tiles.js';
 import { C } from './palette.js';
 import * as cityMod from '../sim/city.js';
+import { lineTiles } from '../sim/game.js';
 import {
   isoToScreen, screenToIso, TILE_W, TILE_H, MAP_W, MAP_H, TILE, TOOLS, toolForKey, BUILDINGS, ZONE_COLOR, TICKS_PER_DAY,
 } from '../sim/core.js';
@@ -158,22 +159,11 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const clampRange = (v, lo, hi) => (lo > hi ? (lo + hi) / 2 : clamp(v, lo, hi));
 const inMap = (x, y) => x >= 0 && y >= 0 && x < MAP_W && y < MAP_H;
 
-// All tiles on the 8-connected Bresenham line from (x0,y0) to (x1,y1),
-// inclusive. Used for the road preview; the sim draws the actual road.
+// All tiles a line tool covers from (x0,y0) to (x1,y1), inclusive: the
+// same connected line the sim builds (game.js lineTiles), so the preview
+// shows every tile the road or pipe will occupy, corner tiles included.
 export function tileLine(x0, y0, x1, y1) {
-  const pts = [];
-  let x = x0, y = y0;
-  const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
-  let err = dx + dy;
-  for (;;) {
-    pts.push([x, y]);
-    if (x === x1 && y === y1) break;
-    const e2 = 2 * err;
-    if (e2 >= dy) { err += dy; x += sx; }
-    if (e2 <= dx) { err += dx; y += sy; }
-  }
-  return pts;
+  return lineTiles(x0, y0, x1, y1).map(([x, y]) => [x, y]);
 }
 
 function isTextInput(el) {

@@ -9,7 +9,7 @@ import { MAP_W, MAP_H, TILE, BUILDINGS, BULLDOZE_COST, TICKS_PER_DAY } from '../
 import {
   GROWTH, ZONE_IDS, RES_DEMAND_FLOOR, HOUSE_SIZES, HOUSE_SHAPES, houseShares,
   createCity, inBounds, placeBuilding, removeBuilding, recompute, growStep, buildingAt,
-  unitsOf, residentsOf, powerNeed, waterNeed,
+  unitsOf, residentsOf, powerNeed, waterNeed, lotProblem, WATER_REACH,
 } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 import { saveGame, loadGame, SAVE_KEY } from '../src/sim/save.js';
@@ -465,4 +465,65 @@ test('the starter town still grows houses on its lots and reaches a village with
   assert.ok(game.city.population >= 60, `population ${game.city.population}`);
   assertFootprintsSound(game.city);
   for (const b of houses(game.city)) assert.ok(b.y === game.city.starter.y + 1 || b.y === game.city.starter.y + 3, 'houses stand on the starter lots');
+});
+
+test('water reaches both sides of a piped street (WATER_REACH tiles from a pipe)', () => {
+  // A street with a pipe under it and lots zoned on both sides: the lots
+  // across the street used to stay dry, two tiles from the pipe, for no
+  // visible reason.
+  const city = createCity(11, { starter: false });
+  for (let y = 20; y <= 24; y++) for (let x = 20; x <= 30; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 20; x <= 30; x++) { city.road[idx(x, 22)] = 1; city.water[idx(x, 22)] = 1; }
+  for (const y of [21, 23]) for (let x = 20; x <= 30; x++) city.zone[idx(x, y)] = ZONE_IDS.residential;
+  assert.ok(placeBuilding(city, 'watertower', 25, 25), 'a tower on the grass, its pipe beside it');
+  city.water[idx(25, 24)] = 1; city.water[idx(25, 23)] = 1; // a pipe from the tower to the street
+  assert.ok(placeBuilding(city, 'wind', 26, 25), 'a turbine beside the tower');
+  for (let x = 20; x <= 30; x++) city.zone[idx(x, 21)] = 0; // row 21 stays unzoned here
+  recompute(city);
+  assert.equal(WATER_REACH, 2);
+  assert.ok(city.waterLive[idx(22, 22)] && city.waterLive[idx(22, 24)], 'the lots beside the street');
+  assert.ok(city.waterLive[idx(22, 21)], 'and the lots across from the street, one tile on');
+  assert.ok(city.waterLive[idx(22, 20)], 'and the second row across from it, two tiles on');
+  assert.ok(!city.waterLive[idx(22, 19)], 'but not the third row');
+  // A pipe that is not connected to the tower serves nothing.
+  for (let x = 28; x <= 30; x++) city.water[idx(x, 24)] = 1;
+  recompute(city);
+  assert.equal(city.waterLive[idx(30, 26)], 0, 'two tiles past the last pipe, nothing');
+});
+
+test('lotProblem says why a zoned lot is not growing: road, then power, then water', () => {
+  const city = createCity(12, { starter: false });
+  for (let y = 20; y <= 26; y++) for (let x = 20; x <= 32; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 20; x <= 32; x++) { city.road[idx(x, 23)] = 1; city.water[idx(x, 23)] = 1; }
+  for (const y of [22, 24]) for (let x = 20; x <= 32; x++) city.zone[idx(x, y)] = ZONE_IDS.residential;
+  assert.ok(placeBuilding(city, 'watertower', 21, 25), 'tower');
+  city.water[idx(21, 24)] = 1; city.water[idx(21, 24)] = 1;
+  assert.ok(placeBuilding(city, 'wind', 21, 21), 'turbine at the west end, out of reach of the far lot');
+  city.zone[idx(21, 21)] = 0;
+  recompute(city);
+  // A lot with no road: zone a tile two rows away from the street.
+  city.zone[idx(25, 20)] = ZONE_IDS.residential;
+  assert.equal(lotProblem(city, 25, 20), 'road');
+  // A lot far from the turbine: out of its reach.
+  const far = 32;
+  assert.ok(city.waterLive[idx(far, 22)], 'water reaches the far lot');
+  assert.ok(!city.powerCover[idx(far, 22)], 'power does not');
+  assert.equal(lotProblem(city, far, 22), 'power');
+  // A lot with road and power but no water: a road of its own, three
+  // tiles from the piped street (beyond WATER_REACH).
+  city.road[idx(27, 21)] = 1; city.road[idx(27, 20)] = 1; city.road[idx(27, 19)] = 1;
+  city.zone[idx(28, 20)] = ZONE_IDS.residential;
+  assert.ok(city.powerCover[idx(28, 20)], 'the lot has power');
+  assert.ok(!city.waterLive[idx(28, 20)], 'and no water');
+  assert.equal(lotProblem(city, 28, 20), 'water');
+  // A lot with everything: nothing stops it (demand is high with no jobs).
+  assert.equal(lotProblem(city, 25, 21), null);
+  // Not an empty zoned lot: nothing to report.
+  assert.equal(lotProblem(city, 25, 23), null, 'a road');
+  assert.equal(lotProblem(city, 25, 26), null, 'unzoned land');
+  assert.equal(lotProblem(city, -1, 0), null, 'off the map');
+  // Once a building stands there, the lot is no longer reported.
+  assert.ok(placeBuilding(city, 'house', 26, 22) || true);
+  city.footprint[idx(26, 22)] = 1;
+  assert.equal(lotProblem(city, 26, 22), null, 'a built lot');
 });

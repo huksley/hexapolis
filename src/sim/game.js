@@ -27,21 +27,43 @@ const MAX_RECT = 64 * 64;          // sanity cap on rect/line command sizes
 const ALERT_COOLDOWN_MONTHS = 3;   // the same shortage is not re-announced every month
 const LOW_FUNDS = 1000;
 
-// Bresenham line between two tiles, inclusive, matching the scene's drag
-// preview. Returns the in-bounds [x, y, index] triples.
+// Tiles between two tiles, inclusive, for roads, pipes and zone lines: the
+// scene's drag preview shows the same tiles (scene.js imports this).
+//
+// A drag at an angle must leave a road that traffic and water can follow,
+// and they only move between tiles that share an edge. So a diagonal step
+// does not jump corner to corner: it goes through one of the two tiles
+// between (an L-shaped step), and every tile on the line touches the next
+// along an edge. Straight drags are unchanged. Which corner tile is used
+// alternates along the line so the road looks like a staircase rather
+// than a long run with a hook at the end.
 export function lineTiles(x0, y0, x1, y1) {
   if (![x0, y0, x1, y1].every(Number.isFinite)) return [];
   x0 = Math.trunc(x0); y0 = Math.trunc(y0); x1 = Math.trunc(x1); y1 = Math.trunc(y1);
   const out = [];
+  let x = x0, y = y0;
   const dx = Math.abs(x1 - x0), dy = -Math.abs(y1 - y0);
   const sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
   let err = dx + dy;
-  for (let guard = 0; guard <= MAX_RECT * 2; guard++) {
-    if (x0 >= 0 && y0 >= 0 && x0 < MAP_W && y0 < MAP_H) out.push([x0, y0, y0 * MAP_W + x0]);
-    if (x0 === x1 && y0 === y1) break;
+  let flip = false; // which corner the next diagonal step cuts through
+  for (let guard = 0; guard <= (dx - dy) * 2 + 1; guard++) {
+    const push = (px, py) => {
+      if (px >= 0 && py >= 0 && px < MAP_W && py < MAP_H) out.push([px, py, py * MAP_W + px]);
+    };
+    push(x, y);
+    if (x === x1 && y === y1) break;
     const e2 = 2 * err;
-    if (e2 >= dy) { err += dy; x0 += sx; }
-    if (e2 <= dx) { err += dx; y0 += sy; }
+    const stepX = e2 >= dy, stepY = e2 <= dx;
+    if (stepX && stepY) {
+      // A diagonal step: through the tile on the x leg first or the y leg
+      // first, so the two ends of the step share an edge with it.
+      if (flip) { push(x, y + sy); } else { push(x + sx, y); }
+      flip = !flip;
+      err += dy + dx; x += sx; y += sy;
+    } else {
+      if (stepX) { err += dy; x += sx; }
+      if (stepY) { err += dx; y += sy; }
+    }
   }
   return out;
 }

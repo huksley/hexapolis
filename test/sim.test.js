@@ -1933,3 +1933,52 @@ test('waterfront: a save from before waterSide gets it back on load', () => {
   const back = loaded.buildings.find((b) => b.id === house.id);
   assert.equal(back.waterSide, 'e', 'recomputed from the terrain');
 });
+
+test('a road or pipe dragged at an angle is connected: traffic and water can follow every step', () => {
+  const bus = new EventBus();
+  const game = new Game({ seed: 3, bus, starter: false });
+  const c = game.city;
+  for (let y = 10; y <= 30; y++) for (let x = 10; x <= 30; x++) c.terrain[y * MAP_W + x] = TILE.GRASS;
+  c.funds = 1e6;
+  assert.equal(game.buildRoadLine(12, 12, 18, 15), true);
+  assert.equal(game.layPipeLine(12, 20, 18, 17), true);
+  // Every road tile of the diagonal touches the next one along an edge.
+  const road = [];
+  for (let y = 10; y <= 16; y++) for (let x = 10; x <= 20; x++) if (c.road[y * MAP_W + x]) road.push([x, y]);
+  assert.ok(road.length >= 9, `${road.length} road tiles`);
+  // Walk the road from its start: each tile must have a road neighbour that
+  // is not yet visited (a single connected run, not a row of corners).
+  const seen = new Set(['12,12']);
+  const queue = [[12, 12]];
+  while (queue.length) {
+    const [x, y] = queue.shift();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, k = `${nx},${ny}`;
+      if (seen.has(k) || !c.road[ny * MAP_W + nx]) continue;
+      seen.add(k);
+      queue.push([nx, ny]);
+    }
+  }
+  assert.equal(seen.size, road.length, 'the whole diagonal road is one connected run');
+  assert.ok(seen.has('18,15'), 'and it reaches its end');
+  // The same for the pipe: one connected run from (12,20) to (18,17).
+  const pseen = new Set(['12,20']);
+  const pq = [[12, 20]];
+  while (pq.length) {
+    const [x, y] = pq.shift();
+    for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const nx = x + dx, ny = y + dy, k = `${nx},${ny}`;
+      if (pseen.has(k) || !c.water[ny * MAP_W + nx]) continue;
+      pseen.add(k);
+      pq.push([nx, ny]);
+    }
+  }
+  let pipes = 0;
+  for (let y = 15; y <= 21; y++) for (let x = 10; x <= 20; x++) if (c.water[y * MAP_W + x]) pipes++;
+  assert.equal(pseen.size, pipes, 'the whole diagonal pipe is one connected run');
+  assert.ok(pseen.has('18,17'), 'and it reaches its end');
+  // A diagonal road through a zone is charged per tile, corner tiles included.
+  const before = c.funds;
+  assert.equal(game.buildRoadLine(22, 12, 25, 12), true);
+  assert.equal(before - c.funds, 4 * ROAD_COST);
+});
