@@ -814,13 +814,36 @@ function openEnds(mask) {
   return [!(mask & (ew ? 2 : 4)), !(mask & (ew ? 8 : 1))];
 }
 
+// Centre-line dashes along a stretch of the run whose surface slopes from
+// z(a0) to z(a1) (the ramps): the same width and colour as the deck's and
+// the land road's line, a thin quad floating 0.006 above the surface, in
+// the dash rhythm of the road (about half dash, half gap). The dashes are
+// laid from a0 toward a1 so they join the deck's own dashes at a0.
+function rampLaneDashes(m, v, a0, a1, z0, z1) {
+  const len = a1 - a0;
+  const n = Math.max(1, Math.round(Math.abs(len) / 0.28));
+  const step = len / n;
+  const za = (t) => z0 + (z1 - z0) * ((t - a0) / len) + 0.006;
+  for (let i = 0; i < n; i++) {
+    const d0 = a0 + step * i, d1 = d0 + step * 0.5;
+    m.poly([bat(v, d0, -LANE_W, za(d0)), bat(v, d1, -LANE_W, za(d1)), bat(v, d1, LANE_W, za(d1)), bat(v, d0, LANE_W, za(d0))], C.lane);
+  }
+}
+
 // The deck, railings, pier and ramps of one mask (no posts: those are baked
-// apart for the far zoom).
-function buildBridge(mask) {
+// apart for the far zoom). With `near`, the near side of the railings and
+// the near ramp walls go into that mesh instead (see buildBridge).
+function buildBridge(mask, near = null) {
   const m = new Mesh();
   const v = bridgeAxes(mask);
   const z = BRIDGE_DECK_Z, zb = z - DECK_T, H = BRIDGE_HALF;
   const ends = openEnds(mask), crossing = bridgeCrossing(mask);
+  // The near side (c > 0: +y on an east-west run, +x on a north-south one,
+  // toward the camera) of the railings goes into `near` when given: the
+  // scene paints that mesh after the ground tiles and before the sorted
+  // sprites, so a car behind the deck is covered by it and a car in front
+  // covers it. The far side stays here, under everything.
+  const side = (sgn) => (near && sgn > 0 ? near : m);
   // Soft shadow of the deck on the water, toward the lower right.
   if (detailOn) {
     const q0 = bat(v, -0.5, -H, 0), q1 = bat(v, 0.5, H, 0);
@@ -855,17 +878,29 @@ function buildBridge(mask) {
     const ar = -RAMP_A0 * s, ae = 0.5 * s; // from the deck (full height) to the tile edge
     const za = z, ze = rampZ(0.5);
     m.poly([bat(v, ar, -H, za), bat(v, ae, -H, ze), bat(v, ae, H, ze), bat(v, ar, H, za)], C.bridgeDeck);
+    rampLaneDashes(m, v, ar, ae, za, ze);
     // The slab's side wall tapers from the deck's thickness to the abutment.
     for (const sgn of [-1, 1]) {
       const c = H * sgn;
       m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, 0), bat(v, ar, c, zb)], sgn < 0 ? C.bridgeWall : C.bridgeWallDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
     }
-    // Railing down the ramp: a sloped wall on each side.
+    // The near side wall of the ramp (toward the camera) is painted with the
+    // near railing, so a car below the deck on this ramp is behind it.
+    for (const sgn of [-1, 1]) {
+      const c = H * sgn;
+      side(sgn).face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, 0), bat(v, ar, c, zb)], sgn < 0 ? C.bridgeWall : C.bridgeWallDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+    }
+    // Railing down the ramp: the same solid wall as on the deck (RAIL_T
+    // thick, RAIL_H above the ramp surface), following the slope and ending
+    // in a post at the foot (buildBridgeRampFoot). It used to be a thin
+    // line of a wall that read as a stroke running past the ramp.
     for (const sgn of [-1, 1]) {
       const c = H * sgn, ci = c - sgn * RAIL_T;
-      m.poly([bat(v, ar, c, za + RAIL_H), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAIL_H)], C.bridgeRailLight);
-      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ar, c, za + RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
-      m.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
+      const t = side(sgn);
+      t.poly([bat(v, ar, c, za + RAIL_H), bat(v, ae, c, ze + RAIL_H), bat(v, ae, ci, ze + RAIL_H), bat(v, ar, ci, za + RAIL_H)], C.bridgeRailLight);
+      t.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAIL_H), bat(v, ar, c, za + RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+      t.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAIL_H), bat(v, ar, ci, za + RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
+      // The wall's end at the tile edge is closed by the foot's first face.
     }
   }
   // Railings: a low wall with a lighter cap along both sides of the deck.
@@ -873,11 +908,12 @@ function buildBridge(mask) {
     const ci = sgn * (H - RAIL_T), ce = sgn * H;
     const lo = Math.min(ci, ce), hi = Math.max(ci, ce);
     const r0 = bat(v, -0.5, lo, 0), r1 = bat(v, 0.5, hi, 0);
-    m.box(Math.min(r0.x, r1.x), Math.min(r0.y, r1.y), Math.max(r0.x, r1.x), Math.max(r0.y, r1.y), z, z + RAIL_H, C.bridgeRail,
+    const t = side(sgn);
+    t.box(Math.min(r0.x, r1.x), Math.min(r0.y, r1.y), Math.max(r0.x, r1.x), Math.max(r0.y, r1.y), z, z + RAIL_H, C.bridgeRail,
       { top: C.bridgeRailLight, left: C.bridgeRail, right: C.bridgeRailDark });
     // The wall facing away from the camera (the far railing's back) is seen
     // over the deck: a shaded face.
-    m.face([bat(v, -0.5, ce, z), bat(v, 0.5, ce, z), bat(v, 0.5, ce, z + RAIL_H), bat(v, -0.5, ce, z + RAIL_H)], C.bridgeRailDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+    t.face([bat(v, -0.5, ce, z), bat(v, 0.5, ce, z), bat(v, 0.5, ce, z + RAIL_H), bat(v, -0.5, ce, z + RAIL_H)], C.bridgeRailDark, { x: v.px * sgn, y: v.py * sgn, z: 0 });
   }
   return m;
 }
@@ -913,6 +949,7 @@ function buildBridgeRampFoot(mask) {
     const ar = 0.5 * s, ae = RAMP_A1 * s; // from the tile edge to the foot
     const za = rampZ(0.5), ze = RAMP_END_Z;
     m.poly([bat(v, ar, -H, za), bat(v, ae, -H, ze), bat(v, ae, H, ze), bat(v, ar, H, za)], C.bridgeDeck);
+    rampLaneDashes(m, v, ar, ae, za, ze);
     // Abutment: the slab's wall, a low concrete block from the road up to
     // the ramp, ending in a face at the foot.
     for (const sgn of [-1, 1]) {
@@ -923,24 +960,27 @@ function buildBridgeRampFoot(mask) {
     // Railing down to the foot: a sloped wall on each side.
     for (const sgn of [-1, 1]) {
       const c = H * sgn, ci = c - sgn * RAIL_T;
-      m.poly([bat(v, ar, c, za + RAMP_RAIL_H), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAMP_RAIL_H)], C.bridgeRailLight);
-      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAMP_RAIL_H), bat(v, ar, c, za + RAMP_RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
-      m.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAMP_RAIL_H), bat(v, ar, ci, za + RAMP_RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
+      m.poly([bat(v, ar, c, za + RAIL_H), bat(v, ae, c, ze + RAIL_H), bat(v, ae, ci, ze + RAIL_H), bat(v, ar, ci, za + RAIL_H)], C.bridgeRailLight);
+      m.face([bat(v, ar, c, za), bat(v, ae, c, ze), bat(v, ae, c, ze + RAIL_H), bat(v, ar, c, za + RAIL_H)], sgn > 0 ? C.bridgeRailDark : C.bridgeRail, { x: v.px * sgn, y: v.py * sgn, z: 0 });
+      m.face([bat(v, ar, ci, za), bat(v, ae, ci, ze), bat(v, ae, ci, ze + RAIL_H), bat(v, ar, ci, za + RAIL_H)], sgn > 0 ? C.bridgeRail : C.bridgeRailDark, { x: -v.px * sgn, y: -v.py * sgn, z: 0 });
       // A post at the foot.
       const c0 = Math.min(ci, c), c1 = Math.max(ci, c);
-      runBox(m, v, ae - 0.02 * s, c0 - 0.01, ae + 0.02 * s, c1 + 0.01, ze, ze + RAMP_RAIL_H + 0.03, C.bridgeRailDark, { top: C.bridgeRailLight });
+      runBox(m, v, ae - 0.02 * s, c0 - 0.01, ae + 0.02 * s, c1 + 0.01, ze, ze + RAIL_H + 0.03, C.bridgeRailDark, { top: C.bridgeRailLight });
     }
   }
   return bakeMesh(m);
 }
 
-const BRIDGES = [], BRIDGE_POSTS = [], BRIDGE_RAMP_FEET = [];
+const BRIDGES = [], BRIDGE_POSTS = [], BRIDGE_RAMP_FEET = [], BRIDGE_NEAR = [];
 function rebuildBridges() {
   BRIDGES.length = 0;
   BRIDGE_POSTS.length = 0;
   BRIDGE_RAMP_FEET.length = 0;
+  BRIDGE_NEAR.length = 0;
   for (let mask = 0; mask < 16; mask++) {
-    BRIDGES.push(bakeMesh(buildBridge(mask)));
+    const near = new Mesh();
+    BRIDGES.push(bakeMesh(buildBridge(mask, near)));
+    BRIDGE_NEAR.push(bakeMesh(near));
     BRIDGE_POSTS.push(buildBridgePosts(mask));
     BRIDGE_RAMP_FEET.push(buildBridgeRampFoot(mask));
   }
@@ -952,7 +992,13 @@ export function bridgeRampFootShapes() { return BRIDGE_RAMP_FEET; }
 // the bank tiles. Called by the scene after every tile is drawn.
 export function drawBridgeRampFoot(ctx, sx, sy, neighbors = 0) {
   drawBaked(ctx, BRIDGE_RAMP_FEET[neighbors & 15], sx, sy);
+  // The near railings and ramp walls, painted with the feet (the scene's
+  // second loop, before buildings and vehicles): what stands behind them
+  // was painted before, what stands in front is painted after.
+  drawBaked(ctx, BRIDGE_NEAR[neighbors & 15], sx, sy);
 }
+// The near-side meshes of every mask (tests).
+export function bridgeNearShapes() { return BRIDGE_NEAR; }
 // The 16 baked bridge shapes, one per neighbour mask (tests, specimen tools).
 export function bridgeShapes() { return BRIDGES; }
 // The railing posts of every mask, drawn at the fine detail level only.
@@ -969,7 +1015,9 @@ export function drawBridge(ctx, sx, sy, neighbors = 0) {
   drawBaked(ctx, BRIDGES[mask], sx, sy);
   if (fineDetail(ctx)) drawBaked(ctx, BRIDGE_POSTS[mask], sx, sy);
   // Centre line on the deck, like a land road's: dashes toward each end,
-  // kept on the flat part when the tile ends in a ramp.
+  // kept on the flat part when the tile ends in a ramp (the ramp's own
+  // dashes are baked into the meshes, so the line runs unbroken from one
+  // bank's road over the deck and down to the other).
   const v = bridgeAxes(mask), z = BRIDGE_DECK_Z + 0.006;
   const ends = openEnds(mask);
   for (const s of [-1, 1]) {

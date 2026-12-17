@@ -44,11 +44,13 @@ class FakeEvent {
 
 function fakeTarget() {
   const listeners = new Map();
+  const options = new Map(); // listener options per event type (the last registered)
   return {
-    listeners,
-    addEventListener(type, fn) {
+    listeners, options,
+    addEventListener(type, fn, opts) {
       if (!listeners.has(type)) listeners.set(type, new Set());
       listeners.get(type).add(fn);
+      options.set(type, opts);
     },
     removeEventListener(type, fn) { listeners.get(type)?.delete(fn); },
     // Dispatch like the browser: handler exceptions are reported, not swallowed.
@@ -64,6 +66,7 @@ function fakeCanvas(width = 400, height = 300) {
   const t = fakeTarget();
   return Object.assign(t, {
     width: 0, height: 0, clientWidth: width, clientHeight: height,
+    style: {}, // CSSStyleDeclaration stand-in (the scene sets touch-action here)
     getContext: () => t.ctx || (t.ctx = recordingCtx()),
     getBoundingClientRect: () => ({ left: 0, top: 0, width, height }),
     setPointerCapture() { t.captured = true; },
@@ -86,7 +89,7 @@ function stubGame() {
     speed: 1,
     zoneRect: rec('zoneRect'), zoneLine: rec('zoneLine'),
     buildRoadLine: rec('buildRoadLine'), placeBuilding: rec('placeBuilding'),
-    bulldozeRect: rec('bulldozeRect'),
+    bulldozeRect: rec('bulldozeRect'), layPipeLine: rec('layPipeLine'),
   };
 }
 
@@ -168,6 +171,23 @@ function drag(canvas, win, x0, y0, x1, y1) {
   pointer(canvas, win, 'pointermove', (x0 + x1) / 2, (y0 + y1) / 2, { buttons: 1 });
   pointer(canvas, win, 'pointermove', x1, y1, { buttons: 1 });
   pointer(canvas, win, 'pointerup', x1, y1, { buttons: 0 });
+}
+
+// A finger as a browser reports it: a pointer event with pointerType 'touch'
+// (canvas, then window, like pointer()), or a touch point of a touch event.
+function finger(canvas, win, type, id, x, y, extra = {}) {
+  return pointer(canvas, win, type, x, y, { pointerType: 'touch', pointerId: id, button: 0, ...extra });
+}
+const touchPoint = (id, x, y) => ({ identifier: id, clientX: x, clientY: y });
+// A touch event with the given fingers down (and the ones that just changed,
+// for touchend/touchcancel; default: all of them).
+function touch(canvas, type, points, { changed = points, timeStamp } = {}) {
+  const init = {
+    touches: points.map(([id, x, y]) => touchPoint(id, x, y)),
+    changedTouches: changed.map(([id, x, y]) => touchPoint(id, x, y)),
+  };
+  if (Number.isFinite(timeStamp)) init.timeStamp = timeStamp;
+  return canvas.fire(type, new FakeEvent(type, init));
 }
 
 // Screen position (canvas CSS px) of a tile's diamond centre.
@@ -573,6 +593,419 @@ test('keyboard: arrows/WASD pan, +/- zoom, tool keys select tools and emit "tool
   assert.equal(scene.selected, null);
   assert.equal(scene.dragging, false);
 });
+
+// ---------- touch (phone) ----------
+
+test('touch: the canvas gets touch-action none, and its touch listeners are non-passive and cancel the browser', (t) => {
+  const { scene, canvas } = makeScene(t);
+  assert.equal(canvas.style.touchAction, 'none', 'no page scroll or zoom behind the map');
+  assert.equal(canvas.style.userSelect, 'none', 'no text selection on the canvas');
+  assert.equal(canvas.style.webkitTouchCallout, 'none', 'no iOS callout');
+  for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    assert.equal(canvas.options.get(type)?.passive, false, type + ' is non-passive');
+  }
+  // Every touch event is cancelled: no double-tap zoom, no selection
+  // magnifier, no compatibility mouse events after a tap.
+  const down = touch(canvas, 'touchstart', [[1, 200, 150]]);
+  assert.equal(down.defaultPrevented, true);
+  const move = touch(canvas, 'touchmove', [[1, 210, 150]]);
+  assert.equal(move.defaultPrevented, true);
+  const end = touch(canvas, 'touchend', [], { changed: [[1, 210, 150]] });
+  assert.equal(end.defaultPrevented, true);
+  assert.equal(scene._touches.size, 0);
+});
+
+test('touch: a one-finger drag pans like a right-button drag (any tool), follows the finger with no lag and builds nothing', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('road');
+  scene.centerOn(32, 32);
+  const cam0 = { ...scene.camera };
+  // The reference: a right-button drag of 100 px right and 50 px down.
+  pointer(canvas, win, 'pointerdown', 200, 150, { button: 2, buttons: 2 });
+  pointer(canvas, win, 'pointermove', 300, 200, { button: 2, buttons: 2 });
+  pointer(canvas, win, 'pointerup', 300, 200, { button: 2 });
+  const ws = scene.worldScale;
+  assert.ok(Math.abs((scene.camera.x - cam0.x) + 100 / ws) < 1e-9, 'right drag x');
+  assert.ok(Math.abs((scene.camera.y - cam0.y) + 50 / ws) < 1e-9, 'right drag y');
+  const rightDragged = { ...scene.camera };
+  scene.centerOn(32, 32);
+  assert.deepEqual(scene.camera, cam0);
+
+  // The same drag with one finger: pointer events with pointerType 'touch'.
+  const c0 = { ...scene.camera };
+  finger(canvas, win, 'pointerdown', 7, 200, 150);
+  assert.equal(scene.panning, true, 'a finger down is a camera drag in waiting');
+  assert.equal(scene.dragging, false, 'never a tool drag');
+  assert.equal(canvas.captured, true, 'the canvas captures the finger');
+  finger(canvas, win, 'pointermove', 7, 203, 151);
+  assert.ok(Math.abs((scene.camera.x - c0.x) + 3 / ws) < 1e-9, 'the map follows the first pixels: no threshold, no lag');
+  finger(canvas, win, 'pointermove', 7, 300, 200);
+  assert.deepEqual(scene.hover, scene.tileAtScreen(300, 200), 'hover is the tile under the finger while it is down');
+  assert.equal(scene._pointer.x, 300);
+  finger(canvas, win, 'pointerup', 7, 300, 200);
+  assert.equal(scene.panning, false);
+  assert.ok(Math.abs(scene.camera.x - rightDragged.x) < 1e-9 && Math.abs(scene.camera.y - rightDragged.y) < 1e-9,
+    'the same camera as the right-button drag');
+  assert.deepEqual(scene.hover, { x: -1, y: -1 }, 'no hover once the finger is gone');
+  assert.equal(scene._pointer, null);
+  assert.equal(game.calls.length, 0, 'a drag never builds');
+  // A pointerleave follows the lift; it must not undo anything.
+  canvas.fire('pointerleave', new FakeEvent('pointerleave', { pointerType: 'touch', pointerId: 7 }));
+  assert.deepEqual(scene.hover, { x: -1, y: -1 });
+
+  // The same with a build tool selected: still only a pan.
+  scene.setTool('place-park');
+  const c1 = { ...scene.camera };
+  finger(canvas, win, 'pointerdown', 7, 200, 150);
+  finger(canvas, win, 'pointermove', 7, 150, 150);
+  finger(canvas, win, 'pointerup', 7, 150, 150);
+  assert.ok(Math.abs((scene.camera.x - c1.x) - 50 / ws) < 1e-9, 'build tool: one finger still pans');
+  assert.equal(game.calls.length, 0, 'and places nothing');
+});
+
+test('touch: a two-finger pinch zooms around the midpoint by the fingers\' ratio; two fingers moving together pan', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.setTool('inspect');
+  scene.centerOn(32, 32); // tile (32,32) is at the viewport centre (200,150)
+  scene.setZoom(1);
+  const z0 = scene.camera.zoom;
+  const cam0 = { ...scene.camera };
+  const both = (type, a, b, extra) => { finger(canvas, win, type, 1, a[0], a[1], extra); finger(canvas, win, type, 2, b[0], b[1], extra); };
+  // Fingers 100 px apart around the tile's centre; the distance is 10% up:
+  // under the 12% that makes it a pinch, so nothing zooms yet.
+  both('pointerdown', [150, 150], [250, 150]);
+  assert.equal(scene._touches.size, 2);
+  assert.equal(scene.panning, true, 'two fingers with a click tool are a camera drag in waiting')
+  both('pointermove', [145, 150], [255, 150]);
+  assert.equal(scene.camera.zoom, z0, 'a 10% change is not a pinch');
+  // 13%: past the threshold, but one move event proves nothing (in a drag
+  // one finger's event arrives before the other's)...
+  both('pointermove', [143.5, 150], [256.5, 150]);
+  assert.equal(scene.camera.zoom, z0, 'the first event past the threshold only counts');
+  // ...the second in a row makes it a pinch, and the whole change from the
+  // start counts.
+  both('pointermove', [142, 150], [258, 150]);
+  assert.ok(Math.abs(scene.camera.zoom - z0 * 1.16) < 1e-9, 'the catch-up zoom includes the first 12%');
+  // Out to 150 px: 1.5x from the start, around the midpoint.
+  both('pointermove', [125, 150], [275, 150]);
+  assert.ok(Math.abs(scene.camera.zoom - z0 * 1.5) < 1e-9, '100 -> 150 px is 1.5x');
+  assert.deepEqual(scene.tileAtScreen(200, 150), { x: 32, y: 32 }, 'the tile under the midpoint stays put');
+  assert.equal(scene.camera.x, cam0.x, 'a symmetric pinch does not move the camera');
+  assert.equal(scene.camera.y, cam0.y);
+  assert.equal(scene._wheel, 0, 'the pinch threw the wheel accumulator away');
+  // Back in to 100 px: back to the start zoom.
+  both('pointermove', [150, 150], [250, 150]);
+  assert.ok(Math.abs(scene.camera.zoom - z0) < 1e-9, 'closing the pinch zooms back out');
+  both('pointerup', [150, 150], [250, 150]);
+  assert.equal(scene._touches.size, 0);
+  assert.equal(scene._gesture, null);
+  assert.equal(scene.panning, false);
+  assert.equal(game.calls.length, 0);
+  // Clamped at ZOOM_MAX, like every other zoom.
+  scene.setZoom(1.9);
+  both('pointerdown', [150, 150], [250, 150]);
+  both('pointermove', [0, 150], [400, 150]);
+  assert.equal(scene.camera.zoom, ZOOM_MAX);
+  both('pointerup', [0, 150], [400, 150]);
+
+  // Two fingers moving together (same distance): the map follows the
+  // midpoint, exactly like the one-finger pan, and nothing zooms.
+  scene.centerOn(32, 32);
+  scene.setZoom(1);
+  const c1 = { ...scene.camera };
+  const z1 = scene.camera.zoom;
+  both('pointerdown', [150, 150], [250, 150]);
+  assert.equal(scene.panning, true);
+  // Two tiles east: the midpoint moves (64, 32) CSS px at zoom 1.
+  both('pointermove', [182, 166], [282, 166]);
+  both('pointermove', [214, 182], [314, 182]);
+  assert.ok(Math.abs((scene.camera.x - c1.x) + 64) < 1e-9, 'pan x with the midpoint');
+  assert.ok(Math.abs((scene.camera.y - c1.y) + 32) < 1e-9, 'pan y with the midpoint');
+  assert.equal(scene.camera.zoom, z1, 'no zoom without a pinch');
+  assert.deepEqual(scene.tileAtScreen(200 + 64, 150 + 32), { x: 32, y: 32 }, 'the tile under the midpoint followed the fingers');
+  // A slow drift of the distance (under 12%) while moving stays a pan.
+  both('pointermove', [215, 182], [325, 182]); // midpoint (270,182), 110 px apart
+  assert.equal(scene.camera.zoom, z1);
+  assert.ok(Math.abs((scene.camera.x - c1.x) + 70) < 1e-9);
+  both('pointerup', [210, 182], [320, 182]);
+  assert.equal(scene.panning, false);
+  assert.equal(game.calls.length, 0);
+
+  // A pinch whose midpoint also moves: the map follows the midpoint and
+  // zooms around it, so the tile that was under the midpoint stays there.
+  scene.centerOn(32, 32);
+  scene.setZoom(1);
+  both('pointerdown', [150, 150], [250, 150]);
+  both('pointermove', [160, 160], [310, 160]); // midpoint (235,160), distance 150
+  assert.equal(scene.camera.zoom, 1, 'one event past the threshold only counts');
+  both('pointermove', [161, 160], [311, 160]); // midpoint (236,160), distance 150
+  assert.ok(Math.abs(scene.camera.zoom - 1.5) < 1e-9);
+  assert.deepEqual(scene.tileAtScreen(236, 160), { x: 32, y: 32 }, 'zoomed around the moved midpoint');
+  both('pointerup', [161, 160], [311, 160]);
+});
+
+test('touch: a tap uses the tool on the tile under the finger; with no tool it selects; a tap that moves does nothing', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  // A build tool: one placeBuilding for that tile, nothing else.
+  scene.setTool('place-park');
+  const [x, y] = tileScreen(scene, 30, 30);
+  finger(canvas, win, 'pointerdown', 1, x, y, { timeStamp: 1000 });
+  finger(canvas, win, 'pointerup', 1, x, y, { timeStamp: 1150 });
+  assert.deepEqual(game.calls, [['placeBuilding', 'park', 30, 30]]);
+  assert.equal(scene.selected, null, 'a build tool selects nothing');
+  // A little jitter is still a tap.
+  game.calls.length = 0;
+  finger(canvas, win, 'pointerdown', 1, x, y, { timeStamp: 2000 });
+  finger(canvas, win, 'pointermove', 1, x + 6, y - 5, { timeStamp: 2050 });
+  finger(canvas, win, 'pointerup', 1, x + 6, y - 5, { timeStamp: 2100 });
+  assert.deepEqual(game.calls, [['placeBuilding', 'park', 30, 30]], '8 px of jitter: still a tap');
+  game.calls.length = 0;
+
+  // No tool (inspect): the tap selects the tile, like a desktop click.
+  scene.setTool('inspect');
+  const [ix, iy] = tileScreen(scene, 30, 32);
+  finger(canvas, win, 'pointerdown', 1, ix, iy, { timeStamp: 3000 });
+  finger(canvas, win, 'pointerup', 1, ix, iy, { timeStamp: 3050 });
+  assert.deepEqual(scene.selected, { x: 30, y: 32 });
+  assert.equal(game.calls.length, 0, 'inspect issues no command');
+
+  // A tap that moves 40 px is a pan: nothing is placed or selected.
+  scene.setTool('place-park');
+  scene.selected = null;
+  const cam = { ...scene.camera };
+  finger(canvas, win, 'pointerdown', 1, x, y, { timeStamp: 4000 });
+  finger(canvas, win, 'pointermove', 1, x + 20, y, { timeStamp: 4050 });
+  finger(canvas, win, 'pointermove', 1, x + 40, y, { timeStamp: 4100 });
+  finger(canvas, win, 'pointerup', 1, x + 40, y, { timeStamp: 4150 });
+  assert.equal(game.calls.length, 0, 'a 40 px drag places nothing');
+  assert.ok(Math.abs((scene.camera.x - cam.x) + 40 / scene.worldScale) < 1e-9, 'it panned instead');
+  // A finger that wanders 40 px and comes back to where it landed is a pan
+  // too, not a tap.
+  scene.centerOn(31, 31);
+  const [wx, wy] = tileScreen(scene, 30, 30);
+  finger(canvas, win, 'pointerdown', 1, wx, wy, { timeStamp: 4200 });
+  finger(canvas, win, 'pointermove', 1, wx + 40, wy, { timeStamp: 4250 });
+  finger(canvas, win, 'pointermove', 1, wx, wy, { timeStamp: 4300 });
+  finger(canvas, win, 'pointerup', 1, wx, wy, { timeStamp: 4330 });
+  assert.equal(game.calls.length, 0, 'a wander and return is not a tap');
+  game.calls.length = 0;
+
+  // A finger held down for 600 ms is not a tap... unless it was a long
+  // press (500 ms without moving), which places on release. (The camera
+  // moved with the 40 px drag above, so the tile is located anew.)
+  scene.centerOn(31, 31);
+  const [lx, ly] = tileScreen(scene, 30, 30);
+  finger(canvas, win, 'pointerdown', 1, lx, ly, { timeStamp: 5000 });
+  finger(canvas, win, 'pointerup', 1, lx, ly, { timeStamp: 5600 });
+  assert.equal(game.calls.length, 0, 'a slow release places nothing');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  finger(canvas, win, 'pointerdown', 1, lx, ly, { timeStamp: 6000 });
+  t.mock.timers.tick(500);
+  finger(canvas, win, 'pointerup', 1, lx, ly, { timeStamp: 6800 });
+  assert.deepEqual(game.calls, [['placeBuilding', 'park', 30, 30]], 'a long press places on release');
+  game.calls.length = 0;
+  // A long press that then moves is a pan, not a placement.
+  finger(canvas, win, 'pointerdown', 1, lx, ly, { timeStamp: 7000 });
+  t.mock.timers.tick(500);
+  finger(canvas, win, 'pointermove', 1, lx + 30, ly, { timeStamp: 7400 });
+  finger(canvas, win, 'pointerup', 1, lx + 30, ly, { timeStamp: 7500 });
+  assert.equal(game.calls.length, 0, 'a long press that moved is a pan');
+  t.mock.timers.reset();
+  scene.centerOn(31, 31);
+  const [px, py] = tileScreen(scene, 30, 30);
+
+  // Other tools tap like a desktop click on one tile.
+  scene.setTool('zone-commercial');
+  finger(canvas, win, 'pointerdown', 1, px, py, { timeStamp: 8000 });
+  finger(canvas, win, 'pointerup', 1, px, py, { timeStamp: 8050 });
+  assert.deepEqual(game.calls, [['zoneRect', 30, 30, 1, 1, 'commercial']]);
+  game.calls.length = 0;
+  scene.setTool('bulldoze');
+  finger(canvas, win, 'pointerdown', 1, px, py, { timeStamp: 9000 });
+  finger(canvas, win, 'pointerup', 1, px, py, { timeStamp: 9050 });
+  assert.deepEqual(game.calls, [['bulldozeRect', 30, 30, 1, 1]]);
+  game.calls.length = 0;
+  scene.setTool('road');
+  finger(canvas, win, 'pointerdown', 1, px, py, { timeStamp: 10000 });
+  finger(canvas, win, 'pointerup', 1, px, py, { timeStamp: 10050 });
+  assert.deepEqual(game.calls, [['buildRoadLine', 30, 30, 30, 30]]);
+  game.calls.length = 0;
+
+  // A tap in the sky with inspect deselects; with a tool it does nothing.
+  scene.setTool('inspect');
+  scene.selected = { x: 3, y: 3 };
+  scene.centerOn(0, 0); // the north corner on screen, sky above it
+  scene.camera.zoom = ZOOM_MIN;
+  const north = scene.tileToScreen(0, 0);
+  const skyX = Math.round(north.x), skyY = Math.round(Math.max(0, north.y - 60));
+  finger(canvas, win, 'pointerdown', 1, skyX, skyY, { timeStamp: 11000 });
+  finger(canvas, win, 'pointerup', 1, skyX, skyY, { timeStamp: 11050 });
+  assert.equal(scene.selected, null, 'a tap off the map deselects');
+
+  // A cancelled touch (the browser took the gesture) is not a tap.
+  scene.setTool('place-park');
+  finger(canvas, win, 'pointerdown', 1, x, y, { timeStamp: 12000 });
+  finger(canvas, win, 'pointercancel', 1, x, y, { timeStamp: 12050 });
+  assert.equal(game.calls.length, 0, 'pointercancel places nothing');
+  assert.equal(scene._touches.size, 0);
+  assert.equal(scene.panning, false);
+});
+
+test('touch: two fingers lay a line with a line tool (preview along the midpoint\'s path, applied on release); with other tools they pan', (t) => {
+  const { scene, canvas, win, game, bus } = makeScene(t);
+  bus.emit('tool', { tool: 'road' });
+  scene.centerOn(32, 32);
+  const cam0 = { ...scene.camera };
+  const both = (type, a, b, extra) => { finger(canvas, win, type, 1, a[0], a[1], extra); finger(canvas, win, type, 2, b[0], b[1], extra); };
+  both('pointerdown', [150, 150], [250, 150]); // the midpoint is tile (32,32)
+  assert.equal(scene.dragging, true, 'the gesture is a line drag');
+  assert.equal(scene.panning, false, 'and not a pan');
+  assert.equal(scene._drag.kind, 'line');
+  assert.deepEqual([scene._drag.x0, scene._drag.y0, scene._drag.x1, scene._drag.y1], [32, 32, 32, 32]);
+  // Two tiles east and one south: the midpoint moves (64 + 0, 32 + 16)...
+  const end = scene.tileToScreen(34, 33);
+  const mid = scene.tileToScreen(32, 32);
+  const dx = end.x - mid.x, dy = end.y - mid.y;
+  both('pointermove', [150 + dx / 2, 150 + dy / 2], [250 + dx / 2, 150 + dy / 2]);
+  both('pointermove', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  assert.deepEqual([scene._drag.x0, scene._drag.y0, scene._drag.x1, scene._drag.y1], [32, 32, 34, 33]);
+  assert.deepEqual(scene.camera, cam0, 'a line gesture does not pan');
+  assert.equal(game.calls.length, 0, 'nothing is built before the release');
+  // The preview is the connected line: one diamond per tile of tileLine.
+  const d = countingDraw();
+  const real = scene._draw;
+  scene._draw = d;
+  scene.render();
+  scene._draw = real;
+  const ctx = canvas.getContext();
+  const lineFills = ctx.calls.filter((c) => c[0] === 'fill' && c.alpha === 0.45).length;
+  assert.equal(lineFills, tileLine(32, 32, 34, 33).length, 'every tile of the connected line is previewed');
+  // Release: one buildRoadLine from the start to the end, nothing else.
+  both('pointerup', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  assert.deepEqual(game.calls, [['buildRoadLine', 32, 32, 34, 33]]);
+  assert.equal(scene.dragging, false);
+  assert.equal(scene._drag, null);
+  assert.equal(scene._gesture, null);
+
+  // Fingers spreading more than 12% make it a pinch: the line is dropped
+  // and nothing is built on release.
+  game.calls.length = 0;
+  scene.setZoom(1);
+  const z0 = scene.camera.zoom;
+  both('pointerdown', [150, 150], [250, 150]);
+  both('pointermove', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  assert.equal(scene.dragging, true);
+  both('pointermove', [100 + dx, 150 + dy], [300 + dx, 150 + dy]);
+  assert.equal(scene.dragging, false, 'the pinch cancelled the line');
+  assert.ok(scene.camera.zoom > z0, 'and zooms');
+  both('pointerup', [100 + dx, 150 + dy], [300 + dx, 150 + dy]);
+  assert.equal(game.calls.length, 0, 'a pinch never builds');
+
+  // The pipe tool and a zone line: the same call the desktop drag makes.
+  // (The zoom is back to 1, so dx/dy still lead from tile (32,32) to (34,33).)
+  scene.setZoom(1);
+  scene.setTool('pipe');
+  scene.centerOn(32, 32);
+  both('pointerdown', [150, 150], [250, 150]);
+  both('pointermove', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  both('pointerup', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  assert.deepEqual(game.calls, [['layPipeLine', 32, 32, 34, 33]]);
+  game.calls.length = 0;
+  // No line tool (a zone rectangle, a click tool, inspect): two fingers pan
+  // and build nothing.
+  for (const tool of ['zone-residential', 'place-park', 'inspect']) {
+    scene.setTool(tool);
+    scene.centerOn(32, 32);
+    const c0 = { ...scene.camera };
+    both('pointerdown', [150, 150], [250, 150]);
+    both('pointermove', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+    both('pointerup', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+    assert.ok(Math.abs((scene.camera.x - c0.x) + dx / scene.worldScale) < 1e-9, tool + ': pans x');
+    assert.ok(Math.abs((scene.camera.y - c0.y) + dy / scene.worldScale) < 1e-9, tool + ': pans y');
+    assert.equal(scene.dragging, false, tool + ': no tool drag');
+    assert.equal(game.calls.length, 0, tool + ': builds nothing');
+  }
+
+  // When one finger of a line gesture lifts, the line is applied once and the
+  // finger left down pans on its own without building again.
+  scene.setTool('road');
+  scene.centerOn(32, 32);
+  const c1 = { ...scene.camera };
+  both('pointerdown', [150, 150], [250, 150]);
+  both('pointermove', [150 + dx, 150 + dy], [250 + dx, 150 + dy]);
+  finger(canvas, win, 'pointerup', 1, 150 + dx, 150 + dy);
+  assert.deepEqual(game.calls, [['buildRoadLine', 32, 32, 34, 33]], 'built when the first finger lifts');
+  finger(canvas, win, 'pointermove', 2, 250 + dx + 20, 150 + dy);
+  finger(canvas, win, 'pointerup', 2, 250 + dx + 20, 150 + dy);
+  assert.equal(game.calls.length, 1, 'the remaining finger does not build again');
+  assert.ok(Math.abs((scene.camera.x - c1.x) + 20 / scene.worldScale) < 1e-9, 'the remaining finger pans');
+  assert.equal(scene._touches.size, 0);
+  assert.equal(scene.panning, false);
+});
+
+test('touch: pointer events and touch events for one gesture count once; touch events alone drive the gestures too', (t) => {
+  const { scene, canvas, win, game } = makeScene(t);
+  scene.centerOn(32, 32);
+  const ws = scene.worldScale;
+  // A browser sends both families for one finger, pointer first. The drag
+  // must be counted once, not twice.
+  const cam0 = { ...scene.camera };
+  finger(canvas, win, 'pointerdown', 1, 200, 150);
+  touch(canvas, 'touchstart', [[1, 200, 150]]);
+  for (let i = 1; i <= 4; i++) {
+    finger(canvas, win, 'pointermove', 1, 200 + 25 * i, 150 + 10 * i);
+    touch(canvas, 'touchmove', [[1, 200 + 25 * i, 150 + 10 * i]]);
+  }
+  finger(canvas, win, 'pointerup', 1, 300, 190);
+  touch(canvas, 'touchend', [], { changed: [[1, 300, 190]] });
+  assert.ok(Math.abs((scene.camera.x - cam0.x) + 100 / ws) < 1e-9, 'panned 100 px, not 200');
+  assert.ok(Math.abs((scene.camera.y - cam0.y) + 40 / ws) < 1e-9, 'panned 40 px, not 80');
+  assert.equal(scene._touches.size, 0);
+  assert.equal(scene._touchFeed, null, 'the feed resets when the last finger is gone');
+  assert.equal(game.calls.length, 0);
+
+  // Touch events alone (a browser without pointer events for fingers): a
+  // one-finger drag pans, a tap places, a two-finger drag pans and a pinch
+  // zooms, exactly as the pointer path does.
+  const cam1 = { ...scene.camera };
+  touch(canvas, 'touchstart', [[1, 200, 150]], { timeStamp: 1000 });
+  touch(canvas, 'touchmove', [[1, 230, 160]], { timeStamp: 1010 });
+  touch(canvas, 'touchmove', [[1, 260, 170]], { timeStamp: 1020 });
+  touch(canvas, 'touchend', [], { changed: [[1, 260, 170]], timeStamp: 1030 });
+  assert.ok(Math.abs((scene.camera.x - cam1.x) + 60 / ws) < 1e-9, 'touch events pan');
+  assert.equal(scene.hover.x, -1, 'no hover after the lift');
+  scene.setTool('place-park');
+  scene.centerOn(32, 32);
+  const [x, y] = tileScreen(scene, 30, 30);
+  touch(canvas, 'touchstart', [[1, x, y]], { timeStamp: 2000 });
+  touch(canvas, 'touchend', [], { changed: [[1, x, y]], timeStamp: 2050 });
+  assert.deepEqual(game.calls, [['placeBuilding', 'park', 30, 30]], 'a tap through touch events');
+  game.calls.length = 0;
+
+  scene.setTool('inspect');
+  scene.setZoom(1);
+  scene.centerOn(32, 32);
+  const z0 = scene.camera.zoom;
+  touch(canvas, 'touchstart', [[1, 150, 150], [2, 250, 150]], { timeStamp: 3000 });
+  touch(canvas, 'touchmove', [[1, 140, 150], [2, 260, 150]], { timeStamp: 3010 });
+  touch(canvas, 'touchmove', [[1, 125, 150], [2, 275, 150]], { timeStamp: 3020 });
+  assert.ok(Math.abs(scene.camera.zoom - z0 * 1.5) < 1e-9, 'a pinch through touch events');
+  assert.deepEqual(scene.tileAtScreen(200, 150), { x: 32, y: 32 }, 'around the midpoint');
+  touch(canvas, 'touchend', [[2, 275, 150]], { changed: [[1, 125, 150]], timeStamp: 3030 });
+  assert.equal(scene._touches.size, 1, 'one finger still down');
+  touch(canvas, 'touchend', [], { changed: [[2, 275, 150]], timeStamp: 3040 });
+  assert.equal(scene._touches.size, 0);
+  assert.equal(scene.panning, false);
+  assert.equal(game.calls.length, 0);
+  // A touchcancel ends the gesture without a tap.
+  scene.setTool('place-park');
+  touch(canvas, 'touchstart', [[1, x, y]], { timeStamp: 4000 });
+  touch(canvas, 'touchcancel', [], { changed: [[1, x, y]], timeStamp: 4050 });
+  assert.equal(game.calls.length, 0, 'touchcancel places nothing');
+  assert.equal(scene._touchFeed, null);
+});
+
+// Render loop and the rest of the scene.
 
 test('render runs 60 times without throwing, frameCount increments, tiles and buildings are drawn', (t) => {
   const { scene, canvas, game } = makeScene(t);

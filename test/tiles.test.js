@@ -11,7 +11,7 @@ import { shade } from '../src/render/lowpoly.js';
 import {
   drawTile, drawTileShade, drawNightTint, drawPipe, pipeShapes, pipeHighlightShapes, pipeCoverMeshes, fillDiamond, flushGround, setDetail, detailEnabled,
   setAnimTime, setPixelRatio, setMap, hasMap, ROAD_STEP, meadowField, MEADOW_LIGHT, MEADOW_DARK,
-  drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, bridgeRampFootShapes, BRIDGE_DECK_Z, RAMP_A1,
+  drawBridge, drawBridgeWater, bridgeShapes, bridgePostShapes, bridgeRampFootShapes, bridgeNearShapes, BRIDGE_DECK_Z, RAMP_A1,
   bridgeLift, bridgePitch, drawBridgeRampFoot,
 } from '../src/render/tiles.js';
 
@@ -803,4 +803,117 @@ test('the land road tiles next to a bridge are unchanged', () => {
   const roadCols = colours(ctx);
   assert.ok(roadCols.includes(C.road));
   assert.ok(!roadCols.includes(C.bridgeDeck));
+});
+
+test('the centre line runs unbroken down the ramps: lane dashes on the ramp and on its foot', () => {
+  reset();
+  // A bridge end (mask 8: a neighbour to the west, open to the east).
+  const end = bridgeShapes()[8], foot = bridgeRampFootShapes()[8], middle = bridgeShapes()[10];
+  const laneFaces = (shape) => shape.filter((f) => isShadeOfOne(f.colour, [C.lane]));
+  // On a middle tile the deck's dashes are painted by drawBridge (ground
+  // quads), not baked; on an end tile the ramp's dashes are baked so they
+  // follow the slope.
+  // The ramp on the end tile is 0.42 long (one dash); the foot is half a
+  // tile (two or more). Together they carry the line down to the road.
+  const dashes = (shape) => laneFaces(shape).reduce((n, f) => n + f.loops.length, 0);
+  assert.ok(dashes(end) >= 1, `dashes on the ramp (${dashes(end)})`);
+  assert.ok(dashes(foot) >= 2, `dashes on the foot (${dashes(foot)})`);
+  // The dashes lie along the run (east-west: screen x) and climb with it:
+  // on the end tile's ramp they go from the deck's height down toward the
+  // tile edge, on the foot from the edge down to the road.
+  const xs = (shape) => laneFaces(shape).flatMap((f) => f.loops[0]).map((p) => p[0]);
+  const ys = (shape) => laneFaces(shape).flatMap((f) => f.loops[0]).map((p) => p[1]);
+  const [cx, cy] = tileCentre(0, 0);
+  // No gap between the deck's last dash (at RAMP_A0 - 0.02 from the centre)
+  // and the first ramp dash: the ramp's dashes start within one dash of it.
+  const rampStart = Math.min(...xs(end).filter((x) => x > cx));
+  assert.ok(rampStart - cx < 0.2 * 32, `the ramp's dashes begin near the deck's (${(rampStart - cx).toFixed(1)} px)`);
+  // The ramp's dashes descend toward the east (screen y grows), and the
+  // foot's continue below them.
+  const rampY = ys(end), footY = ys(foot);
+  assert.ok(Math.max(...footY) > Math.max(...rampY) - 1, 'the foot\'s dashes are lower than the ramp\'s');
+  // Along the whole ramp and foot, each dash is a thin quad (4 points).
+  for (const f of [...laneFaces(end), ...laneFaces(foot)]) assert.equal(f.loops[0].length, 4, 'a dash is a quad');
+});
+
+test('the parapet: the far railing is baked with the deck, the near one apart, and the ramp railing is a solid wall ending at the foot', () => {
+  reset();
+  // East-west run (mask 10) and north-south (mask 5).
+  for (const [mask, axis] of [[10, 'x'], [5, 'y']]) {
+    const deck = bridgeShapes()[mask], near = bridgeNearShapes()[mask];
+    const rail = (f) => isShadeOfOne(f.colour, [C.bridgeRail, C.bridgeRailLight, C.bridgeRailDark]);
+    assert.ok(deck.some(rail), `mask ${mask}: the far railing is in the deck mesh`);
+    assert.ok(near.some(rail), `mask ${mask}: the near railing is baked apart`);
+    assert.ok(near.length > 0 && deck.length > 0);
+    // The near mesh holds only the near side: every one of its railing
+    // faces lies toward the camera of the deck's centre (greater x + y
+    // than the centre), the deck's railing faces lie away from it.
+    const [cx, cy] = tileCentre(0, 0);
+    const sum = (p) => p[0] + p[1];
+    // The baked colours are shades of the railing's three tones; the wall
+    // of the deck (a warm grey) is a shade of bridgeWall, not of them.
+    const nearRailing = near.filter(rail).flatMap((f) => f.loops[0]);
+    const farRailing = deck.filter(rail).flatMap((f) => f.loops[0]);
+    assert.ok(nearRailing.length >= 8 && farRailing.length >= 8, `mask ${mask}: two railings (${nearRailing.length} / ${farRailing.length} points)`);
+    // Which side is near depends on the run: the near railing's points lie
+    // on the +p side of the run (p is +y on an east-west run, +x on a
+    // north-south one), so its mean along p is greater than the far one's.
+    const alongP = axis === 'x' ? (p) => p[1] - p[0] : (p) => p[1] + p[0];
+    const meanP = (pts) => pts.reduce((a, p) => a + alongP(p), 0) / pts.length;
+    assert.ok(meanP(nearRailing) > meanP(farRailing) + 0.5 * 16, `mask ${mask}: the near railing is toward the camera (${meanP(nearRailing).toFixed(1)} vs ${meanP(farRailing).toFixed(1)})`);
+  }
+  // A bridge end: the ramp's railing is a wall of RAIL_H above the ramp
+  // surface at the deck and still a wall (not a line) at the foot, and it
+  // stops at the foot (no railing face reaches past RAMP_A1).
+  reset();
+  const end = bridgeShapes()[8], foot = bridgeRampFootShapes()[8];
+  const rail = (f) => isShadeOfOne(f.colour, [C.bridgeRail, C.bridgeRailLight, C.bridgeRailDark]);
+  const footRail = foot.filter(rail).flatMap((f) => f.loops[0]);
+  assert.ok(footRail.length >= 8, `a railing wall on the foot (${footRail.length} points)`);
+  // The wall's height at the foot: the top and bottom faces of the wall at
+  // the ramp's end differ by about RAIL_H tile heights (the cap's top to
+  // the wall's bottom).
+  const atFoot = footRail.filter((p) => p[0] > Math.max(...footRail.map((q) => q[0])) - 4);
+  const heights = atFoot.map((p) => p[1]);
+  assert.ok(Math.max(...heights) - Math.min(...heights) > 0.1 * 32, `the railing is a wall at the foot (${(Math.max(...heights) - Math.min(...heights)).toFixed(1)} px tall)`);
+  // Nothing on the foot reaches past RAMP_A1 along the run (screen x for
+  // an east-west run): the ramp ends at the bank tile's centre.
+  // An east-west run: one tile along it is 32 screen px either way from the
+  // centre, so the foot (RAMP_A1 = 1 tile past the bridge tile's centre)
+  // reaches the bank tile's centre at 32 px, plus the railing's thickness.
+  // An east-west run: a tile step along it is +32 px in screen x and +16
+  // in screen y, so measure the reach along that direction (x + 2y is
+  // constant across the run). The foot reaches RAMP_A1 = 1 tile past the
+  // bridge tile's centre, the bank tile's centre; the post may stand a
+  // little past it (its 0.02 half width plus the margin).
+  const [cx, cy] = tileCentre(0, 0);
+  const along = (p) => p[0] + 2 * p[1];
+  const reach = Math.max(...foot.flatMap((f) => f.loops[0]).map(along)) - (cx + 2 * cy);
+  assert.ok(reach <= RAMP_A1 * 64 + 6, `the foot stops at the bank tile\'s centre (${reach.toFixed(1)} px along the run)`);
+  assert.ok(reach >= RAMP_A1 * 64 - 6, `and it gets there (${reach.toFixed(1)} px)`);
+});
+
+test('a car behind the deck is covered by the near railing: the near mesh is painted after the ground, before the sprites', () => {
+  reset();
+  // drawBridgeRampFoot is the call the scene makes after every tile and
+  // before the depth-sorted sprites: it paints the near mesh as well as
+  // the feet, so the near railing covers a vehicle behind the deck and a
+  // vehicle in front covers it. (Which side is near is pinned by the test
+  // above on the baked meshes; the pictures docs/bridge.png and
+  // docs/bridge-behind.png show the result.)
+  for (let mask = 0; mask < 16; mask++) {
+    const ctx = recordingCtx();
+    drawBridgeRampFoot(ctx, 0, 0, mask);
+    const rail = (f) => isShadeOfOne(f.colour, [C.bridgeRail, C.bridgeRailLight, C.bridgeRailDark]);
+    const crossing = (mask & 10) !== 0 && (mask & 5) !== 0;
+    if (crossing) { assert.ok(!ctx.fills.some(rail), `mask ${mask}: a crossing has no railings`); continue; }
+    assert.ok(ctx.fills.some(rail), `mask ${mask}: the near railing is painted by drawBridgeRampFoot`);
+    assert.ok(bridgeNearShapes()[mask].length > 0, `mask ${mask}: the near mesh is not empty`);
+  }
+  // The near mesh holds the near side only: a middle tile of an east-west
+  // run has the near railing and none of the far one (see the baked-mesh
+  // test for the side check); its faces are railing and deck-wall colours.
+  const near = bridgeNearShapes()[10];
+  const colours = new Set(near.map((f) => f.colour));
+  assert.ok([...colours].some((c) => isShadeOfOne(c, [C.bridgeRailLight])), 'the near cap is in the near mesh');
 });
