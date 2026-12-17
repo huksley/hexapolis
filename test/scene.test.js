@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, PINCH_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
-import { EventBus, MAP_W, MAP_H, TOOLS, TILE, TILE_W, TILE_H, isoToScreen } from '../src/sim/core.js';
+import { EventBus, MAP_W, MAP_H, TOOLS, TILE, TILE_W, TILE_H, isoToScreen, TICKS_PER_DAY } from '../src/sim/core.js';
+import { createCity, placeBuilding, recompute } from '../src/sim/city.js';
 import { C as PALETTE_C } from '../src/render/palette.js';
 
 // ---------- fake DOM ----------
@@ -111,6 +112,14 @@ function countingDraw() {
   d.drawBuilding = (ctx, sx, sy, b, opts) => { d.buildings.push({ sx, sy, b, opts }); d.order.push('b' + b.id); };
   d.drawVehicle = (ctx, sx, sy, a, opts) => { d.vehicles.push({ sx, sy, a, opts }); d.order.push('v' + a.id); };
   d.drawTileShade = () => { d.shades++; };
+  // Lot markers (zoned lots that cannot grow) handed to the sprite renderer.
+  // (the tile is the one whose diamond centre is sx, sy, as for buildings)
+  d.lotMarkers = [];
+  d.drawLotMarker = (ctx, sx, sy, reason) => {
+    const tx = Math.round((sx / (TILE_W / 2) + sy / (TILE_H / 2)) / 2);
+    const ty = Math.round((sy / (TILE_H / 2) - sx / (TILE_W / 2)) / 2);
+    d.lotMarkers.push({ x: tx, y: ty, sx, sy, reason });
+  };
   d.drawNightTint = (ctx, x, y, w, h, darkness) => { d.tints.push({ x, y, w, h, darkness }); };
   d.setAnimTime = (time) => { d.animTime = time; };
   return d;
@@ -1030,4 +1039,161 @@ test('_waterSides: water sides, then pier neighbours', () => {
   assert.equal(Scene._waterSides(city, 31, 31), 0, 'a promenade next door is not a pier');
   // off the map: no throw, no bit
   assert.equal(Scene._waterSides(city, 0, 0) & ~0xF, 0, 'map edge is safe');
+});
+
+// ---------- stuck lots: markers, hover hint, data views ----------
+
+// A real city (sim grids and lotProblem) with flat grass, one street at
+// y = 32 from x = 22 to 46, a pipe under it from x = 22 to 34 (long enough
+// for the tower's reach) and a second pipe from x = 40 to 46 that no tower
+// reaches (dry), a wind turbine at (30, 29) and a water tower at (23, 33).
+// Lots are zoned per test.
+function markerCity(t) {
+  // A wide viewport so the whole test row (x 22..46 at y = 31) is on screen.
+  const { scene, canvas, game } = makeScene(t, { width: 1200, height: 400 });
+  scene.centerOn(33, 31);
+  const d = countingDraw();
+  scene._draw = d;
+  const c = createCity(1, { starter: false });
+  game.city = c;
+  c.funds = 1e7;
+  c.terrain.fill(TILE.GRASS);
+  for (let x = 22; x <= 46; x++) c.road[32 * MAP_W + x] = 1;
+  for (let x = 22; x <= 34; x++) c.water[32 * MAP_W + x] = 1;
+  for (let x = 40; x <= 46; x++) c.water[32 * MAP_W + x] = 1;
+  recompute(c);
+  placeBuilding(c, 'wind', 30, 29);
+  placeBuilding(c, 'watertower', 23, 33);
+  recompute(c);
+  game.tick = 0;
+  return { scene, canvas, game, c, d };
+}
+
+// Reasons of the markers after `days` in-game days, as { 'x,y': reason }.
+function markersAfterDays(ctx, days) {
+  const { scene, game, d } = ctx;
+  game.tick = days * TICKS_PER_DAY;
+  d.lotMarkers.length = 0;
+  scene.render();
+  return Object.fromEntries(d.lotMarkers.map((m) => [m.x + ',' + m.y, m.reason]));
+}
+
+test('stuck lots get a marker with the reason after 3 days, and none before', (t) => {
+  const { scene, game, c, d } = markerCity(t);
+  scene.hover.x = -1; scene.hover.y = -1; // no hover hint in the way
+  // A row of homes north of the street, each tile seen by the scene, and
+  // one lot north-west of the street's end that touches no road tile at all.
+  for (let x = 22; x <= 46; x++) c.zone[31 * MAP_W + x] = 1;
+  c.zone[30 * MAP_W + 21] = 1;
+  recompute(c);
+  // Day 0: the scene sees the lots on its first frame; nothing is marked
+  // yet (a freshly zoned lot does not light up).
+  assert.deepEqual(markersAfterDays({ scene, game, d }, 0), {});
+  assert.equal(scene._stuckSince.size, 12, 'every stuck lot on screen is being watched');
+  assert.deepEqual(markersAfterDays({ scene, game, d }, 2), {}, 'two days: still nothing');
+  const m = markersAfterDays({ scene, game, d }, 3);
+  // The lot north-west of the street's end touches no road tile: no road.
+  assert.equal(m['21,30'], 'road');
+  // A lot inside the pipe's reach but past the pipe's end: dry.
+  assert.equal(m['36,31'], 'water');
+  // A lot beyond the turbine's reach (radius 10 from x = 30): no power.
+  assert.equal(m['41,31'], 'power');
+  assert.equal(m['46,31'], 'power');
+  // The served lots between are left alone.
+  for (const x of [22, 25, 30, 34]) assert.equal(m[x + ',31'], undefined, 'served lot ' + x);
+  // The marker is drawn above the lot's diamond centre, through the sprite
+  // renderer's drawLotMarker like any other sprite.
+  const at = d.lotMarkers.find((q) => q.x === 41 && q.y === 31);
+  const p = isoToScreen(41, 31);
+  assert.equal(at.sx, p.x);
+  assert.equal(at.sy, p.y);
+});
+
+test('a lot that becomes served loses its marker; a built lot has none', (t) => {
+  const { scene, game, c, d } = markerCity(t);
+  scene.hover.x = -1; scene.hover.y = -1;
+  for (let x = 40; x <= 44; x++) c.zone[31 * MAP_W + x] = 1;
+  recompute(c);
+  assert.deepEqual(markersAfterDays({ scene, game, d }, 0), {});
+  const three = markersAfterDays({ scene, game, d }, 3);
+  assert.equal(three['40,31'], 'power');
+  assert.equal(three['44,31'], 'power');
+  // A second turbine reaches the row: power is no longer what stops it,
+  // the dry pipe run is (the next problem in the sim's order).
+  placeBuilding(c, 'wind', 44, 29);
+  recompute(c);
+  const served = markersAfterDays({ scene, game, d }, 4);
+  for (let x = 40; x <= 44; x++) assert.equal(served[x + ',31'], 'water', 'lot ' + x);
+  // The map forgets a lot that is no longer zoned, so zoning it again starts
+  // the count anew.
+  for (let x = 40; x <= 44; x++) c.zone[31 * MAP_W + x] = 0;
+  recompute(c);
+  assert.deepEqual(markersAfterDays({ scene, game, d }, 5), {});
+  for (let x = 40; x <= 44; x++) c.zone[31 * MAP_W + x] = 1;
+  recompute(c);
+  assert.deepEqual(markersAfterDays({ scene, game, d }, 6), {}, 're-zoned lots count anew');
+  assert.equal(scene._stuckSince.size, 5, 'the five lots are watched again from day 6');
+  assert.equal(markersAfterDays({ scene, game, d }, 9)['40,31'], 'water');
+  // A built lot has no marker.
+  placeBuilding(c, 'house', 42, 31);
+  recompute(c);
+  const m = markersAfterDays({ scene, game, d }, 10);
+  assert.equal(m['42,31'], undefined, 'built lot');
+  assert.equal(m['41,31'], 'water', 'its neighbour still has one');
+});
+
+test('hovering a stuck lot sets scene.lotHint with the reason and the fix', (t) => {
+  const { scene, game, c, d } = markerCity(t);
+  scene.hover.x = 30; scene.hover.y = 31;
+  c.zone[31 * MAP_W + 30] = 1;
+  recompute(c);
+  scene.render();
+  assert.equal(scene.lotHint, null, 'a served lot has nothing to say');
+  c.zone[31 * MAP_W + 44] = 1;
+  recompute(c);
+  scene.render();
+  assert.equal(scene.lotHint, null, 'the hint only concerns the tile under the pointer');
+  scene.hover.x = 44; scene.hover.y = 31;
+  scene.render();
+  assert.match(scene.lotHint, /^No power: /, 'beyond the turbine: power comes first');
+  c.zone[31 * MAP_W + 38] = 1; // past the pipe, inside the turbine's reach
+  scene.hover.x = 38; scene.hover.y = 31;
+  scene.render();
+  assert.match(scene.lotHint, /^No water: /);
+  assert.equal(scene._stuckSince.size, 2, 'both stuck lots are being watched');
+  // The hint is there from the first day on, before any marker shows.
+  game.tick = 0;
+  scene.render();
+  assert.match(scene.lotHint, /^No water: /);
+  scene.hover.x = -1; scene.hover.y = -1;
+  scene.render();
+  assert.equal(scene.lotHint, null, 'pointer off the map: no hint');
+});
+
+test('the power view marks an uncovered zoned lot in the brick colour', (t) => {
+  const { scene, canvas, c } = markerCity(t);
+  canvas.getContext().calls.length = 0;
+  scene.hover.x = -1; scene.hover.y = -1;
+  c.zone[31 * MAP_W + 44] = 1; // beyond the turbine
+  c.zone[31 * MAP_W + 30] = 1; // served
+  recompute(c);
+  scene.setOverlay('power');
+  scene.render();
+  const ctx = canvas.getContext();
+  const brick = ctx.calls.filter((k) => k[0] === 'fillStyle' && k[1] === PALETTE_C.brick);
+  assert.equal(brick.length, 1, 'one lot marked as uncovered');
+});
+
+test('the water view marks a dry zoned lot in the brick colour', (t) => {
+  const { scene, canvas, c } = markerCity(t);
+  canvas.getContext().calls.length = 0;
+  scene.hover.x = -1; scene.hover.y = -1;
+  c.zone[31 * MAP_W + 40] = 1; // past the pipe
+  c.zone[31 * MAP_W + 25] = 1; // next to the pipe
+  recompute(c);
+  scene.setOverlay('water');
+  scene.render();
+  const ctx = canvas.getContext();
+  const brick = ctx.calls.filter((k) => k[0] === 'fillStyle' && k[1] === PALETTE_C.brick);
+  assert.equal(brick.length, 1, 'one lot marked as uncovered');
 });
