@@ -779,6 +779,16 @@ test('touch: a tap uses the tool on the tile under the finger; with no tool it s
   finger(canvas, win, 'pointerup', 1, x + 40, y, { timeStamp: 4150 });
   assert.equal(game.calls.length, 0, 'a 40 px drag places nothing');
   assert.ok(Math.abs((scene.camera.x - cam.x) + 40 / scene.worldScale) < 1e-9, 'it panned instead');
+  // A finger that wanders 40 px and comes back to where it landed is a pan
+  // too, not a tap.
+  scene.centerOn(31, 31);
+  const [wx, wy] = tileScreen(scene, 30, 30);
+  finger(canvas, win, 'pointerdown', 1, wx, wy, { timeStamp: 4200 });
+  finger(canvas, win, 'pointermove', 1, wx + 40, wy, { timeStamp: 4250 });
+  finger(canvas, win, 'pointermove', 1, wx, wy, { timeStamp: 4300 });
+  finger(canvas, win, 'pointerup', 1, wx, wy, { timeStamp: 4330 });
+  assert.equal(game.calls.length, 0, 'a wander and return is not a tap');
+  game.calls.length = 0;
 
   // A finger held down for 600 ms is not a tap... unless it was a long
   // press (500 ms without moving), which places on release. (The camera

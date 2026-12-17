@@ -1443,7 +1443,7 @@ export class Scene {
   // A finger landed at (pt). One finger pans from here; the second starts the
   // two-finger gesture; a third changes nothing (the first two own it).
   _touchDown(id, pt, now) {
-    const t = { id, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0: now, long: false, tap: true, timer: null };
+    const t = { id, x: pt.x, y: pt.y, sx: pt.x, sy: pt.y, t0: now, long: false, tap: true, moved: 0, timer: null };
     this._touches.set(id, t);
     this._pointer = { x: pt.x, y: pt.y };
     this._updateHover();
@@ -1509,6 +1509,9 @@ export class Scene {
     if (!t) return;
     const px = t.x, py = t.y;
     t.x = pt.x; t.y = pt.y;
+    // The furthest the finger got from where it landed: a tap is a release
+    // that never moved away, even if it wandered and came back.
+    t.moved = Math.max(t.moved, Math.hypot(t.x - t.sx, t.y - t.sy));
     if (this._touches.size === 1) {
       // One finger: the camera follows it with no lag, like a right drag.
       this.panBy(-(t.x - px) / this.worldScale, -(t.y - py) / this.worldScale);
@@ -1600,7 +1603,7 @@ export class Scene {
     }
     if (this._touches.size) return; // a finger left over: not the one that pans
     this.panning = false;
-    const moved = Math.hypot(pt.x - t.sx, pt.y - t.sy);
+    const moved = Math.max(t.moved, Math.hypot(pt.x - t.sx, pt.y - t.sy));
     const held = now - t.t0;
     if (commit && t.tap && moved < TAP_SLOP && (held < TAP_MS || t.long)) {
       this._pointer = { x: pt.x, y: pt.y };
