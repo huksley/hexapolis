@@ -940,6 +940,11 @@ test('a 400-day run does not throw and the population grows', () => {
   game.placeBuilding('watertower', CX + 2, CY + 7); // adjacent to the CY+8 pipe
   game.placeBuilding('park', CX + 4, CY + 2);
   game.placeBuilding('school', CX - 6, CY + 2);
+  // Two more parks east of the commercial row lift its land value over the
+  // 45 an upgrade needs (industry's pollution pulls it below that on its
+  // own), so some shops become offices in every run, whatever the seed.
+  game.placeBuilding('park', CX + 8, CY + 5);
+  game.placeBuilding('park', CX + 8, CY + 1);
   // Every zone row is adjacent to a road: CY+1..CY+3 touch CY and CY+4,
   // CY+5..CY+7 touch CY+4 and CY+8, CY+9 touches CY+8.
   game.zoneRect(CX - 6, CY + 1, 13, 3, 'residential');

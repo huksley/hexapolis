@@ -10,6 +10,7 @@ import {
   GROWTH, ZONE_IDS, RES_DEMAND_FLOOR, HOUSE_SIZES, HOUSE_SHAPES, houseShares,
   createCity, inBounds, placeBuilding, removeBuilding, recompute, growStep, buildingAt,
   unitsOf, residentsOf, powerNeed, waterNeed, lotProblem, WATER_REACH,
+  residentsNear, lotDemand, WORKFORCE_REACH, WORKFORCE_REACH_MIN, WORKFORCE_DEMAND_FLOOR,
 } from '../src/sim/city.js';
 import { Game } from '../src/sim/game.js';
 import { saveGame, loadGame, SAVE_KEY } from '../src/sim/save.js';
@@ -526,4 +527,97 @@ test('lotProblem says why a zoned lot is not growing: road, then power, then wat
   assert.ok(placeBuilding(city, 'house', 26, 22) || true);
   city.footprint[idx(26, 22)] = 1;
   assert.equal(lotProblem(city, 26, 22), null, 'a built lot');
+});
+
+// ---------------------------------------------------------------------------
+// The first shop
+
+// A piped street with four commercial lots on its north side, four houses
+// beside them (`near`) or twenty tiles west of them (`far`: the same
+// residents, out of the lot's reach), and a powered landmark with 60 jobs
+// far to the east. With 32 residents (a workforce of 19) against 60 jobs the
+// city-wide commercial demand sits at its minimum (0.1), so only the
+// workforce floor (WORKFORCE_DEMAND_FLOOR, for a lot with 20+ residents
+// within WORKFORCE_REACH tiles) tells the two towns apart.
+function shopTown(seed, near) {
+  const city = createCity(seed, { starter: false });
+  for (let y = 22; y <= 40; y++) for (let x = 1; x <= 52; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 1; x <= 52; x++) { city.road[idx(x, 30)] = 1; city.water[idx(x, 30)] = 1; }
+  for (let x = 24; x <= 27; x++) city.zone[idx(x, 29)] = ZONE_IDS.commercial;
+  const hx = near ? 24 : 4;
+  for (let i = 0; i < 4; i++) assert.ok(placeBuilding(city, 'house', hx + i, 31), 'a house');
+  for (let x = hx; x <= 10; x++) city.water[idx(x, 31)] = 1; // the houses' pipe, joined to the street's
+  assert.ok(placeBuilding(city, 'wind', 23, 27), 'a turbine over the shop lots');
+  assert.ok(placeBuilding(city, 'watertower', 22, 26), 'a tower');
+  for (let y = 27; y <= 29; y++) city.water[idx(22, y)] = 1; // its pipe, down to the street
+  assert.ok(placeBuilding(city, 'wind', hx - 1, 31), 'a turbine over the houses');
+  assert.ok(placeBuilding(city, 'transamerica', 45, 24), 'the job source, far from the lots');
+  assert.ok(placeBuilding(city, 'wind', 48, 24), 'powering it');
+  recompute(city);
+  return city;
+}
+
+test('a commercial lot with 20+ residents within 8 tiles grows its shop even when the city has too many jobs', () => {
+  const near = shopTown(1, true);
+  assert.equal(near.population, 32, 'four houses');
+  assert.ok(near.jobs >= 60, 'the landmark provides the jobs');
+  assert.ok(residentsNear(near, 25, 29) >= 20, 'the residents are within reach of the lots');
+  assert.equal(lotDemand(near, 25, 29, ZONE_IDS.commercial), WORKFORCE_DEMAND_FLOOR, 'the floor lifts the lot above the minimum');
+  assert.ok(lotDemand(near, 25, 29, ZONE_IDS.residential) >= RES_DEMAND_FLOOR, 'homes take the city-wide factor');
+  const far = shopTown(1, false);
+  assert.equal(far.population, near.population, 'the same residents');
+  assert.equal(far.jobs, near.jobs, 'and the same jobs');
+  assert.ok(residentsNear(far, 25, 29) < WORKFORCE_REACH_MIN, 'but out of reach of the lots');
+  assert.ok(lotDemand(far, 25, 29, ZONE_IDS.commercial) < WORKFORCE_DEMAND_FLOOR, 'no floor there');
+  assert.equal(lotProblem(far, 25, 29), 'demand', 'the marker says why the lot waits');
+
+  // The same seed and the same days: the lots beside the houses grow their
+  // first shop within days, the others wait far longer or never.
+  const firstShopDay = (city, days) => {
+    for (let d = 1; d <= days; d++) {
+      growStep(city); recompute(city);
+      if (city.buildings.some((b) => b.zone === 'commercial')) return d;
+    }
+    return null;
+  };
+  const a = firstShopDay(near, 40), b = firstShopDay(shopTown(1, false), 40);
+  assert.ok(a !== null && a <= 10, `the first shop beside the houses: day ${a}`);
+  assert.ok(b === null || b >= 2 * a, `without residents in reach: day ${b} (or never)`);
+
+  // Over several seeds, the lots with residents in reach grow about three
+  // times as many shops in 15 days as the others.
+  let nearShops = 0, farShops = 0;
+  for (let seed = 1; seed <= 7; seed++) {
+    for (const [isNear, count] of [[true, (n) => { nearShops += n; }], [false, (n) => { farShops += n; }]]) {
+      const city = shopTown(seed, isNear);
+      for (let d = 1; d <= 15; d++) { growStep(city); recompute(city); }
+      count(city.buildings.filter((bb) => bb.zone === 'commercial').length);
+    }
+  }
+  assert.ok(nearShops >= 2.5 * farShops, `shops in 15 days: ${nearShops} beside the houses vs ${farShops} far from them`);
+});
+
+test('a commercial lot next to about eight houses grows a shop within 40 days with no other jobs', () => {
+  // The brief's case: a street of eight houses and a shop lot beside them,
+  // nothing else in the city. No job shortage here either way; the point is
+  // that the shop comes, and quickly.
+  const city = createCity(3, { starter: false });
+  for (let y = 24; y <= 36; y++) for (let x = 20; x <= 44; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 20; x <= 44; x++) { city.road[idx(x, 30)] = 1; city.water[idx(x, 30)] = 1; }
+  for (let i = 0; i < 8; i++) assert.ok(placeBuilding(city, 'house', 24 + i, 31), 'a house');
+  city.zone[idx(33, 29)] = ZONE_IDS.commercial;
+  city.zone[idx(34, 29)] = ZONE_IDS.commercial;
+  assert.ok(placeBuilding(city, 'wind', 28, 28), 'a turbine');
+  assert.ok(placeBuilding(city, 'watertower', 29, 26), 'a tower');
+  for (let y = 27; y <= 29; y++) city.water[idx(29, y)] = 1;
+  recompute(city);
+  assert.ok(residentsNear(city, 33, 29) >= 20, `${residentsNear(city, 33, 29)} residents within reach`);
+  assert.equal(city.jobs, 2 + BUILDINGS.house.jobs, 'only the water tower offers jobs');
+  let day = null;
+  for (let d = 1; d <= 40 && day === null; d++) {
+    growStep(city); recompute(city);
+    if (city.buildings.some((b) => b.zone === 'commercial')) day = d;
+  }
+  assert.ok(day !== null, 'a shop grew within 40 days');
+  assert.ok(day <= 10, `and quickly: day ${day}`);
 });

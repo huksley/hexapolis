@@ -32,7 +32,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_INTEREST, LOAN_MONTHS, LOAN_PAYMENT, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_MONTHS, LOAN_PAYMENT, makeRng,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
@@ -955,7 +955,7 @@ export function lotProblem(city, x, y) {
   if (!roadAccess(city, x, y, 1, 1)) return 'road';
   if (!city.powerCover[i] || city.power.supply - city.power.demand < 1) return 'power';
   if (!city.waterLive[i] || city.waterSupply.supply - city.waterSupply.demand < 1) return 'water';
-  if (demandFactors(city)[city.zone[i]] < 0.2) return 'demand';
+  if (lotDemand(city, x, y, city.zone[i]) < 0.2) return 'demand';
   return null;
 }
 
@@ -1106,6 +1106,42 @@ function demandFactors(city) {
   };
 }
 
+// The first shop. Shops and factories need a workforce (population * 0.6)
+// and grow slowly until it exists, so a village of a few dozen people with
+// two jobs never saw a shop: with jobs = 2 and workforce = 96 the factors
+// above are 0.7 and 0.6, and a lot grows with a chance of a few percent a
+// day, but only while the balance holds, and it tips back as soon as one
+// warehouse (12 jobs) stands. A commercial or industrial lot therefore has
+// a floor when enough customers and workers live within reach: with
+// WORKFORCE_REACH_MIN residents within WORKFORCE_REACH tiles, its demand is
+// at least WORKFORCE_DEMAND_FLOOR. About eight houses make that many
+// residents, so a street of houses can grow its first shop. Once jobs exist
+// the factors above take over again (the floor only lifts a lot's demand,
+// it never lowers it).
+export const WORKFORCE_REACH = 8;        // tiles around the lot
+export const WORKFORCE_REACH_MIN = 20;   // residents within that reach
+export const WORKFORCE_DEMAND_FLOOR = 0.5;
+export function residentsNear(city, x, y, radius = WORKFORCE_REACH) {
+  let n = 0;
+  const r2 = radius * radius;
+  for (const b of city.buildings) {
+    if (b.abandoned) continue;
+    const residents = residentsOf(b);
+    if (!residents) continue;
+    // Distance from the lot to the footprint (0 when the lot is inside it).
+    const dx = Math.max(0, x - b.x, b.x - x), dy = Math.max(0, y - b.y, b.y - y);
+    if (dx * dx + dy * dy <= r2) n += residents;
+  }
+  return n;
+}
+// The demand of one zoned lot: the city-wide factor, with the workforce
+// floor for a commercial or industrial lot with enough residents in reach.
+export function lotDemand(city, x, y, zone) {
+  const d = demandFactors(city)[zone] ?? 0;
+  if (zone !== ZONE_IDS.commercial && zone !== ZONE_IDS.industrial) return d;
+  return Math.max(d, residentsNear(city, x, y) >= WORKFORCE_REACH_MIN ? WORKFORCE_DEMAND_FLOOR : 0);
+}
+
 export function growStep(city) {
   const changes = [];
   const rng = city.rng;
@@ -1170,7 +1206,10 @@ export function growStep(city) {
       if (!z || city.footprint[i]) continue;
       // The growth draw, one per free zoned tile per day; a 2-tile house may
       // draw once more for its orientation (pickHouseSize).
-      const chance = chanceScale * demand[z];
+      // The lot's demand: the city-wide factor, with the workforce floor
+      // for a shop or factory lot with enough residents in reach (see
+      // lotDemand). Residential lots take the factor as it is.
+      const chance = chanceScale * (z === ZONE_IDS.residential ? demand[z] : lotDemand(city, x, y, z));
       const roll = rng();
       const types = ZONE_BUILDINGS[zoneName(z)];
       if (!types) continue;
@@ -1270,11 +1309,7 @@ export function loanRunning(city) {
 // A fresh loan record: what the city received (principal) and the debt it
 // repays, the principal plus the interest, over `months` monthly payments.
 export function makeLoan() {
-  return {
-    principal: LOAN_PRINCIPAL,
-    left: Math.round(LOAN_PRINCIPAL * (1 + LOAN_INTEREST)),
-    months: LOAN_MONTHS,
-  };
+  return { principal: LOAN_PRINCIPAL, left: LOAN_TOTAL, months: LOAN_MONTHS };
 }
 
 // The payment due at the end of this month: LOAN_PAYMENT, or what is left
