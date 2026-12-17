@@ -12,6 +12,7 @@ import {
   eraFor, eraLabel, buildingValue, LANDMARK_LAND_BONUS,
   WATERFRONT_BONUS, NEAR_WATER_BONUS, waterSideOf,
   landmarkUnlocked, lockedReason, landmarkProgress, hasLandmark,
+  loanRunning, loanPaymentOf, makeLoan,
 } from '../src/sim/city.js';
 import { serializeCity, applySave } from '../src/sim/save.js';
 import { Game, landmarkLockedMessage } from '../src/sim/game.js';
@@ -652,6 +653,76 @@ test('monthlyBudget reports taxes and upkeep; funds change at month rollover', (
   assert.equal(events[0].report.population, city.population, 'report describes the city at rollover');
   assert.ok(city.population > 0);
   assert.equal(city.stats.history.length, 1);
+});
+
+// The loan is the recoverable failure state: a city whose funds run out can
+// borrow $10,000 at once and repays $500 a month for 24 months ($12,000 with
+// the 20% interest), one loan at a time.
+test('a loan: $10,000 at once, one at a time, $500 a month from the budget, $12,000 repaid over 24 months', () => {
+  const bus = new EventBus();
+  const game = new Game({ seed: 7, bus }); // the starter village grows on its own
+  const city = game.city;
+  const toasts = [];
+  bus.on('toast', (t) => toasts.push(t));
+  runDays(game, 20);
+  const funds0 = city.funds;
+  assert.equal(city.loan, null, 'a new city owes nothing');
+  assert.equal(loanRunning(city), false);
+  assert.equal(monthlyBudget(city).loanPayment, 0, 'no loan payment without a loan');
+
+  assert.equal(game.takeLoan(), true, 'the loan is taken');
+  assert.equal(city.funds, funds0 + 10000, 'the money arrives at once');
+  assert.deepEqual(city.loan, { principal: 10000, left: 12000, months: 24 });
+  assert.equal(loanRunning(city), true);
+
+  // A second loan while the first is running is refused, and the player
+  // hears why (a toast on the bus, like the other refusals).
+  const funds1 = city.funds;
+  const toastsBefore = toasts.length;
+  assert.equal(game.takeLoan(), false, 'no second loan');
+  assert.equal(city.funds, funds1, 'and no second $10,000');
+  assert.deepEqual(city.loan, { principal: 10000, left: 12000, months: 24 });
+  const refusal = toasts.slice(toastsBefore);
+  assert.equal(refusal.length, 1, 'one toast');
+  assert.equal(refusal[0].level, 'warn');
+  assert.match(refusal[0].text, /loan/i);
+  assert.match(refusal[0].text, /12,000/);
+
+  // The budget carries the payment as an expense, and the panel can say how
+  // many payments are left.
+  const report = monthlyBudget(city);
+  assert.equal(report.loanPayment, 500);
+  assert.equal(report.loanPaymentsLeft, 24);
+  assert.equal(report.expenses, report.upkeep + 500, 'expenses include the loan payment');
+  assert.equal(report.net, report.income - report.expenses);
+  assert.equal(report.net, report.income - report.upkeep - 500);
+
+  // A twin city without the loan: the same seed grows the same way (funds
+  // never influence growth), so the only difference in the treasury is the
+  // loan: +10,000 when taken, then its payments.
+  const twin = new Game({ seed: 7, bus: new EventBus() });
+  runDays(twin, 20);
+
+  // 24 month rollovers pay the loan off: $500 each, exactly $12,000 in all.
+  const months = [];
+  bus.on('month', (p) => months.push(p));
+  let days = 0;
+  while (city.loan && days < 800) { game.update(TICKS_PER_DAY * 250); twin.update(TICKS_PER_DAY * 250); days++; }
+  assert.equal(city.loan, null, `the loan is gone after ${days} days`);
+  assert.equal(days, 10 + 23 * 30, 'taken on day 21: the first payment at the day-30 rollover, the last 23 months later');
+  assert.equal(months.length, 24, 'one payment per month rollover');
+  assert.ok(months.every((m) => m.report.loanPayment === 500), 'every payment is $500');
+  assert.equal(months.reduce((n, m) => n + m.report.loanPayment, 0), 12000, 'exactly $12,000 was paid');
+  assert.deepEqual(months.map((m) => m.report.loanPaymentsLeft), Array.from({ length: 24 }, (_, k) => 24 - k));
+  assert.equal(monthlyBudget(city).loanPayment, 0, 'no payment once the loan is repaid');
+  assert.equal(city.funds, twin.city.funds + 10000 - 12000, 'the treasury is $2,000 behind the twin: the interest');
+  assert.ok(toasts.some((t) => /repaid/i.test(t.text) && t.level === 'info'), 'the repayment is announced');
+
+  // Once repaid, the city can borrow again.
+  const funds2 = city.funds;
+  assert.equal(game.takeLoan(), true, 'a new loan after the first is repaid');
+  assert.equal(city.funds, funds2 + 10000);
+  assert.deepEqual(city.loan, { principal: 10000, left: 12000, months: 24 });
 });
 
 test('alert when funds go negative or utilities fall short', () => {

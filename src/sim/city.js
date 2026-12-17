@@ -32,7 +32,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, ERAS, UNLOCKS, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_INTEREST, LOAN_MONTHS, LOAN_PAYMENT, makeRng,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
@@ -307,6 +307,9 @@ export function createCity(seed = 1, { starter = true } = {}) {
     buildings: [],
     nextId: 1,
     funds: START_FUNDS,
+    // The loan being repaid ({ principal, left, months }) or null; see
+    // Game.takeLoan and the Budget section below.
+    loan: null,
     population: 0,
     jobs: 0,
     happiness: 60,
@@ -1257,6 +1260,44 @@ export function growStep(city) {
 // ---------------------------------------------------------------------------
 // Budget
 
+// Is a loan being repaid? (A loan record with nothing left, or no months
+// left, counts as repaid: the Game clears it at the month rollover.)
+export function loanRunning(city) {
+  const loan = city?.loan;
+  return !!(loan && loan.left > 0 && loan.months > 0);
+}
+
+// A fresh loan record: what the city received (principal) and the debt it
+// repays, the principal plus the interest, over `months` monthly payments.
+export function makeLoan() {
+  return {
+    principal: LOAN_PRINCIPAL,
+    left: Math.round(LOAN_PRINCIPAL * (1 + LOAN_INTEREST)),
+    months: LOAN_MONTHS,
+  };
+}
+
+// The payment due at the end of this month: LOAN_PAYMENT, or what is left
+// of the debt when that is less (the last payment); 0 without a loan.
+export function loanPaymentOf(loan) {
+  if (!loan || !(loan.left > 0) || !(loan.months > 0)) return 0;
+  return Math.min(LOAN_PAYMENT, Math.round(loan.left));
+}
+
+// One month's repayment, applied by the Game at the month rollover after
+// the payment was charged through the budget: the debt and the counter of
+// payments left go down, and a loan that is repaid is gone (city.loan is
+// null again, so a new one can be taken).
+export function payLoanMonth(city) {
+  const loan = city?.loan;
+  if (!loan) return 0;
+  const paid = loanPaymentOf(loan);
+  loan.left = Math.max(0, Math.round(loan.left) - paid);
+  loan.months = Math.max(0, loan.months - 1);
+  if (loan.left <= 0 || loan.months <= 0) city.loan = null;
+  return paid;
+}
+
 export function countRoads(city) {
   let n = 0;
   for (let i = 0; i < N; i++) n += city.road[i];
@@ -1264,8 +1305,10 @@ export function countRoads(city) {
 }
 
 // Taxes from residents and jobs (happier citizens pay more of their dues)
-// minus the upkeep of buildings and roads. Does not change city.funds; the
-// Game applies report.net at the month rollover.
+// minus the upkeep of buildings and roads and the monthly payment of a
+// running loan (loanPayment, 0 when there is none). Does not change
+// city.funds or the loan; the Game applies report.net at the month rollover
+// and pays the loan down then (see Game._endOfMonth).
 export function monthlyBudget(city, report) {
   let buildingUpkeep = 0;
   for (const b of city.buildings) {
@@ -1275,15 +1318,19 @@ export function monthlyBudget(city, report) {
   const taxFactor = 0.5 + city.happiness / 200;
   const taxes = Math.round((city.population * TAX_PER_PERSON + city.jobs * TAX_PER_JOB) * taxFactor);
   const upkeep = Math.round(buildingUpkeep + roadUpkeep);
+  const loanPayment = loanPaymentOf(city.loan);
   const r = report || {};
   Object.assign(r, {
     income: taxes,
-    expenses: upkeep,
-    net: taxes - upkeep,
+    expenses: upkeep + loanPayment,
+    net: taxes - upkeep - loanPayment,
     taxes,
     upkeep,
     buildingUpkeep,
     roadUpkeep,
+    loanPayment,
+    // The payments still to come, for the "Loan (18 payments left)" row.
+    loanPaymentsLeft: city.loan?.months ?? 0,
     funds: city.funds,
     population: city.population,
     jobs: city.jobs,
