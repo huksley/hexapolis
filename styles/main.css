@@ -518,7 +518,6 @@ body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
   overflow-y: auto;
   scrollbar-width: thin;
 }
-.hud-info.has-selection .hud-hint { display: none; }
 .hud-danger {
   display: none;
   margin-top: 8px;
@@ -528,7 +527,6 @@ body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
 .hud-info.has-selection .hud-danger { display: inline-flex; }
 .hud-danger:hover { background: rgba(255, 107, 107, 0.2); border-color: var(--hud-bad); color: #fff; }
 .hud-danger:active { background: rgba(255, 107, 107, 0.28); }
-.hud-hint { margin: 0; color: var(--hud-dim); font-size: 12px; line-height: 1.4; }
 .hud-info-row {
   display: flex;
   justify-content: space-between;
@@ -991,9 +989,6 @@ body.is-phone .hud-sheet .hud-notes ul {
 }
 body.is-phone .hud-sheet .hud-info-row {
   font-size: 13px; padding: 4px 0;
-}
-body.is-phone .hud-sheet .hud-hint {
-  font-size: 13px;
 }
 body.is-phone #hud-sheet-info {
   width: auto; max-height: none; overflow: visible;

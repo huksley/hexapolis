@@ -1179,7 +1179,7 @@ export class Hud {
       if (force || this.cache.get('sel') !== 'none') {
         this.cache.set('sel', 'none');
         panel.classList.remove('has-selection');
-        body.innerHTML = '<p class="hud-hint">Pick a tool on the left, then drag to zone or build roads. Click a tile with Inspect to see its details.</p>';
+        body.innerHTML = ''; // nothing selected: no hint text here
       }
       return;
     }
