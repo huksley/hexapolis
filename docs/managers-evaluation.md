@@ -72,6 +72,16 @@ wrong and are fixed: a water tower on a tile another tower already served
 pumped nothing, and a second tower's flood stopped at the first pipe
 another tower had made live.
 
+## In the game
+
+`docs/managers-city-<id>.png` shows each city after 600 days, seen whole
+(`tools/shot-managers-city.js`): Moolah's dense commerce, Blossom's green
+towers by the river, Boris's regular grid, Pat's wall of towers with the
+landmarks. The planner's lines are in each manager's own words (Moolah:
+"laid 8 tiles of a new street. Streets bring customers."; Boris: "laid 6
+tiles of a new street. Symmetry is happiness."), so the notifications
+read as the manager speaking.
+
 ## Still open
 
 * Boris's grid is regular but small (13% of the map after 600 days): each

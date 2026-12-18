@@ -210,7 +210,7 @@ export function layBlock(ctx) {
     return say(ctx, 'skip', `a street of the new block cannot be laid; building around it.`, {});
   }
   if (!n) return null;
-  return say(ctx, 'road', `laid ${n} tiles of a new street.`, { x: x0, y: y0, count: n });
+  return say(ctx, 'road', voice(ctx, 'street', `laid ${n} tiles of a new street.`, { n }), { x: x0, y: y0, count: n });
 }
 
 // The tiles of a street that are not road yet, and whether one of them
@@ -259,7 +259,7 @@ export function pipeBlock(ctx) {
     let n = 0;
     for (let k = 1; k < path.length; k++) n += pipeLine(ctx, path[k - 1][0], path[k - 1][1], path[k][0], path[k][1]);
     n += pipeLine(ctx, x, y, x1, y1);
-    if (n) return say(ctx, 'pipe', `laid ${n} pipes under the new streets.`, { x, y, count: n });
+    if (n) return say(ctx, 'pipe', voice(ctx, 'pipes', `laid ${n} pipes under the new streets.`, { n }), { x, y, count: n });
     return null;
   }
   return null;
@@ -573,12 +573,42 @@ export function blockMid(b) {
 // This is what makes a manager build a town of joined blocks instead of a
 // ribbon along one street (docs/managers-blocks.md). A style's own goals
 // run before it and handle what is special about the style.
+// The planner's lines in the manager's own words. A style may set
+// `voice` on its context (a function of (kind, text, { n }) returning the
+// line); otherwise the planner's plain line stands.
+const VOICE = {
+  moolah: {
+    street: (t, { n }) => `laid ${n} tiles of a new street. Streets bring customers.`,
+    pipes: (t, { n }) => `laid ${n} pipes under the new streets. Dry lots earn nothing.`,
+    block: () => 'planned a new block. Room for more business.',
+  },
+  blossom: {
+    street: (t, { n }) => `laid ${n} tiles of a new street. A street is a place for a stroll.`,
+    pipes: (t, { n }) => `laid ${n} pipes under the new streets. Clear water for every garden.`,
+    block: () => 'planned a new block. Somewhere green to live.',
+  },
+  boris: {
+    street: (t, { n }) => `laid ${n} tiles of a new street. Symmetry is happiness.`,
+    pipes: (t, { n }) => `laid ${n} pipes under the new streets. Every street, piped.`,
+    block: () => 'planned a new block. In its place, on the grid.',
+  },
+  prepper: {
+    street: (t, { n }) => `laid ${n} tiles of a new street. A road out is a road home.`,
+    pipes: (t, { n }) => `laid ${n} pipes under the new streets. Water where you cannot see it.`,
+    block: () => 'planned a new block. More ground to hold.',
+  },
+};
+function voice(ctx, kind, text, extra) {
+  const v = VOICE[ctx.spec?.id]?.[kind];
+  return v ? v(text, extra) : text;
+}
+
 export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, align = null, near = false, perStep = 4 } = {}) {
   const plan = ctx.state.plan;
   if (!plan.block || blockDone(ctx)) {
     const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist, align: typeof align === 'function' ? align(ctx) : align, near });
     if (!started) return null;
-    return say(ctx, 'wait', 'planned a new block.', {});
+    return say(ctx, 'wait', voice(ctx, 'block', 'planned a new block.', {}), {});
   }
   const cur = plan.block;
   cur.idle = cur.idle || 0;
