@@ -354,9 +354,30 @@ export class Game {
     const m = city.manager;
     if (!m) return;
     if ((this.totalDays - m.since) % MANAGER_STEP_DAYS !== 0) return;
+    const before = this._tileSnapshot();
     const change = managerStep(city, this, m);
     if (!change) return;
+    this._noteManagerTiles(before);
     this._emit('manager', change);
+  }
+
+  // The four tile grids a manager command can change, before a step.
+  _tileSnapshot() {
+    const c = this.city;
+    return { zone: c.zone.slice(), road: c.road.slice(), water: c.water.slice(), footprint: c.footprint.slice() };
+  }
+
+  // Every tile that differs from the snapshot was changed by the manager's
+  // step: mark it in city.managerTiles so the next appointment leaves it
+  // out of the protected set (the manager's own work stays editable).
+  _noteManagerTiles(before) {
+    const c = this.city;
+    const n = MAP_W * MAP_H;
+    if (!c.managerTiles || c.managerTiles.length !== n) c.managerTiles = new Uint8Array(n);
+    for (const key of ['zone', 'road', 'water', 'footprint']) {
+      const grid = c[key], was = before[key];
+      for (let i = 0; i < n; i++) if (grid[i] !== was[i]) c.managerTiles[i] = 1;
+    }
   }
 
   // The manager resigns because the salary could not be paid for three
