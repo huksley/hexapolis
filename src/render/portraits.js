@@ -122,10 +122,11 @@ const mapAll = (pts, f) => pts.map(f);
 // The coat: the body from below the frame edge up to the shoulders, then
 // the slope up to the collar. `cx` shifts the shoulders (a shrug).
 function coat(b, o) {
-  const bot = ring(-8, 0, 0, o.bottomRx, o.bottomRy);
+  // The hem: a rounded chest line, this far above the frame's bottom.
+  const hem = ring(o.zHem, 0, 0, o.bottomRx, o.bottomRy);
   const sh = ring(o.zShoulder, 0, 0, o.shoulderRx, o.shoulderRy);
   const neck = ring(o.zNeck, 0, 0, o.neckRx, o.neckRy);
-  b.sides(bot, sh, o.colour);
+  b.sides(hem, sh, o.colour);
   b.sides(sh, neck, o.colour);
   // The front of the coat at height z: the body's front plane below the
   // shoulders, the slope above them.
@@ -156,11 +157,12 @@ function neck(b, z0, z1, r, colour) {
 function head(b, o, colour) {
   const chin = ring(o.zChin, 0, 0, o.chinRx, o.chinRy);
   const top = ring(o.zTop, 0, 0, o.rx, o.ry);
-  b.sides(chin, top, colour, [1]);
+  // The side of the head (toward the camera's right) in the skin's shade,
+  // the front of the face (drawn after it, below) in the skin's own tone.
+  b.sides(chin, top, shade(colour, 0.9), [1]);
   const yC = o.chinRy * 0.924, yT = o.ry * 0.924;
-  // The front of the face is drawn once, below, in the skin's own tone.
   const faceQuad = [chin[1], chin[2], top[2], top[1]];
-  b.poly(faceQuad, colour, { normal: FACE_NORMAL });
+  b.poly(faceQuad, shade(colour, 1.0), { flat: true });
   // The face plane at height z (the front face leans out toward the top).
   return (z) => yC + ((yT - yC) * (z - o.zChin)) / (o.zTop - o.zChin);
 }
@@ -233,18 +235,14 @@ function pictureHat(b, H, o) {
   const at = (u, v, w) => H(P(fx + R.x * u + N.x * w, fy + R.y * u + N.y * w, z0 + 11 + v));
   const face = (pts, colour, n) => b.poly(pts, colour, { normal: n, force: true });
   const ringAt = (r, w) => { const p = []; for (let k = 0; k < 10; k++) { const a = (k / 10) * Math.PI * 2 + Math.PI / 10; p.push(at(Math.cos(a) * r, Math.sin(a) * r, w)); } return p; };
-  const disc = ringAt(11, 0), inner = ringAt(5.5, 1.2), tip = ringAt(14.5, 0);
-  // Petal rim: the band between the outer and the inner ring, in two tones.
-  for (let k = 0; k < 10; k++) {
-    const k1 = (k + 1) % 10;
-    face([disc[k], disc[k1], inner[k1], inner[k]], k % 2 ? o.flower : C.roofRedDark, { x: -0.3, y: 0.6, z: 0.74 });
-  }
-  // The five petal tips between the rim's points, so the outline reads as a flower.
-  for (let k = 1; k < 10; k += 2) {
-    face([disc[k], tip[k], disc[(k + 1) % 10]], o.flower, { x: -0.3, y: 0.6, z: 0.74 });
+  const disc = ringAt(10, 0), tip = ringAt(14.5, 0);
+  // Five petals: a zigzag rim around the disc, lit from the upper left.
+  for (let k = 0; k < 5; k++) {
+    const a = k * 2, a1 = (k * 2 + 1) % 10, a2 = (k * 2 + 2) % 10;
+    face([disc[a], tip[a1], disc[a2]], o.flower, { x: -0.3, y: 0.6, z: 0.74 });
   }
   // The heart of the flower.
-  const heart = ringAt(4.4, 2);
+  const heart = ringAt(6.5, 1.2);
   b.poly(heart, C.gold, { flat: true, force: true });
 }
 
@@ -281,7 +279,7 @@ const SKIN = C.wallCream;
 // shoulders, a dark slate coat, a moustache. Busy: a gold coin over the hat.
 function moolah(b, mood) {
   const broke = mood === 'broke';
-  const o = coat(b, { colour: C.roofBlue, bottomRx: 33, bottomRy: 15, shoulderRx: 29, shoulderRy: 14, neckRx: 11, neckRy: 10, zShoulder: Z_SHOULDER, zNeck: Z_NECK });
+  const o = coat(b, { colour: C.roofBlue, bottomRx: 30, bottomRy: 15, shoulderRx: 27, shoulderRy: 14, neckRx: 11, neckRy: 10, zShoulder: Z_SHOULDER - 4, zNeck: Z_NECK, zHem: 2 });
   // A gold watch chain across the vest: one glint of the accent at 32 px.
   shirtV(b, o, C.wallWhite, 9, 5);
   b.poly([P(-4, o.frontY(Z_NECK - 2) + 0.8, Z_NECK - 2), P(4, o.frontY(Z_NECK - 2) + 0.8, Z_NECK - 2), P(3, o.frontY(Z_NECK - 7) + 0.9, Z_NECK - 7), P(-3, o.frontY(Z_NECK - 7) + 0.9, Z_NECK - 7)], C.gold, { flat: true, force: true });
@@ -295,7 +293,7 @@ function moolah(b, mood) {
   const ym = fy(Z_TOP - 14) + 0.6;
   b.poly([P(0, ym, Z_TOP - 13), P(-8, ym, Z_TOP - 14.5), P(-1, ym, Z_TOP - 16)], C.trunk, { flat: true, force: true });
   b.poly([P(0, ym, Z_TOP - 13), P(1, ym, Z_TOP - 16), P(8, ym, Z_TOP - 14.5)], C.trunk, { flat: true, force: true });
-  mouth(b, fy, Z_TOP - 22, C.brickDark, mood, 4.5);
+  mouth(b, fy, Z_TOP - 22, C.brickDark, mood, 5.5);
   const top = topHat(b, identity, { z: Z_HAT, brim: 30, crown: 21, height: 30, colour: C.roofBlueDark, band: C.gold, sag: broke ? 1 : 0 });
   if (mood === 'busy') {
     // The coin: a gold disc with a dark rim and a bright heart.
@@ -310,7 +308,7 @@ function moolah(b, mood) {
 // Blossom: a very wide copper picture hat with a red flower, a bob, a white
 // boa, wide shoulders, a red coat.
 function blossom(b, mood) {
-  const o = coat(b, { colour: C.roofRed, bottomRx: 46, bottomRy: 17, shoulderRx: 44, shoulderRy: 16, neckRx: 12, neckRy: 11, zShoulder: Z_SHOULDER, zNeck: Z_NECK });
+  const o = coat(b, { colour: C.roofRed, bottomRx: 50, bottomRy: 17, shoulderRx: 48, shoulderRy: 17, neckRx: 12, neckRy: 11, zShoulder: Z_SHOULDER + 6, zNeck: Z_NECK + 4, zHem: 8 });
   // The bob falls around the head; the face shows in front of it.
   b.sides(ring(Z_CHIN + 14, 0, -1, 24, 22), ring(Z_TOP, 0, 0, 25, 23), C.trunk);
   // The boa: a soft ring of white over the shoulders.
@@ -324,8 +322,8 @@ function blossom(b, mood) {
   nose(b, fy, Z_TOP - 9, SKIN);
   mouth(b, fy, Z_TOP - 21, C.roofRedDark, mood, 6);
   // Broke: the hat tips down over one eye.
-  const H = mood === 'broke' ? roll(-4, Z_HAT, 0.14) : identity;
-  pictureHat(b, H, { z: Z_HAT, brim: 58, crown: 24, height: 15, colour: C.copper, flower: C.roofRed, fx: 34, fy: 30 });
+  const H = mood === 'broke' ? compose(shift(0, 3, -7), roll(0, Z_HAT, 0.2)) : identity;
+  pictureHat(b, H, { z: Z_HAT, brim: 62, crown: 24, height: 15, colour: C.copper, flower: C.roofRed, fx: 36, fy: 30 });
   if (mood === 'busy') sweatDrop(b, 14, fy(Z_TOP - 21) + 0.6, Z_TOP - 24);
 }
 
@@ -338,12 +336,12 @@ function boris(b, mood) {
     b.poly([P(-31, -8, 36), P(-26.5, -8, 36), P(-38.5, -8, 82), P(-43, -8, 82)], C.steel, { normal: { x: 0, y: 1, z: 0 }, force: true });
     b.poly([P(-50, -8, 78), P(-50, -8, 95), P(-45, -8, 95), P(-45, -8, 87), P(-39, -8, 87), P(-39, -8, 95), P(-34, -8, 95), P(-34, -8, 78)], C.steelDark, { flat: true, force: true });
   }
-  const o = coat(b, { colour: C.wallWhite, bottomRx: 40, bottomRy: 16, shoulderRx: 38, shoulderRy: 15, neckRx: 12, neckRy: 10, zShoulder: Z_SHOULDER, zNeck: Z_NECK });
+  const o = coat(b, { colour: C.wallWhite, bottomRx: 48, bottomRy: 17, shoulderRx: 43, shoulderRy: 16, neckRx: 12, neckRy: 10, zShoulder: Z_SHOULDER - 2, zNeck: Z_NECK, zHem: 0 });
   shirtV(b, o, C.wallWhiteShade, 13, 8);
   shirtV(b, o, C.water, 16, 3);
   collar(b, o, C.wallWhite, Z_NECK - 1, Z_NECK + 7, 13, 12);
   neck(b, Z_NECK + 5, Z_CHIN + 2, 7.5, SKIN);
-  const fy = head(b, { zChin: Z_CHIN, zTop: Z_TOP, chinRx: 18, chinRy: 17, rx: 20, ry: 20 }, SKIN);
+  const fy = head(b, { zChin: Z_CHIN - 3, zTop: Z_TOP - 1, chinRx: 19, chinRy: 18, rx: 21, ry: 21 }, SKIN);
   // The pencil behind the ear, then the ear over its lower end.
   const xe = 18.9;
   b.poly([P(xe, 5, Z_TOP - 2), P(xe, 7.5, Z_TOP - 1), P(xe, -4, Z_TOP + 12), P(xe, -6.5, Z_TOP + 11)], C.wood, { flat: true, force: true });
@@ -362,7 +360,7 @@ function boris(b, mood) {
 // collar, a backpack strap, a brown coat.
 function prepper(b, mood) {
   const broke = mood === 'broke';
-  const o = coat(b, { colour: C.wood, bottomRx: 42, bottomRy: 17, shoulderRx: 40, shoulderRy: 16, neckRx: 12, neckRy: 10, zShoulder: Z_SHOULDER, zNeck: Z_NECK });
+  const o = coat(b, { colour: C.wood, bottomRx: 36, bottomRy: 16, shoulderRx: 34, shoulderRy: 15, neckRx: 12, neckRy: 10, zShoulder: Z_SHOULDER + 5, zNeck: Z_NECK + 3, zHem: 10 });
   shirtV(b, o, C.roofBlue, 12, 6);
   // The backpack strap over the visible shoulder, with a buckle.
   b.poly([P(6, o.frontY(Z_NECK - 1) + 0.5, Z_NECK - 1), P(13, o.frontY(Z_NECK - 1) + 0.5, Z_NECK - 1), P(22, o.frontY(Z_SHOULDER) + 0.5, Z_SHOULDER), P(15, o.frontY(Z_SHOULDER) + 0.5, Z_SHOULDER)], C.trunk, { flat: true, force: true });
@@ -370,7 +368,7 @@ function prepper(b, mood) {
   b.poly([P(17.5, o.frontY(26) + 0.9, 26), P(22, o.frontY(26) + 0.9, 26), P(23.5, o.frontY(19) + 0.9, 19), P(19, o.frontY(19) + 0.9, 19)], C.steel, { flat: true, force: true });
   collar(b, o, C.wood, Z_NECK - 1, Z_NECK + 11, 15, 13);
   neck(b, Z_NECK + 8, Z_CHIN + 2, 7.5, SKIN);
-  const fy = head(b, { zChin: Z_CHIN, zTop: Z_TOP, chinRx: 14, chinRy: 15, rx: 19, ry: 20 }, SKIN);
+  const fy = head(b, { zChin: Z_CHIN + 2, zTop: Z_TOP - 2, chinRx: 13, chinRy: 14, rx: 17.5, ry: 18.5 }, SKIN);
   // Stubble on the jaw.
   b.poly([P(-11, fy(Z_CHIN + 1) + 0.4, Z_CHIN + 1), P(11, fy(Z_CHIN + 1) + 0.4, Z_CHIN + 1), P(13, fy(Z_CHIN + 10) + 0.4, Z_CHIN + 10), P(-13, fy(Z_CHIN + 10) + 0.4, Z_CHIN + 10)], C.wallCreamShade, { flat: true, force: true });
   ear(b, 17.6, Z_TOP - 14, C.wallCreamShade);

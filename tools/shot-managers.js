@@ -51,22 +51,21 @@
   // The 32 px portraits as the top bar draws them (a button tile), each
   // with a 3x blow-up beside it, in the empty right half of the sheet.
   const x0 = COL + 4 * (TILE + 22) + 6;
-  text(x0, 96, 'Top bar', 17);
-  text(x0, 114, '32 px, and 3x', 13, '#9fb0c4', 400);
+  text(x0, 96, 'Top bar: 32 px, and 3x', 15);
   const small = document.createElement('canvas');
   small.width = 40; small.height = 40;
   const sctx = small.getContext('2d');
   PORTRAIT_IDS.forEach((id, i) => {
     const mood = i % 2 ? 'busy' : 'ok';
-    const y = 136 + i * 108;
+    const y = 150 + i * 108;
     sctx.clearRect(0, 0, 40, 40);
-    sctx.fillStyle = '#2b3a50';
-    sctx.fillRect(0, 0, 40, 40);
     sctx.save();
     sctx.translate(4, 4);
     drawPortrait(sctx, id, 32, mood);
     sctx.restore();
     ctx.imageSmoothingEnabled = false;
+    ctx.fillStyle = '#2b3a50';
+    ctx.fillRect(x0, y, 40, 40);
     ctx.drawImage(small, 0, 0, 40, 40, x0, y, 40, 40);
     ctx.drawImage(small, 0, 0, 40, 40, x0 + 60, y - 40, 120, 120);
     ctx.imageSmoothingEnabled = true;
