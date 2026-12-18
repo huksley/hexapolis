@@ -624,6 +624,241 @@ body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
 .hud-toast.is-warn { border-color: var(--hud-warn); color: var(--hud-warn); }
 .hud-toast.is-bad { border-color: var(--hud-bad); color: var(--hud-bad); }
 
+/* ---------- City managers: the top-bar button and the hiring panel ---------- */
+/* The button sits left of the date: the portrait of the manager in office
+   at 32 px (or an empty chair), a one-word label, and a tooltip naming the
+   manager and the salary. Its box is 36 px tall so the 32 px portrait has
+   a 1 px frame; the bar is 44 px. */
+.hud-manager-btn {
+  flex: 0 0 auto;
+  height: 36px;
+  min-width: 36px;
+  padding: 0 8px 0 2px;
+  gap: 6px;
+  border-radius: 9px;
+}
+.hud-manager-btn-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--hud-dim);
+}
+.hud-manager-btn:hover .hud-manager-btn-label { color: var(--hud-text); }
+.hud-manager-face {
+  display: block;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.35);
+}
+.hud-manager-face-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+/* On the phone the bar has no room: the desktop copy hides and the button
+   lives in the stats sheet, as a full-width row. */
+.hud-manager-btn-phone { display: none; }
+body.is-phone .js-managers-desktop { display: none; }
+
+/* The hiring panel. On the phone it is a bottom sheet like the City sheet
+   (the .hud-sheet rules above); on the desktop it is a panel anchored under
+   the button, about 420 px wide, ending above the right column. */
+.hud-managers-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hud-manager-office {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 10px;
+  border: 1px solid var(--hud-accent);
+  border-radius: 12px;
+  background: var(--hud-accent-soft);
+}
+.hud-manager-office[hidden] { display: none; }
+.hud-manager-office .hud-manager-face { width: 96px; height: 96px; border-radius: 14px; }
+.hud-manager-office-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: flex-start;
+}
+.hud-manager-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--hud-text);
+}
+.hud-manager-name small {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--hud-dim);
+}
+.hud-manager-since {
+  margin: 0;
+  font-size: 12px;
+  color: var(--hud-dim);
+}
+.hud-manager-dismiss { height: 28px; font-size: 12px; }
+.hud-manager-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.hud-manager-row {
+  display: flex;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--hud-border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.04);
+}
+.hud-manager-row.is-office { border-color: var(--hud-accent); background: var(--hud-accent-soft); }
+.hud-manager-row .hud-manager-face { width: 96px; height: 96px; border-radius: 14px; }
+.hud-manager-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.hud-manager-blurb {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--hud-text);
+  /* Two lines, then an ellipsis (the whole blurb is in the title). */
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.hud-manager-refuses {
+  margin: 0;
+  font-size: 11px;
+  color: var(--hud-warn);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.hud-manager-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 2px;
+}
+.hud-manager-terms {
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--hud-dim);
+  white-space: nowrap;
+}
+.hud-manager-appoint { flex: 0 0 auto; height: 28px; font-size: 12px; }
+.hud-manager-appoint:disabled { cursor: default; opacity: 0.9; }
+.hud-manager-appoint:disabled:active { transform: none; }
+/* A manager's line in the notifications: the accent edge of an info note,
+   with a small portrait-free marker so it reads as the manager's voice. */
+.hud-note.is-manager { border-left-color: var(--hud-good); }
+
+/* Desktop: a panel under the button, right of the bar, scrolling when the
+   four rows are taller than the space above the right column. */
+body:not(.is-phone) .hud-managers {
+  position: absolute;
+  top: calc(var(--hud-top) - 4px);
+  right: 160px;
+  width: min(420px, calc(100vw - 32px));
+  max-height: calc(100% - var(--hud-top) - 10px);
+  display: flex;
+  flex-direction: column;
+  background: var(--hud-bg-solid);
+  border: 1px solid var(--hud-border);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  z-index: 6;
+  overflow: hidden;
+}
+body:not(.is-phone) .hud-managers[hidden] { display: none; }
+body:not(.is-phone) .hud-managers .hud-sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px 6px 14px;
+  border-bottom: 1px solid var(--hud-border);
+  flex: 0 0 auto;
+}
+body:not(.is-phone) .hud-managers .hud-sheet-head h3 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--hud-text);
+}
+body:not(.is-phone) .hud-managers .hud-sheet-body {
+  overflow-y: auto;
+  padding: 8px 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  scrollbar-width: thin;
+}
+
+@media (max-width: 980px) {
+  /* The wrapped bar: the panel starts under the second row, nearer the
+     right edge (the button sits at the end of the clock group). */
+  body:not(.is-phone) .hud-managers { right: 12px; }
+}
+
+/* Phone: the panel is a bottom sheet (the .hud-sheet rules); the portraits
+   are 48 px, so two rows fit above the tool sheet. */
+body.is-phone .hud-manager-btn-phone {
+  display: flex;
+  grid-column: 1 / -1;
+  margin: 6px 2px 2px;
+  height: 44px;
+  min-height: 44px;
+  padding: 0 10px 0 6px;
+  gap: 10px;
+  justify-content: flex-start;
+}
+body.is-phone .hud-manager-btn-phone .hud-manager-btn-label {
+  font-size: 13px;
+  font-weight: 600;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--hud-text);
+}
+body.is-phone .hud-manager-office .hud-manager-face,
+body.is-phone .hud-manager-row .hud-manager-face {
+  width: 48px;
+  height: 48px;
+  border-radius: 10px;
+}
+body.is-phone .hud-manager-office { padding: 8px; gap: 10px; }
+body.is-phone .hud-manager-row { padding: 8px; gap: 10px; }
+body.is-phone .hud-manager-name { font-size: 14px; }
+body.is-phone .hud-manager-name small { display: block; margin-left: 0; }
+body.is-phone .hud-manager-appoint { min-width: 44px; height: 36px; min-height: 36px; }
+body.is-phone .hud-manager-dismiss { min-width: 44px; height: 36px; min-height: 36px; }
+body.is-phone .hud-managers { z-index: 8; }
+
 /* ---------- Small screens ---------- */
 @media (max-width: 980px) {
   /* The bar wraps into two rows (brand and clock, then the stats), about
