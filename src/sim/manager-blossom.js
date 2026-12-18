@@ -19,6 +19,7 @@ const SHOPS_WAITING = 8;          // no more shops while this many empty lots wa
 const INDUSTRY_TILES = 4;         // industrial lots zoned per step
 const INDUSTRY_WAITING = 6;       // no more industry while this many empty lots wait
 const TREES_PER_STEP = 6;         // trees planted per step
+const TREES_EVERY = 3;            // ... at most every this many steps
 const TREES_PER_HOME = 2;         // ... until the town has this many per home
 const PARKS_PER_RESIDENTS = 200;  // one park for every this many residents
 const PROMENADES_PER_STEP = 3;    // promenade tiles laid per step
@@ -142,13 +143,18 @@ function landmarkFirst(ctx) {
 
 // ---------------------------------------------------------------------------
 // Goal 1: homes on the ready tiles near the homes that stand. She zones no
-// more while HOMES_WAITING empty home lots are waiting to grow: a street of
-// bare lots is not a pretty sight, and the other goals get their turn.
+// more while HOMES_WAITING empty home lots are waiting to grow (a street of
+// bare lots is not a pretty sight), and never on two steps in a row (the
+// beauty, the services and the shops get the step between): otherwise the
+// first goal that finds a lot would take every step.
 function blossomHomes(ctx) {
+  const plan = ctx.state.plan;
+  if (plan.blossomHomesStep === ctx.state.step - 1) return null;
   if (emptyLots(ctx, ZONE_IDS.residential) >= HOMES_WAITING) return null;
   const tiles = readyTiles(ctx, nearHomes(homeLots(ctx))).slice(0, HOMES_TILES);
   const n = zoneTiles(ctx, tiles, ZONE_IDS.residential);
   if (!n) return null;
+  plan.blossomHomesStep = ctx.state.step;
   return say(ctx, 'zone', `zoned ${plural(n, 'home lot')} by the old ones.`, { x: tiles[0][0], y: tiles[0][1], count: n });
 }
 
@@ -173,6 +179,8 @@ function blossomUtilities(ctx) {
     delete plan.blossomNeedsUtilities;
     return null;
   }
+  // The end's water comes with the pipe under the street (blossomStreet);
+  // only its power is built here.
   const near = at || homeCentre(homeLots(ctx));
   if (at ? !c.powerCover[idx(at[0], at[1])] : c.power.supply - c.power.demand < POWER_SPARE) {
     const site = placeAt(ctx, 'wind', turbineSites(ctx, near));
@@ -219,26 +227,25 @@ function turbineSites(ctx, near) {
   return sites.map(([x, y]) => [x, y]);
 }
 
-// A water tower inside the power cover, near (x, y) first, with a pipe beside
-// its lot: one that touches a live pipe is built at once, otherwise a pipe is
-// laid from the live network toward the tile beside the best site (a tower
-// pumps only through a pipe next to it, and only with power of its own).
+// A water tower inside the power cover, nearest (x, y) first, that will pump
+// from the day it stands: a pipe beside its lot with live water. A site that
+// touches a live pipe is built at once; otherwise a pipe is laid from the
+// live network to the tile beside the best site (a tower pumps only through a
+// pipe next to it, and only with power of its own), and the tower follows on a
+// later step. A tower by a dead pipe would add to the supply figure and pump
+// nothing, so the live pipe is what counts.
 function waterTower(ctx, near) {
   const c = ctx.city, spec = BUILDINGS.watertower, sites = [];
   for (let y = 1; y < MAP_H - 1; y++) {
     for (let x = 1; x < MAP_W - 1; x++) {
       if (!siteFree(ctx, x, y, spec.w, spec.h) || !c.powerCover[idx(x, y)]) continue;
-      const pipe = nearestLivePipe(ctx, x, y);
-      if (!pipe) continue;
       const d = Math.abs(x - near[0]) + Math.abs(y - near[1]);
-      // A site that touches a pipe already is built at once; the others need
-      // a pipe laid to them first.
-      sites.push([x, y, (touchesPipe(ctx, x, y) ? 0 : 100) + (d <= 4 ? 0 : 1000) + d]);
+      sites.push([x, y, d, touchesLive(ctx, x, y)]);
     }
   }
   sites.sort((a, b) => a[2] - b[2]);
-  for (const [x, y] of sites.slice(0, 8)) {
-    if (touchesPipe(ctx, x, y)) {
+  for (const [x, y, , live] of sites.slice(0, 6)) {
+    if (live) {
       const at = placeAt(ctx, 'watertower', [[x, y]]);
       if (at) return say(ctx, 'place', 'built a water tower. Clear water for every garden.', { x, y });
       return null;
@@ -246,10 +253,20 @@ function waterTower(ctx, near) {
     const beside = freeNeighbour(ctx, x, y);
     if (!beside) continue;
     const n = pipeAlong(ctx, x, y, beside[0], beside[1]);
-    if (!n || !c.water[idx(beside[0], beside[1])]) continue;
+    if (!n || !c.waterLive[idx(beside[0], beside[1])]) continue;
     return say(ctx, 'pipe', `laid ${plural(n, 'pipe tile')} toward a new water tower.`, { x: beside[0], y: beside[1], count: n });
   }
   return null;
+}
+
+// Does a pipe beside the lot at (x, y) carry live water (the tower pumps)?
+function touchesLive(ctx, x, y) {
+  const c = ctx.city;
+  for (const [dx, dy] of ORTHO) {
+    const nx = x + dx, ny = y + dy;
+    if (inMap(nx, ny) && c.water[idx(nx, ny)] && c.waterLive[idx(nx, ny)]) return true;
+  }
+  return false;
 }
 
 function touchesPipe(ctx, x, y) {
@@ -277,6 +294,10 @@ function freeNeighbour(ctx, x, y) {
 function blossomStreet(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
   if (plan.blossomNeedsUtilities) return null;
+  // A street takes a step every other step at most: the trees, the services
+  // and the shops get the step between (the street is for the homes, the
+  // homes are for the people, and the people want a pretty town).
+  if (plan.blossomStreetStep === ctx.state.step - 1) return null;
   let street = plan.blossomStreet;
   if (!street) {
     // Only when no ready lot is left anywhere (the homes goal may simply be
@@ -287,20 +308,63 @@ function blossomStreet(ctx) {
     plan.blossomStreet = street;
   }
   const from = street.run;
+  // A pipe under the street's new tiles first, when the end has left the
+  // water's reach (a pipe may share a road tile): the lots on both sides are
+  // served by a pipe under the road.
+  const dry = dryRoadTiles(ctx, street);
+  if (dry) {
+    const n = pipeAlong(ctx, from[0], from[1], dry[0], dry[1]);
+    if (n) return say(ctx, 'pipe', `laid ${plural(n, 'pipe tile')} along the new street.`, { x: dry[0], y: dry[1], count: n });
+    giveUpStreet(ctx);
+    return null;
+  }
   const step = Math.min(STREET_RUN, Math.max(1, STREET_LONG - street.length));
   const to = [from[0] + street.dir[0] * step, from[1] + street.dir[1] * step];
   const n = roadLine(ctx, from[0], from[1], to[0], to[1]);
   // Nothing could be laid (the map edge, water, the player's work): give
   // this street up; the next one starts elsewhere.
-  if (!n) { delete plan.blossomStreet; plan.streetEnd = null; return null; }
+  if (!n) { giveUpStreet(ctx); return null; }
+  plan.blossomStreetStep = ctx.state.step;
   street.length += n;
   street.run = runEnd(from, to, n);
   const [ex, ey] = street.run;
-  if (street.length >= STREET_LONG || !covered(ctx, ex, ey)) {
+  // The street is long enough, or its end has left the power cover: the end
+  // then asks for the utilities (blossomUtilities) before the lots along it
+  // grow. Water is brought to the street by the pipe above, power by a
+  // turbine at the end.
+  if (street.length >= STREET_LONG || !c.powerCover[idx(ex, ey)]) {
     plan.blossomNeedsUtilities = [ex, ey];
     delete plan.blossomStreet;
   }
   return say(ctx, 'road', `laid ${plural(n, 'tile')} of a new street for the homes to come.`, { x: from[0], y: from[1], count: n });
+}
+
+// The road tiles of the street laid so far that have no live water beside or
+// under them (their lots could never grow), the farthest first.
+function dryRoadTiles(ctx, street) {
+  const c = ctx.city, out = [];
+  for (const [x, y] of streetTiles(street)) {
+    if (!c.road[idx(x, y)]) continue;
+    if (c.waterLive[idx(x, y)]) continue;
+    out.push([x, y, Math.abs(x - street.start[0]) + Math.abs(y - street.start[1])]);
+  }
+  out.sort((a, b) => b[2] - a[2]);
+  return out.length ? [out[0][0], out[0][1]] : null;
+}
+
+// The tiles of the street from its start to its current end.
+function streetTiles(street) {
+  const out = [];
+  const [sx, sy] = street.start, [ex, ey] = street.run;
+  const x0 = Math.min(sx, ex), x1 = Math.max(sx, ex), y0 = Math.min(sy, ey), y1 = Math.max(sy, ey);
+  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) out.push([x, y]);
+  return out;
+}
+
+function giveUpStreet(ctx) {
+  const plan = ctx.state.plan;
+  delete plan.blossomStreet;
+  plan.streetEnd = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -308,7 +372,12 @@ function blossomStreet(ctx) {
 // never on a street front), and a plaza when there is none.
 function blossomTrees(ctx) {
   const homes = homeLots(ctx);
-  if (count(ctx, 'tree') < TREES_PER_HOME * homes.length) {
+  const plan = ctx.state.plan;
+  // The trees come in now and then (every TREES_EVERY steps at most): a
+  // garden a step would leave no step for the fire station and the parks.
+  const step = ctx.state.step || 0;
+  const due = !plan.blossomTrees || step - plan.blossomTrees >= TREES_EVERY;
+  if (due && count(ctx, 'tree') < TREES_PER_HOME * homes.length) {
     const spots = sitesNearHomes(ctx, homes, 1, 1, 4, false, true).slice(0, TREES_PER_STEP * 3);
     let n = 0, first = null;
     for (const [x, y] of spots) {
@@ -318,7 +387,10 @@ function blossomTrees(ctx) {
       if (!first) first = [x, y];
       n++;
     }
-    if (n) return say(ctx, 'place', `planted ${plural(n, 'tree')} by the homes. They will be lovely in spring.`, { x: first[0], y: first[1], count: n });
+    if (n) {
+      plan.blossomTrees = step;
+      return say(ctx, 'place', `planted ${plural(n, 'tree')} by the homes. They will be lovely in spring.`, { x: first[0], y: first[1], count: n });
+    }
   }
   if (count(ctx, 'plaza')) return null;
   const at = placeAt(ctx, 'plaza', sitesNearHomes(ctx, homes, 1, 1, 6, true, false));
@@ -444,6 +516,6 @@ function blossomNoCoal(ctx) {
 // parks and the promenade; the word that she is saving; the shops; and, past
 // 300 residents, the industry at the edge.
 export const beautyGoals = [
-  landmarkFirst, blossomHomes, blossomUtilities, blossomStreet, blossomTrees,
-  blossomServices, blossomParks, blossomLandmark, blossomShops, blossomIndustry, blossomNoCoal,
+  landmarkFirst, blossomHomes, blossomUtilities, blossomStreet, blossomShops,
+  blossomTrees, blossomServices, blossomParks, blossomLandmark, blossomIndustry, blossomNoCoal,
 ];
