@@ -24,7 +24,7 @@
 // `patBroke` (the steps a wanted thing could not be paid for).
 import { MAP_W, MAP_H, BUILDINGS, LANDMARKS, ROAD_COST } from './core.js';
 import { ZONE_IDS, lockedReason, roadAccess } from './city.js';
-import { say, placeAt, siteFree } from './managers-kit.js';
+import { say, placeAt, siteFree, inMap } from './managers-kit.js';
 import { developBlock, nextBlock, blockNeeds, blockLots, blockMid, BLOCK_DEPTH, cx, cy } from './managers-blocks.js';
 
 const BLOCK_LEN = 8;             // tiles: two rows of six lots between the streets
@@ -39,6 +39,7 @@ const SIDES = 8;                 // sides of town tried for a block that joins
 const GOLDEN = 2.4;              // radians between one block's side and the next
 const LOAN_STEPS = 3;            // steps without the money for a wanted thing before the loan
 const STREET_SAFE = ROAD_COST * BLOCK_LEN; // the price of the longest street of a block
+const STUCK_STEPS = 3;           // steps a cut-off block is given before it is given up
 const idx = (x, y) => y * MAP_W + x;
 const sparePower = (c) => c.power.supply - c.power.demand;
 const spareWater = (c) => c.waterSupply.supply - c.waterSupply.demand;
@@ -277,46 +278,111 @@ function landmarkSites(ctx, type) {
 function chooseMix(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
   if (plan.patHomes === undefined) plan.patHomes = HOMES_PER_JOBS; // the first block is a jobs block: the starter town has work for two
-  if (c.jobs >= c.population * JOBS_PER_RESIDENT) { plan.patHomes = 0; return HOMES_MIX; }
-  plan.patHomes = (plan.patHomes || 0) + 1;
-  if (plan.patHomes > HOMES_PER_JOBS) { plan.patHomes = 0; return JOBS_MIX; }
+  // Every block counts as a homes block unless it is the jobs block due;
+  // the jobs block is due when the homes blocks since the last one reach
+  // HOMES_PER_JOBS and the city has fewer jobs than workers.
+  plan.patHomes += 1;
+  if (plan.patHomes > HOMES_PER_JOBS && c.jobs < c.population * JOBS_PER_RESIDENT) {
+    plan.patHomes = 0;
+    return JOBS_MIX;
+  }
   return HOMES_MIX;
 }
 
+// The tiles of a block's streets, along each street line.
+function streetTiles(b) {
+  const out = [];
+  for (const [x0, y0, x1, y1] of b.streets) {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    for (let x = x0, y = y0; ; x += dx, y += dy) {
+      out.push([x, y]);
+      if (x === x1 && y === y1) break;
+    }
+  }
+  return out;
+}
+
+// Can the planner's pipes reach the tiles (a block's streets, laid or to be
+// laid)? Its pipe path walks roads and pipes, PIPE_REACH steps at most, to a
+// live pipe (managers-blocks.js, pipePath); the same walk from the tiles
+// says whether a way exists. A block beyond it gets no pipes, and its lots
+// never grow.
+const PIPE_REACH = 24;
+function pipeReachable(ctx, tiles) {
+  const c = ctx.city;
+  const seen = new Uint8Array(MAP_W * MAP_H);
+  let frontier = [];
+  for (const [x, y] of tiles) {
+    if (!inMap(x, y)) continue;
+    const i = idx(x, y);
+    if (c.terrain[i] === 'water' || c.footprint[i]) continue;
+    seen[i] = 1;
+    frontier.push(i);
+    if (c.water[i] && c.waterLive[i]) return true;
+  }
+  for (let depth = 0; depth < PIPE_REACH && frontier.length; depth++) {
+    const next = [];
+    for (const i of frontier) {
+      const x = i % MAP_W, y = (i - x) / MAP_W;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (!inMap(nx, ny)) continue;
+        const j = idx(nx, ny);
+        if (seen[j]) continue;
+        if (!c.road[j] && !c.water[j]) continue;
+        seen[j] = 1;
+        if (c.water[j] && c.waterLive[j]) return true;
+        next.push(j);
+      }
+    }
+    frontier = next;
+  }
+  return false;
+}
+
 // The middle of the block the planner would lay for the point `prefer`, when
-// that block joins the streets already there (one of its streets is a road
-// already: an island of streets gets no pipes, and its lots never grow).
-// Null when no block fits or the best one stands alone.
+// that block joins the streets already there and its pipes can reach a live
+// pipe: one of its streets is a road already, and a pipe path exists from
+// its streets (an island of streets gets no pipes, and its lots never
+// grow). Null when no block fits or the best one stands alone.
+//
+// The middle is what `prefer` returns, so that the planner lays that very
+// block: with the middle as the point, the planner's own choice is checked
+// to be the same block (a point attracts the block nearest to it, but the
+// planner also weighs the centre and the roads).
 function joinedMid(ctx, prefer) {
   const b = nextBlock(ctx, { len: BLOCK_LEN, prefer });
   if (!b) return null;
   const c = ctx.city;
-  for (const [x0, y0, x1, y1] of b.streets) {
-    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
-    for (let x = x0, y = y0; ; x += dx, y += dy) {
-      if (c.road[idx(x, y)]) return blockMid(b);
-      if (x === x1 && y === y1) break;
-    }
-  }
-  return null;
+  const tiles = streetTiles(b);
+  if (!tiles.some(([x, y]) => c.road[idx(x, y)])) return null;
+  if (!pipeReachable(ctx, tiles)) return null;
+  const mid = blockMid(b);
+  const again = nextBlock(ctx, { len: BLOCK_LEN, prefer: mid });
+  if (!again || again.x !== b.x || again.y !== b.y || again.axis !== b.axis) return null;
+  return mid;
 }
 
 // Where the next block goes: a jobs block in the ring of industry, RING_MIN
 // to RING_MAX tiles from the centre; a homes block near the centre. A new
 // side of town for every block, all around the centre; the first side whose
-// block joins the streets already there wins (a point on the ring beyond the
-// streets would be an island). The point returned is the middle of that
-// block, so the planner lays that very one.
+// block joins the streets already there and can be piped wins (a point on
+// the ring beyond the streets would be an island). The ring is tried all
+// around first for a jobs block, then near the centre; the other way round
+// for homes. Without any, the centre.
 function prefer(ctx) {
   const plan = ctx.state.plan;
   plan.patMix = chooseMix(ctx);
   const jobs = plan.patMix === JOBS_MIX;
   plan.patBlocks = (plan.patBlocks || 0) + 1;
-  const r = jobs ? (RING_MIN + RING_MAX) / 2 : HOMES_R;
-  for (let k = 0; k < SIDES; k++) {
-    const a = (plan.patBlocks + k) * GOLDEN;
-    const mid = joinedMid(ctx, [cx() + Math.cos(a) * r, cy() + Math.sin(a) * r]);
-    if (mid) return mid;
+  const ring = (RING_MIN + RING_MAX) / 2;
+  const radii = jobs ? [ring, HOMES_R] : [HOMES_R, ring];
+  for (const r of radii) {
+    for (let k = 0; k < SIDES; k++) {
+      const a = (plan.patBlocks + k) * GOLDEN;
+      const mid = joinedMid(ctx, [cx() + Math.cos(a) * r, cy() + Math.sin(a) * r]);
+      if (mid) return mid;
+    }
   }
   return [cx(), cy()];
 }
@@ -328,7 +394,37 @@ function mix(city) {
   return city.manager?.plan?.patMix || HOMES_MIX;
 }
 
+// A block that cannot be finished: its streets are laid, but a free lot
+// has no street beside it (a house of the town grew into the street the
+// block was about to lay, so the street stopped short), or its lots are dry
+// and no pipe path reaches its streets; nothing more can be done for it. The planner would wait for that lot for ever; after
+// STUCK_STEPS steps without a change the block is given up the way the
+// planner gives up an unservable one, and the city grows somewhere else.
+function stuckBlock(ctx) {
+  const b = ctx.state.plan.block, plan = ctx.state.plan;
+  if (!b || b.next < b.streets.length || b.unservable) { plan.patStuck = 0; return null; }
+  const c = ctx.city;
+  const lots = blockLots(b);
+  const noRoad = lots.some(([x, y]) => {
+    const i = idx(x, y);
+    if (c.zone[i] || c.footprint[i] || !ctx.free(x, y)) return false;
+    return !(c.road[idx(x, y - 1)] || c.road[idx(x, y + 1)] || c.road[idx(x - 1, y)] || c.road[idx(x + 1, y)]);
+  });
+  // Cut off from the pipes: dry lots, and no pipe path from the streets
+  // (the streets were laid toward a live pipe that has not been reached).
+  const dry = lots.some(([x, y]) => !c.waterLive[idx(x, y)] && !c.footprint[idx(x, y)]);
+  const noPipe = dry && !pipeReachable(ctx, streetTiles(b));
+  if (!noRoad && !noPipe) { plan.patStuck = 0; return null; }
+  plan.patStuck = (plan.patStuck || 0) + 1;
+  if (plan.patStuck < STUCK_STEPS) return null;
+  plan.patStuck = 0;
+  b.unservable = true;
+  return say(ctx, 'skip', 'a street of the new block is cut off; building elsewhere.', {});
+}
+
 function develop(ctx) {
+  const ch = stuckBlock(ctx);
+  if (ch) return ch;
   // A street of a block is laid in one step; when the money for the whole
   // street is not there (the month's taxes are due), the step waits, so the
   // street is never laid short (a short street would end in a dead end).
@@ -336,7 +432,7 @@ function develop(ctx) {
   if ((!b || b.next < b.streets.length) && !ctx.afford(STREET_SAFE)) {
     return say(ctx, 'wait', 'waiting for the month\'s taxes: a street is laid whole or not at all.', {});
   }
-  return developBlock(ctx, { mix, len: BLOCK_LEN, prefer, perStep: 5 });
+  return developBlock(ctx, { mix, len: BLOCK_LEN, prefer, perStep: 6 });
 }
 
 // Goal order: the utilities to twice the demand, a landmark whenever one is
