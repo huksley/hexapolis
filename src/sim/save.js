@@ -51,6 +51,14 @@ export function serializeCity(city) {
   out.services = { ...city.services };
   // The loan being repaid, or null when there is none.
   out.loan = city.loan && typeof city.loan === 'object' ? { ...city.loan } : null;
+  // The manager in office (docs/managers-contract.md): the state and the two
+  // tile grids that tell its work from the player's. `plan` is JSON by
+  // contract (plain objects, arrays, numbers), so it is written as it is.
+  out.manager = city.manager ? JSON.parse(JSON.stringify(city.manager)) : null;
+  if (city.managerTiles && city.managerProtected) {
+    out.managerTiles = Array.from(city.managerTiles);
+    out.managerProtected = Array.from(city.managerProtected);
+  }
   out.stats = { history: (city.stats.history || []).slice(-24) };
   if (typeof city.rng?.state === 'function') out.rngState = city.rng.state();
   return out;
@@ -95,6 +103,16 @@ export function applySave(city, data) {
     }
   }
   city.stats = { history: Array.isArray(data.stats?.history) ? data.stats.history : [] };
+  // The manager in office; a save without one (or from before managers)
+  // loads with no manager.
+  city.manager = null;
+  city.managerTiles = new Uint8Array(n);
+  city.managerProtected = new Uint8Array(n);
+  if (data.manager && typeof data.manager === 'object' && typeof data.manager.id === 'string') {
+    city.manager = { ...data.manager, plan: (data.manager.plan && typeof data.manager.plan === 'object') ? { ...data.manager.plan } : {}, unpaid: data.manager.unpaid || 0 };
+  }
+  if (Array.isArray(data.managerTiles)) city.managerTiles.set(Uint8Array.from(data.managerTiles));
+  if (Array.isArray(data.managerProtected)) city.managerProtected.set(Uint8Array.from(data.managerProtected));
   if (typeof data.rngState === 'number' && typeof city.rng?.setState === 'function') city.rng.setState(data.rngState);
   return city;
 }
@@ -155,7 +173,7 @@ export function gameSignature(game) {
   for (let i = 0; i < zone.length; i++) {
     tiles += zone[i] + 4 * road[i] + 16 * water[i] + (footprint[i] ? 256 : 0);
   }
-  return `${game.tick}|${game.totalDays}|${c.funds}|${c.buildings.length}|${c.nextId}|${tiles}`;
+  return `${game.tick}|${game.totalDays}|${c.funds}|${c.buildings.length}|${c.nextId}|${tiles}|${c.manager?.id || ''}|${c.manager?.step || 0}`;
 }
 
 // The autosave timers of the main loop. `now` must be one clock for every

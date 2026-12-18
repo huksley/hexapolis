@@ -13,13 +13,14 @@
 // are left untouched.
 import {
   MAP_W, MAP_H, TICKS_PER_DAY, TICKS_PER_MONTH, BUILDINGS, ZONE_COST, ROAD_COST, BRIDGE_COST, PIPE_COST, BULLDOZE_COST,
-  LANDMARKS, UNLOCKS, LOAN_PAYMENT, LOAN_MONTHS,
+  LANDMARKS, UNLOCKS, LOAN_PAYMENT, LOAN_MONTHS, managerSpec,
 } from './core.js';
 import {
   createCity, canBuildAt, placementProblem, placeBuilding, removeBuilding, recompute, growStep, monthlyBudget, zoneId, zoneName, waterNeed,
   lockedReason, landmarkUnlocked, loanRunning, makeLoan, payLoanMonth,
 } from './city.js';
 import { TrafficSystem } from './traffic.js';
+import { MANAGER_STEP_DAYS, createManagerState, managerStep, noteUnpaidMonth } from './managers.js';
 
 const TICK_MS = 250;
 const MAX_CATCHUP_TICKS = 64;      // never simulate more than this per update() call
@@ -144,6 +145,69 @@ export class Game {
   }
 
   // -------------------------------------------------------------------------
+  // City managers (docs/managers-plan.md, docs/managers-sim.md)
+
+  // The manager in office: { id, since, step, plan, unpaid, lastStep } or null.
+  // The state lives on the city so it travels with the save; this getter is
+  // the contract the HUD and the tests read.
+  get manager() { return this.city.manager || null; }
+
+  // Appoint a manager. Refused, with a toast saying why, when the id is not
+  // in the catalog, the fee is not affordable or that manager is already in
+  // office. Otherwise the fee is charged once, the tiles the player owns are
+  // recorded (the manager builds around them), and any manager in office is
+  // replaced.
+  appointManager(id) {
+    const city = this.city;
+    const spec = managerSpec(id);
+    if (!spec) {
+      this._emit('toast', { text: 'There is no such manager.', level: 'warn' });
+      return false;
+    }
+    if (city.manager?.id === id) {
+      this._emit('toast', { text: `${spec.name} is already in office.`, level: 'warn' });
+      return false;
+    }
+    if (city.funds < spec.fee) {
+      this._emit('toast', { text: `Not enough funds to appoint ${spec.name} (fee $${spec.fee}).`, level: 'warn' });
+      return false;
+    }
+    city.funds -= spec.fee;
+    if (city.manager) this._emit('toast', { text: `${managerSpec(city.manager.id)?.name || 'The manager'} has left office.`, level: 'info' });
+    city.manager = createManagerState(id, this.totalDays);
+    this._protectPlayerTiles();
+    this._emit('manager', { kind: 'appoint', id, text: `${spec.name} takes office.` });
+    return true;
+  }
+
+  // Dismiss the manager in office. Returns true when there was one.
+  dismissManager() {
+    const city = this.city;
+    if (!city.manager) return false;
+    const spec = managerSpec(city.manager.id);
+    city.manager = null;
+    this._emit('manager', { kind: 'dismiss', text: `${spec?.name || 'The manager'} has been dismissed.` });
+    return true;
+  }
+
+  // The tiles the player owns: everything zoned, roaded, piped or built at
+  // the moment of appointment (the starter town counts as the player's). A
+  // manager never builds on these; the tiles it changes itself are tracked
+  // in city.managerTiles so its own earlier work stays editable for it.
+  _protectPlayerTiles() {
+    const city = this.city;
+    const n = MAP_W * MAP_H;
+    if (!city.managerTiles || city.managerTiles.length !== n) city.managerTiles = new Uint8Array(n);
+    const owned = city.managerProtected;
+    if (!owned || owned.length !== n) city.managerProtected = new Uint8Array(n);
+    else owned.fill(0);
+    for (let i = 0; i < n; i++) {
+      if (city.managerTiles[i]) continue;
+      if (city.zone[i] || city.road[i] || city.water[i] || city.footprint[i]) city.managerProtected[i] = 1;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Time
 
   get day() { return this.city.day; }
@@ -192,6 +256,7 @@ export class Game {
     recompute(city);
     this._checkUnlocks();
     this._checkAlerts();
+    this._managerStep();
     if (this.tick % TICKS_PER_MONTH === 0) this._endOfMonth();
   }
 
@@ -276,25 +341,61 @@ export class Game {
     if (city.stats.history.length > 240) city.stats.history.splice(0, city.stats.history.length - 240);
     this._emit('month', { month: city.month, year: city.year, report });
     if (hadLoan && !city.loan) this._emit('toast', { text: 'The loan is fully repaid.', level: 'info' });
+    // The salary went out with the budget: funds below zero now count as an
+    // unpaid month, and three in a row make the manager resign.
+    if (city.manager && noteUnpaidMonth(city)) this._managerResigns();
+  }
+
+  // One step of the manager's plan, every MANAGER_STEP_DAYS days counted from
+  // the day it was appointed, after the day's growth. The change is emitted
+  // as a 'manager' event with the notification line in `text`.
+  _managerStep() {
+    const city = this.city;
+    const m = city.manager;
+    if (!m) return;
+    if ((this.totalDays - m.since) % MANAGER_STEP_DAYS !== 0) return;
+    const before = this._tileSnapshot();
+    const change = managerStep(city, this, m);
+    if (!change) return;
+    this._noteManagerTiles(before);
+    this._emit('manager', change);
+  }
+
+  // The four tile grids a manager command can change, before a step.
+  _tileSnapshot() {
+    const c = this.city;
+    return { zone: c.zone.slice(), road: c.road.slice(), water: c.water.slice(), footprint: c.footprint.slice() };
+  }
+
+  // Every tile that differs from the snapshot was changed by the manager's
+  // step: mark it in city.managerTiles so the next appointment leaves it
+  // out of the protected set (the manager's own work stays editable).
+  _noteManagerTiles(before) {
+    const c = this.city;
+    const n = MAP_W * MAP_H;
+    if (!c.managerTiles || c.managerTiles.length !== n) c.managerTiles = new Uint8Array(n);
+    for (const key of ['zone', 'road', 'water', 'footprint']) {
+      const grid = c[key], was = before[key];
+      for (let i = 0; i < n; i++) if (grid[i] !== was[i]) c.managerTiles[i] = 1;
+    }
+  }
+
+  // The manager resigns because the salary could not be paid for three
+  // months. Nothing is demolished; the city keeps what was built.
+  _managerResigns() {
+    const city = this.city;
+    const m = city.manager;
+    if (!m) return;
+    const spec = managerSpec(m.id);
+    city.manager = null;
+    this._emit('toast', { text: `${spec?.name || 'The manager'} resigns: the city could not pay the salary for three months.`, level: 'warn' });
+    this._emit('manager', { kind: 'resign', id: m.id, text: `${spec?.name || 'The manager'} resigns.` });
   }
 
   // Take the loan: LOAN_PRINCIPAL at once, repaid from the monthly budget
   // (loanPayment) over LOAN_MONTHS months. One loan at a time: while one is
   // being repaid the request is refused and the player hears why, like the
   // other refusals. Returns true when the money arrived.
-  // Appoint a city manager (docs/managers-plan.md). Their plan is run by
-  // the managers module, one step every MANAGER_STEP_DAYS days; the fee is
-  // charged here. Refused, with a toast, when the fee is not affordable or
-  // the manager is already in office.
-  appointManager(id) {
-    return false;
-  }
-
-  // Dismiss the manager in office (true when there was one).
-  dismissManager() {
-    return false;
-  }
-
   takeLoan() {
     const city = this.city;
     if (loanRunning(city)) {
