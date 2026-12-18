@@ -33,6 +33,9 @@ const ENTRY = 'src/main.js';
 export const PAGE_FILES = ['styles/main.css', 'favicon.ico', 'apple-touch-icon.png'];
 
 const IMPORT_RE = /^[ \t]*import\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
+// import('./x.js') : a module loaded on first use. The bundle has no module
+// loader, so it becomes a promise of the module already in the bundle.
+const DYNAMIC_IMPORT_RE = /\bimport\(\s*['"](\.[^'"]+)['"]\s*(?:,[^)]*)?\)/g;
 const REEXPORT_RE = /^[ \t]*export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
 const EXPORT_LIST_RE = /^[ \t]*export\s*\{([\s\S]*?)\}\s*;?[ \t]*$/gm;
 
@@ -71,6 +74,10 @@ function parse(id, source) {
     imports.push({ from: spec, names, namespace });
     deps.add(spec);
     return '';
+  });
+  code = code.replace(DYNAMIC_IMPORT_RE, (all, spec) => {
+    deps.add(spec);
+    return `__load(__self, ${JSON.stringify(spec)})`;
   });
   code = code.replace(REEXPORT_RE, (all, list, spec) => {
     const names = list.split(',').map((s) => s.trim()).filter(Boolean).map((t) => {
@@ -146,8 +153,14 @@ export async function bundle(entryRel = ENTRY) {
   for (const file of order) {
     const mod = modules.get(file);
     const out = [];
+    // A dynamic import inside this module names its target relative to
+    // this file; it resolves to the bundled module's exports.
+    const loads = {};
+    for (const spec of mod.deps) loads[spec] = modKey(resolveImport(file, spec));
+    out.push(`__loads[${JSON.stringify(modKey(file))}] = ${JSON.stringify(loads)};`);
     out.push(`// ---- ${mod.id} ----`);
     out.push(`__defs[${JSON.stringify(modKey(file))}] = function () {`);
+    out.push(`const __self = ${JSON.stringify(modKey(file))};`);
     for (const imp of mod.imports) {
       const from = resolve(dirname(file), imp.from);
       const target = modules.get(from);
@@ -260,6 +273,7 @@ async function main() {
 'use strict';
 const __defs = Object.create(null);
 const __cache = Object.create(null);
+const __loads = Object.create(null); // per module: the dynamic imports it makes, by specifier
 // Returns a module's exports, running the module the first time it is asked for.
 function __req(key) {
   if (__cache[key]) return __cache[key];
@@ -268,6 +282,11 @@ function __req(key) {
   const made = __defs[key]();
   if (made) Object.assign(exports, made);
   return exports;
+}
+// The bundle's import(): the module is already here, so this resolves to
+// its exports at once (as a promise, like the real one).
+function __load(fromKey, spec) {
+  return Promise.resolve(__req(__loads[fromKey][spec]));
 }
 ${code}
 __req(${JSON.stringify(modKey(join(root, ENTRY)))});
