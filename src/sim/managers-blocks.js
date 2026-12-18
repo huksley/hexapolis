@@ -139,32 +139,106 @@ export function layBlock(ctx) {
   const [x0, y0, x1, y1] = b.streets[b.next];
   const n = roadLine(ctx, x0, y0, x1, y1);
   b.next++;
-  if (!n) return null;
+  // A street that cannot be laid (a pipe stub of the player's, water) is
+  // skipped: the block closes with the streets it has.
+  if (!n) {
+    b.skipped = (b.skipped || 0) + 1;
+    return say(ctx, 'skip', `a street of the new block cannot be laid; building around it.`, {});
+  }
   return say(ctx, 'road', `laid ${n} tiles of a new street.`, { x: x0, y: y0, count: n });
 }
 
-// A pipe under the block's streets, from the live network nearest the
-// block. One run per step. Returns null when every street has its pipe.
+// Pipes for the block, from the live network nearest it, until every lot
+// is within WATER_REACH (2) tiles of a live pipe. The pipes run under the
+// block's streets (a pipe may share a road tile), one run per step, each
+// from the live pipe nearest its start so the new pipe is fed. Returns the
+// change, or null when every lot has water in reach.
 export function pipeBlock(ctx) {
-  const plan = ctx.state.plan;
-  const b = plan.block;
+  const b = ctx.state.plan.block;
   if (!b) return null;
   const c = ctx.city;
+  if (!blockLots(b).some(([x, y]) => !c.waterLive[y * MAP_W + x])) return null;
+  // The dry streets of the block, one run per step, each fed from the live
+  // pipe nearest its start. The run to the street goes along the street
+  // that is already piped or along a street of the block, never through a
+  // lot (a pipe through a lot makes the lot unusable).
   for (const [x0, y0, x1, y1] of b.streets) {
     const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
-    let x = x0, y = y0;
-    for (let guard = 0; guard <= MAP_W + MAP_H; guard++) {
+    const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
+    let x = x0, y = y0, dry = -1;
+    for (let k = 0; k <= steps; k++) {
       const i = y * MAP_W + x;
-      if (c.road[i] && !c.water[i] && !ctx.protected[i]) {
-        const n = pipeAlong(ctx, x, y, x1, y1) || pipeLine(ctx, x, y, x1, y1);
-        if (n) return say(ctx, 'pipe', `laid ${n} pipes under the new streets.`, { x, y, count: n });
-        return null;
-      }
-      if (x === x1 && y === y1) break;
+      if (c.road[i] && !c.water[i] && !ctx.protected[i]) { dry = k; break; }
       x += dx; y += dy;
     }
+    if (dry < 0) continue;
+    // The fed pipe nearest the dry street's start, reached along roads: the
+    // pipe follows that path tile by tile, then runs along the street.
+    const path = pipePath(ctx, x, y);
+    if (!path) return null;
+    let n = 0;
+    for (let k = 1; k < path.length; k++) n += pipeLine(ctx, path[k - 1][0], path[k - 1][1], path[k][0], path[k][1]);
+    n += pipeLine(ctx, x, y, x1, y1);
+    if (n) return say(ctx, 'pipe', `laid ${n} pipes under the new streets.`, { x, y, count: n });
+    return null;
   }
   return null;
+}
+
+// The path along roads from the live pipe nearest (x, y) back to (x, y),
+// within 24 tiles (a breadth-first walk over road tiles; the pipe may run
+// under them). Returns the tiles from the pipe to (x, y), or null.
+function pipePath(ctx, x, y) {
+  const c = ctx.city;
+  const prev = new Int32Array(MAP_W * MAP_H).fill(-1);
+  const seen = new Uint8Array(MAP_W * MAP_H);
+  let frontier = [[x, y]];
+  seen[y * MAP_W + x] = 1;
+  for (let depth = 0; depth < 24 && frontier.length; depth++) {
+    const next = [];
+    for (const [px, py] of frontier) {
+      const i = py * MAP_W + px;
+      if (c.water[i] && c.waterLive[i]) {
+        const path = [[px, py]];
+        let k = i;
+        while (k >= 0 && !(k % MAP_W === x && Math.floor(k / MAP_W) === y)) { k = prev[k]; if (k >= 0) path.push([k % MAP_W, Math.floor(k / MAP_W)]); }
+        path.reverse();
+        return path;
+      }
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const nx = px + dx, ny = py + dy;
+        const j = ny * MAP_W + nx;
+        if (!inMap(nx, ny) || seen[j]) continue;
+        if (!c.road[j] && !c.water[j]) continue; // the pipe runs under roads, and joins pipes
+        seen[j] = 1;
+        prev[j] = i;
+        next.push([nx, ny]);
+      }
+    }
+    frontier = next;
+  }
+  return null;
+}
+
+function isLot(ctx, x, y) {
+  const b = ctx.state.plan.block;
+  if (!b) return false;
+  return blockLots(b).some(([lx, ly]) => lx === x && ly === y);
+}
+
+// The pipe tile with live water nearest (x, y), within 20 tiles.
+function nearestLive(ctx, x, y) {
+  const c = ctx.city;
+  let best = null, bestD = Infinity;
+  for (let ty = Math.max(0, y - 20); ty <= Math.min(MAP_H - 1, y + 20); ty++) {
+    for (let tx = Math.max(0, x - 20); tx <= Math.min(MAP_W - 1, x + 20); tx++) {
+      const i = ty * MAP_W + tx;
+      if (!c.water[i] || !c.waterLive[i]) continue;
+      const d = Math.abs(tx - x) + Math.abs(ty - y);
+      if (d < bestD) { bestD = d; best = [tx, ty]; }
+    }
+  }
+  return best;
 }
 
 // Is the block ready for zoning: every street laid, and power and live
@@ -194,6 +268,16 @@ export function blockNeeds(ctx) {
   const b = ctx.state.plan.block;
   if (!b) return null;
   const c = ctx.city;
+  // A full power supply counts as a shortage: a lot inside the cover still
+  // cannot grow when every unit is spoken for (lotReady refuses it). Water
+  // is different: a tower is built only for lots that no tower reaches, or
+  // the manager would buy a tower at every block for spare capacity it
+  // already has.
+  if (c.power.supply - c.power.demand < 4) return 'power';
+  // Water for the lots about to be zoned: one unit each, so a tower is
+  // built when the block would use up the spare, not at every block.
+  const openLots = blockLots(b).filter(([x, y]) => { const i = y * MAP_W + x; return !c.zone[i] && !c.footprint[i]; }).length;
+  if (c.waterSupply.supply - c.waterSupply.demand < openLots + 2) return 'water';
   for (const [x, y] of blockLots(b)) {
     const i = y * MAP_W + x;
     if (!c.powerCover[i]) return 'power';
@@ -213,38 +297,56 @@ export function serveBlock(ctx, need) {
   const c = ctx.city;
   const mid = b.axis === 'x' ? [b.x + Math.floor(b.len / 2), b.y + 1] : [b.x + 1, b.y + Math.floor(b.len / 2)];
   if (need === 'power') {
-    // A turbine beside the block's middle, inside the cover of the city's
-    // turbines (the new cover then reaches past the block).
-    for (let r = 1; r <= 6; r++) {
-      for (const [dx, dy] of [[r, 0], [-r, 0], [0, r], [0, -r], [r, r], [-r, -r], [r, -r], [-r, r]]) {
-        const x = mid[0] + dx, y = mid[1] + dy;
-        if (!inMap(x, y) || !siteFree(ctx, x, y, 1, 1) || !c.powerCover[y * MAP_W + x]) continue;
-        const at = placeAt(ctx, 'wind', [[x, y]]);
-        if (at) return say(ctx, 'place', `built a wind turbine for the new block.`, { x: at[0], y: at[1] });
+    // A turbine extends the cover toward the block: it stands inside the
+    // existing cover (so it has power of its own) at the point of that
+    // cover nearest the block, which puts the block within reach of the
+    // new cover. The search walks outward from the block's middle.
+    let best = null, bestD = Infinity;
+    for (let ty = Math.max(1, mid[1] - 12); ty <= Math.min(MAP_H - 2, mid[1] + 12); ty++) {
+      for (let tx = Math.max(1, mid[0] - 12); tx <= Math.min(MAP_W - 2, mid[0] + 12); tx++) {
+        if (!c.powerCover[ty * MAP_W + tx]) continue;
+        if (!siteFree(ctx, tx, ty, 1, 1)) continue;
+        const d = Math.abs(tx - mid[0]) + Math.abs(ty - mid[1]);
+        if (d < bestD) { bestD = d; best = [tx, ty]; }
       }
     }
-    return null;
+    if (!best) return null;
+    const at = placeAt(ctx, 'wind', [best]);
+    if (!at) return null;
+    return say(ctx, 'place', `built a wind turbine for the new block.`, { x: at[0], y: at[1] });
   }
   if (need === 'water') {
-    // A tower beside one of the block's pipes, inside the power cover.
+    // A tower beside one of the block's own streets, inside the power
+    // cover: its water enters the block's pipes directly (a tower pumps
+    // through the pipes beside its tile). The streets must be piped first
+    // (pipeBlock); with no pipe beside a free site, the pipes come first.
+    let best = null, bestD = Infinity;
     for (const [x0, y0, x1, y1] of b.streets) {
       const steps = Math.max(Math.abs(x1 - x0), Math.abs(y1 - y0));
       for (let k = 0; k <= steps; k++) {
         const x = x0 + Math.sign(x1 - x0) * k, y = y0 + Math.sign(y1 - y0) * k;
-        if (!c.water[y * MAP_W + x]) continue;
+        if (!c.water[y * MAP_W + x]) continue; // the street is piped
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-          const tx = x + dx, ty = y + dy;
-          if (!siteFree(ctx, tx, ty, 1, 1) || !c.powerCover[ty * MAP_W + tx]) continue;
-          const at = placeAt(ctx, 'watertower', [[tx, ty]]);
-          if (at) {
-            // The tower's own pipe touches it (it pumps only through a pipe).
-            pipeLine(ctx, at[0], at[1], x, y);
-            return say(ctx, 'place', `built a water tower for the new block.`, { x: at[0], y: at[1] });
-          }
+          const px = x + dx, py = y + dy;
+          if (!siteFree(ctx, px, py, 1, 1) || !c.powerCover[py * MAP_W + px]) continue;
+          const d = Math.abs(px - mid[0]) + Math.abs(py - mid[1]);
+          if (d < bestD) { bestD = d; best = [px, py]; }
         }
       }
     }
-    return null;
+    // One tower per block: if a tower was built for this block and its lots
+    // are still dry, a second one beside the same pipes would change
+    // nothing (the block lies beyond every tower's reach). The block is
+    // given up as unservable and the city grows somewhere else.
+    if (b.tower) {
+      b.unservable = true;
+      return say(ctx, 'skip', `no water reaches the new block. Building elsewhere.`, {});
+    }
+    if (!best) return null;
+    const at = placeAt(ctx, 'watertower', [best]);
+    if (!at) return null;
+    b.tower = true;
+    return say(ctx, 'place', `built a water tower for the new block.`, { x: at[0], y: at[1] });
   }
   return null;
 }
@@ -264,6 +366,7 @@ export function zoneBlock(ctx, mix, { perStep = 4 } = {}) {
   // the first row, then the second), so each street gets its frontage.
   let queue = b.zoned == null ? (b.zoned = 0) : b.zoned;
   let left = perStep, done = 0;
+  const counted = {};
   const kinds = [];
   for (const [z, n] of mix) for (let k = 0; k < n; k++) kinds.push(z);
   const c = ctx.city;
@@ -277,12 +380,14 @@ export function zoneBlock(ctx, mix, { perStep = 4 } = {}) {
     if (!free(ctx, x, y)) { queue++; continue; }
     if (!lotReady(ctx, x, y)) break;
     if (!ctx.afford(zoneCost(z))) break;
-    if (ctx.game.zoneRect(x, y, 1, 1, z)) { done++; left--; }
+    if (ctx.game.zoneRect(x, y, 1, 1, z)) { done++; left--; counted[z] = (counted[z] || 0) + 1; }
     queue++;
   }
   b.zoned = queue;
   if (!done) return null;
-  return say(ctx, 'zone', `zoned ${done} lot${done === 1 ? '' : 's'} of the new block.`, { x: order[queue - 1][0], y: order[queue - 1][1], count: done });
+  const name = { 1: 'home', 2: 'shop', 3: 'industrial' };
+  const what = Object.entries(counted).map(([z, n]) => `${n} ${name[z]} lot${n === 1 ? '' : 's'}`).join(', ');
+  return say(ctx, 'zone', `zoned ${what} of the new block.`, { x: order[queue - 1][0], y: order[queue - 1][1], count: done, zones: counted });
 }
 
 function zoneCost(z) {
@@ -293,13 +398,21 @@ function zoneCost(z) {
 export function blockDone(ctx) {
   const b = ctx.state.plan.block;
   if (!b) return true;
+  // A block whose streets are not all laid is not done, whatever its lots
+  // look like now (none of them is beside a street yet).
+  if (b.next < b.streets.length) return false;
+  if (b.unservable) return true;
   const c = ctx.city;
   for (const [x, y] of blockLots(b)) {
     const i = y * MAP_W + x;
     if (c.zone[i] || c.footprint[i]) continue;
-    // A lot that cannot be zoned at all (the player's, water) does not
-    // hold the block open for ever.
-    if (free(ctx, x, y)) return false;
+    // A lot the manager could still zone keeps the block open (it may be
+    // waiting for its water or its road). A tile that is not a lot (the
+    // player's, water, a pipe through the block, no street beside it)
+    // does not.
+    const besideStreet = c.road[(y - 1) * MAP_W + x] || c.road[(y + 1) * MAP_W + x] || c.road[y * MAP_W + x - 1] || c.road[y * MAP_W + x + 1];
+    const usable = inMap(x, y) && c.terrain[i] !== 'water' && !ctx.protected[i] && !c.road[i] && besideStreet;
+    if (usable) return false;
   }
   return true;
 }
@@ -318,3 +431,50 @@ export function blockMid(b) {
   if (!b) return null;
   return b.axis === 'x' ? [b.x + b.len / 2, b.y + 1] : [b.x + 1, b.y + b.len / 2];
 }
+
+// The shared goal of every style: carry the current block from its streets
+// to zoned lots, one thing per step (a street, the pipes, a turbine or a
+// tower the block lacks, then a few lots). `mix` is a function of the city
+// that returns the block's mix ([[zone, count], ...]); `len` the length of a
+// block. When the block is done, the next one is started nearest `prefer`
+// (a [x, y] the style chooses) or nearest the centre.
+//
+// This is what makes a manager build a town of joined blocks instead of a
+// ribbon along one street (docs/managers-blocks.md). A style's own goals
+// run before it and handle what is special about the style.
+export function developBlock(ctx, { mix, len = 8, prefer = null, perStep = 4 } = {}) {
+  const plan = ctx.state.plan;
+  if (!plan.block || blockDone(ctx)) {
+    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer });
+    if (!started) return null;
+    return say(ctx, 'wait', 'planned a new block.', {});
+  }
+  let ch = layBlock(ctx);
+  if (ch) return ch;
+  // Power first (a block outside every cover gets its turbine), then the
+  // pipes (a dry block gets its pipes before any tower: a tower pumps only
+  // into pipes), then a tower only if fed pipes still leave lots dry.
+  if (blockNeeds(ctx) === 'power') {
+    ch = serveBlock(ctx, 'power');
+    if (ch) return ch;
+  }
+  ch = pipeBlock(ctx);
+  if (ch) return ch;
+  if (blockNeeds(ctx) === 'water') {
+    ch = serveBlock(ctx, 'water');
+    if (ch) return ch;
+  }
+  if (!blockReady(ctx)) return null;
+  // The mix may be a list or a function of the city.
+  const m = typeof mix === 'function' ? mix(ctx.city) : mix;
+  return zoneBlock(ctx, m, { perStep });
+}
+
+// Is the city short of power or water (so a turbine or a tower comes before
+// anything else)? Returns 'power' | 'water' | null.
+export function shortage(city) {
+  if (city.power.supply - city.power.demand < 4) return 'power';
+  if (city.waterSupply.supply - city.waterSupply.demand < 6) return 'water';
+  return null;
+}
+
