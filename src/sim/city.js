@@ -652,7 +652,12 @@ function floodWater(city, tower, radius, live) {
     for (let tx = tower.x; tx < tower.x + tower.w; tx++) {
       if (!inBounds(tx, ty)) continue;
       const i = ty * MAP_W + tx;
-      if (!live[i]) { live[i] = 1; queue.push(i); }
+      // The tower's own tiles always start its flood, whether or not a
+      // pipe of another tower already serves them: a tower standing on a
+      // served tile used to pump nothing at all, and the dead pipe beside
+      // it stayed dry.
+      live[i] = 1;
+      queue.push(i);
     }
   }
   const frontier = []; // live pipe tiles, kept for the neighbour pass

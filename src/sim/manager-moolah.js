@@ -22,8 +22,8 @@ import { cx, cy, developBlock, shortage } from './managers-blocks.js';
 
 const HAPPINESS_FLOOR = 50;
 const JOBS_PER_RESIDENT = 0.6;
-// Homes are zoned only while jobs exceed the workforce (Moolah never lets
-// a home lack a job); otherwise the block holds jobs until they do.
+// Homes are zoned only while the jobs (built and zoned) exceed the
+// workforce by this share (Moolah never lets a home lack a job).
 const JOBS_AHEAD = 1.15;
 
 // The share of the city's jobs that are filled: jobs against the workforce.
@@ -39,18 +39,32 @@ function jobsAhead(city) {
 // block are only counted once its buildings have grown, so the filled jobs
 // alone would always ask for more homes). A jobs block holds shops on the
 // street and industry behind them; a homes block holds homes.
+// The jobs and the homes the city will have once every zoned lot has
+// grown: a shop lot 6 jobs, an industrial lot 12, a home lot 8 residents
+// (the smallest building of each zone), on top of the buildings that
+// stand. The filled jobs alone lag behind the lots by the time a building
+// takes to grow, which made the plan zone homes while its jobs blocks
+// were still empty.
+function prospects(city) {
+  let jobs = city.jobs, residents = city.population;
+  for (let i = 0; i < city.zone.length; i++) {
+    if (!city.zone[i] || city.footprint[i]) continue;
+    if (city.zone[i] === ZONE_IDS.commercial) jobs += 6;
+    else if (city.zone[i] === ZONE_IDS.industrial) jobs += 12;
+    else if (city.zone[i] === ZONE_IDS.residential) residents += 8;
+  }
+  return { jobs, residents };
+}
+
 function makeMix() {
-  let jobsInARow = 0;
   return (city) => {
     if (city.population < 40) return jobsMix;
-    const ahead = jobsAhead(city);
-    // Two jobs blocks for every homes block until the jobs run well ahead
-    // of the workforce (a tycoon over-zones commerce and industry); then
-    // homes until the residents catch up.
-    if (ahead >= JOBS_AHEAD * 1.5) { jobsInARow = 0; return homesMix; }
-    if (ahead >= JOBS_AHEAD && jobsInARow >= 2) { jobsInARow = 0; return homesMix; }
-    jobsInARow++;
-    return jobsMix;
+    const p = prospects(city);
+    // Jobs ahead of the residents themselves (a tycoon over-zones commerce
+    // and industry: more jobs than there are people, so every resident
+    // works and the shops never wait for custom): homes until the
+    // residents catch up. Otherwise jobs.
+    return p.jobs >= p.residents * JOBS_AHEAD ? homesMix : jobsMix;
   };
 }
 const jobsMix = [[ZONE_IDS.commercial, 3], [ZONE_IDS.industrial, 4]];
@@ -59,10 +73,12 @@ const homesMix = [[ZONE_IDS.residential, 7]];
 // Where the next block goes: homes near the centre (the valuable land),
 // jobs toward the edge. A point a few tiles away from the centre in the
 // direction the city is growing.
+// Where the next block goes: never further than a job's reach from the
+// homes (a shop or a warehouse grows only with residents within 8 tiles),
+// and a few tiles out from the centre so the town spreads. The direction
+// turns with each block, so the blocks ring the centre.
 function prefer(ctx) {
-  const city = ctx.city;
-  const jobs = jobsAhead(city) < JOBS_AHEAD;
-  const r = jobs ? 14 : 5;
+  const r = 7;
   const a = (ctx.state.step * 2.4) % (Math.PI * 2);
   return [cx() + Math.cos(a) * r, cy() + Math.sin(a) * r];
 }

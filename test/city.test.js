@@ -758,3 +758,23 @@ test('a second water tower beside a fed pipe pushes water further: the flood wal
   recompute(city);
   assert.ok(city.waterLive[idx(39, 24)], 'the second tower feeds the pipes within its reach');
 });
+
+test('a water tower on a tile another tower already serves still pumps into the pipe beside it', () => {
+  // The tower's own tile is live (served by the first tower's pipe two
+  // tiles away); it used to be skipped when the flood was seeded, so the
+  // dead pipe right beside it stayed dry.
+  const city = createCity(14, { starter: false });
+  for (let y = 20; y <= 28; y++) for (let x = 20; x <= 34; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  city.water[idx(22, 24)] = 1; city.water[idx(23, 24)] = 1; // the first tower's pipe
+  assert.ok(placeBuilding(city, 'watertower', 21, 24), 'the first tower');
+  assert.ok(placeBuilding(city, 'wind', 21, 22), 'its turbine');
+  recompute(city);
+  assert.ok(city.waterLive[idx(24, 24)] && city.waterLive[idx(25, 24)], 'the first tower serves two tiles past its pipe');
+  // A second tower on (25, 24), a served tile, with a dead pipe running
+  // east from it.
+  assert.ok(placeBuilding(city, 'watertower', 25, 24), 'the second tower on a served tile');
+  for (let x = 26; x <= 30; x++) city.water[idx(x, 24)] = 1;
+  assert.ok(placeBuilding(city, 'wind', 25, 26), 'a turbine within its reach');
+  recompute(city);
+  assert.ok(city.waterLive[idx(30, 24)], 'the second tower pumps into the pipe beside it');
+});
