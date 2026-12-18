@@ -196,6 +196,30 @@ turbine and a tower at its end, and the warehouses line them.
   being laid continues after a load. `gameSignature` includes the manager
   id and step so an appointment or a step is autosaved.
 
+## Boris, the Grid (style `grid`), as built
+
+His grid is anchored on the starter street: streets along every third row
+from row 31 and every third column from column 32 (three apart, so every lot
+of a block touches a street), within a radius of the centre that grows by
+one ring every 200 residents. The order he tries: the utilities when power
+or water runs short (and one at the outermost crossing of the grid, so the
+next ring's streets can be laid inside the cover), the lots of the blocks
+that have their street and pipe (one lot per step, in the pattern 3 shops,
+2 industrial lots, then 5 homes per block, with the jobs first), the pipe
+under the last street, and the next street. A street is laid only when its
+middle is inside the power cover and within two tiles of a live pipe.
+
+The crooked road of the player's: a corner of the player's (exactly two
+perpendicular road neighbours) that lies on a grid line inside the radius.
+The first step that would touch it only asks ("that road is crooked. May
+I?"); a later step cuts back the run that turns into the corner and lays
+the grid line straight through it. A straight road of the player's, or a
+corner far from the grid, is never touched.
+
+In 400 days he builds about 130 buildings for 570 residents; he is slower
+than Moolah because he lays one lot per step to keep his pattern exact.
+Tests: `test/managers-boris.test.js`.
+
 ## Adding a manager (the second bee's steps)
 
 1. **Catalog**: the entry is already in `src/sim/core.js` (`MANAGERS`) with
