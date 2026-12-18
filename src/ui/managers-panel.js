@@ -339,8 +339,6 @@ export class ManagersPanel {
       <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
       <div class="hud-sheet-body hud-managers-body">
         <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
-        <section class="hud-manager-office js-manager-office" aria-label="In office" hidden></section>
-        <ul class="hud-manager-list js-manager-list" aria-label="City managers"></ul>
       </div>`;
   }
 
@@ -352,7 +350,7 @@ export class ManagersPanel {
     const el = this.root.querySelector?.('#hud-sheet-managers') || null;
     if (el) {
       this.el = el;
-      this.ui = { grid: el.querySelector('.js-manager-grid'), office: el.querySelector('.js-manager-office'), list: el.querySelector('.js-manager-list') };
+      this.ui = { grid: el.querySelector('.js-manager-grid') };
       this._bind(el);
       return el;
     }
@@ -366,11 +364,7 @@ export class ManagersPanel {
     made.innerHTML = this.template();
     this.root.appendChild(made);
     this.el = made;
-    this.ui = {
-      grid: made.querySelector('.js-manager-grid'),
-      office: made.querySelector('.js-manager-office'),
-      list: made.querySelector('.js-manager-list'),
-    };
+    this.ui = { grid: made.querySelector('.js-manager-grid') };
     this._bind(made);
     return made;
   }
@@ -436,9 +430,10 @@ export class ManagersPanel {
     this._renderList(spec, moods);
   }
 
-  // The four portraits as a 2 x 2 grid at the top of the panel: a tile per
-  // manager, their name under the face, the one in office outlined. A tile
-  // appoints its manager (the row's Appoint button does the same).
+  // The panel is the four managers as a 2 x 2 grid: a tile per manager
+  // with the portrait, the name and title, the description, the terms and
+  // the action (Appoint, or Dismiss on the one in office, whose tile is
+  // outlined). The tile itself appoints.
   _renderGrid(spec, moods) {
     const grid = this.ui.grid;
     if (!grid) return;
@@ -449,65 +444,41 @@ export class ManagersPanel {
     grid.replaceChildren();
     const moodOf = (id) => moods.split('/')[MANAGER_IDS.indexOf(id)] || 'ok';
     for (const row of managerRows(officeId)) {
-      const tile = document.createElement('button');
-      tile.type = 'button';
+      const tile = document.createElement('div');
       tile.className = 'hud-manager-tile' + (row.inOffice ? ' is-office' : '');
       tile.dataset.manager = row.id;
-      tile.title = row.inOffice ? `${row.name} is in office` : `Appoint ${row.name}`;
-      tile.setAttribute('aria-label', tile.title);
-      tile.setAttribute('aria-pressed', row.inOffice ? 'true' : 'false');
-      tile.innerHTML = `<span class="hud-manager-face js-manager-face" data-manager="${escape(row.id)}"></span><span class="hud-manager-tile-name">${escape(row.name)}</span>`;
-      tile.addEventListener('click', () => this.appoint(row.id));
+      tile.innerHTML = `
+        <button class="hud-manager-tile-face" type="button" title="${row.inOffice ? `${escape(row.name)} is in office` : `Appoint ${escape(row.name)}`}" aria-label="${row.inOffice ? `${escape(row.name)} is in office` : `Appoint ${escape(row.name)}`}"${row.inOffice ? ' disabled' : ''}>
+          <span class="hud-manager-face js-manager-face" data-manager="${escape(row.id)}"></span>
+        </button>
+        <h4 class="hud-manager-name">${escape(row.name)}<small>${escape(row.title)}</small></h4>
+        <p class="hud-manager-blurb" title="${escape(row.blurb)}">${escape(row.blurb)}</p>
+        <div class="hud-manager-foot">
+          <span class="hud-manager-terms">${escape(row.terms)}</span>
+          ${row.inOffice
+            ? '<button class="hud-btn hud-btn-ghost hud-manager-dismiss js-manager-dismiss" type="button">Dismiss</button>'
+            : `<button class="hud-btn hud-manager-appoint js-manager-appoint" type="button" data-manager="${escape(row.id)}">Appoint</button>`}
+        </div>`;
+      // The face appoints too (the panel's click delegation handles the
+      // buttons; this one is a button of its own).
+      tile.querySelector('.hud-manager-tile-face').addEventListener('click', () => this.appoint(row.id));
       this._face(tile.querySelector('.js-manager-face'), row, moodOf(row.id));
       grid.appendChild(tile);
     }
   }
 
-  _renderOffice(spec, manager) {
-    const box = this.ui.office;
-    if (!spec) {
-      box.hidden = true;
-      box.replaceChildren();
-      return;
-    }
-    box.hidden = false;
-    const since = managerSince(manager);
-    box.innerHTML = `
-      <div class="hud-manager-face js-manager-face" data-manager="${escape(spec.id)}"></div>
-      <div class="hud-manager-office-text">
-        <h4 class="hud-manager-name">${escape(spec.name)}<small>${escape(spec.title)}</small></h4>
-        <p class="hud-manager-since">${since ? `In office since ${escape(since)}` : 'In office'}</p>
-        <button class="hud-btn hud-btn-ghost hud-manager-dismiss js-manager-dismiss" type="button">Dismiss</button>
-      </div>`;
-    this._face(box.querySelector('.js-manager-face'), spec, managerMood(this.game?.city, manager));
-  }
-
-  _renderList(spec, moods) {
-    const list = this.ui.list;
-    const officeId = spec?.id || null;
-    const key = `${officeId}|${moods}|${this.portraits ? 1 : 0}`;
-    if (list.dataset.key === key) return;
-    list.dataset.key = key;
-    list.replaceChildren();
-    const moodOf = (id) => moods.split('/')[MANAGER_IDS.indexOf(id)] || 'ok';
-    for (const row of managerRows(officeId)) {
-      const li = document.createElement('li');
-      li.className = 'hud-manager-row' + (row.inOffice ? ' is-office' : '');
-      li.dataset.manager = row.id;
-      li.innerHTML = `
-        <div class="hud-manager-face js-manager-face" data-manager="${escape(row.id)}"></div>
-        <div class="hud-manager-text">
-          <h4 class="hud-manager-name">${escape(row.name)}<small>${escape(row.title)}</small></h4>
-          <p class="hud-manager-blurb" title="${escape(row.blurb)}">${escape(row.blurb)}</p>
-          <p class="hud-manager-refuses" title="Never builds: ${escape(row.refuses)}">Never builds: ${escape(row.refuses)}</p>
-          <div class="hud-manager-foot">
-            <span class="hud-manager-terms">${escape(row.terms)}</span>
-            <button class="hud-btn hud-manager-appoint js-manager-appoint" type="button" data-manager="${escape(row.id)}"${row.inOffice ? ' disabled' : ''}>${row.inOffice ? 'In office' : 'Appoint'}</button>
-          </div>
-        </div>`;
-      this._face(li.querySelector('.js-manager-face'), row, moodOf(row.id));
-      list.appendChild(li);
-    }
+  render(force = false) {
+    const ui = this.ui;
+    if (!ui) return;
+    const manager = managerOf(this.game);
+    const spec = manager ? managerSpec(manager.id) : null;
+    const city = this.game?.city;
+    const mood = (id) => managerMood(city, id === spec?.id ? manager : null);
+    const moods = MANAGER_IDS.map(mood).join('/');
+    const key = [spec?.id || '', manager?.since ?? '', moods, this.portraits ? 1 : 0].join('|');
+    if (!force && key === this._key) return;
+    this._key = key;
+    this._renderGrid(spec, moods);
   }
 
   // Put a portrait canvas into a face box (the mood drives the picture).

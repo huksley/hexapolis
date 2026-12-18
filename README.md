@@ -100,10 +100,12 @@ Controls:
 ## City managers
 
 You can let the city build itself. The Managers button in the top bar
-(an empty chair) opens a panel with four city managers; appoint one and
-they take a step of their own plan every three days, through the same
-rules as your own building. They are paid a salary every month and charge
-a hiring fee once, and they never build on a tile you zoned or built on.
+(an empty chair) opens a panel with the four city managers as a 2 x 2
+grid of portraits, each with their style, salary and hiring fee; appoint
+one and they take a step of their own plan every three days, through the
+same rules as your own building. They are paid a salary every month and
+charge a hiring fee once, and they never build on a tile you zoned or
+built on.
 
 - **Moolah, the tycoon** ($90 a month, $400 to appoint): shops first,
   then industry at the edge of the map; homes only when the jobs are there.
@@ -119,9 +121,10 @@ a hiring fee once, and they never build on a tile you zoned or built on.
   a landmark whenever one unlocks, and a ring of industry around the homes.
   She keeps no reserve and takes the loan when she is short.
 
-The panel dismisses a manager or replaces them with another. A manager
-who is not paid for three months resigns. On a phone the button is in the
-stats sheet and the panel opens as a bottom sheet.
+The manager in office has a Dismiss button on their tile, and appointing
+another replaces them. A manager who is not paid for three months
+resigns. On a phone the button is in the stats sheet and the panel opens
+as a bottom sheet.
 
 ## Checks
 

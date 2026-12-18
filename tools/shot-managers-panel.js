@@ -29,5 +29,6 @@
   g.hud.openSheet('managers');
   await new Promise((r) => setTimeout(r, 400)); // the portraits module, if any, lands async
   const el = document.getElementById('hud-sheet-managers');
-  return `managers: ${el.querySelectorAll('.hud-manager-row').length} rows, office ${el.querySelector('.js-manager-office').hidden ? 'hidden' : 'shown'}, appointed ${appointed}, fee ${before - g.game.city.funds}, errors ${(window.__errors || []).length} — ok`;
+  const tiles = el.querySelectorAll('.hud-manager-tile');
+  return `managers: ${tiles.length} tiles, in office ${[...tiles].filter((t) => t.classList.contains('is-office')).map((t) => t.dataset.manager).join(',') || 'none'}, appointed ${appointed}, fee ${before - g.game.city.funds}, errors ${(window.__errors || []).length} — ok`;
 })()

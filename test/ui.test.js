@@ -685,16 +685,19 @@ test('the Managers button sits left of the date and the panel is a sheet with th
   const panel = readFileSync(new URL('../src/ui/managers-panel.js', import.meta.url), 'utf8');
   assert.match(panel, /game\.appointManager\(id\)/, 'Appoint goes through the game');
   assert.match(panel, /game\.dismissManager\(\)/, 'Dismiss goes through the game');
-  assert.match(panel, />Dismiss<\/button>/, 'the office block has a Dismiss button');
-  assert.match(panel, /'In office' : 'Appoint'/, 'the manager in office shows "In office" instead of Appoint');
-  assert.match(panel, /Never builds: /, 'each row says what the manager never builds');
-  assert.match(panel, /managerRows\(officeId\)/, 'the list is built from the catalog');
+  assert.match(panel, />Dismiss<\/button>/, 'the manager in office has a Dismiss button');
+  // The panel is the 2 x 2 grid of the four managers; there is no list
+  // and no "Never builds" line any more.
+  assert.match(panel, /managerRows\(officeId\)/, 'the grid is built from the catalog');
+  assert.ok(!/Never builds/.test(panel), 'no "Never builds" line');
+  assert.ok(!/js-manager-list|js-manager-office/.test(panel), 'no list, no office block');
+  assert.ok(!/js-manager-list|js-manager-office/.test(hud), 'none in the HUD template either');
   // The stylesheet has the panel and the button.
   const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
   assert.ok(css.includes('\n.hud-manager-btn {'), 'the button is styled');
   assert.ok(css.includes('body:not(.is-phone) .hud-managers {'), 'the desktop panel');
   assert.ok(css.includes('body.is-phone .hud-manager-btn-phone {'), 'the phone button in the stats sheet');
-  assert.match(css.slice(css.indexOf('body:not(.is-phone) .hud-managers {')), /width:\s*min\(420px/, 'about 420 px wide');
+  assert.match(css.slice(css.indexOf('body:not(.is-phone) .hud-managers {')), /width:\s*min\(560px/, 'about 560 px wide: four tiles with their descriptions');
 });
 
 test('the Managers button is one portrait (or the chair); the four portraits are a 2 x 2 grid at the top of the panel', () => {
@@ -712,11 +715,16 @@ test('the Managers button is one portrait (or the chair); the four portraits are
   assert.match(hud, /hud-manager-btn-phone js-managers-phone/, 'the phone copy carries the class the stylesheet shows on phones only');
   assert.match(css, /body:not\(\.is-phone\) \.hud-manager-btn-phone \{ display: none; \}/, 'hidden on the desktop');
   assert.match(hud, /portraitCanvas\(this\.managers\?\.portraits, spec\.id, 32, mood\) : chairCanvas\(32\)/, 'the face is the manager in office, or the chair');
-  // The panel's grid: four tiles built from the catalog, a click appoints.
+  // The panel is the grid: four tiles built from the catalog; the face of a
+  // tile and its Appoint button appoint, the Dismiss button of the manager
+  // in office dismisses.
   assert.match(panel, /<div class="hud-manager-grid js-manager-grid"/, 'the grid is in the panel template');
   assert.match(panel, /_renderGrid\(spec, moods\)/, 'it is rendered');
-  assert.match(panel, /tile\.addEventListener\('click', \(\) => this\.appoint\(row\.id\)\)/, 'a tile appoints its manager');
+  assert.match(panel, /hud-manager-tile-face'\)\.addEventListener\('click', \(\) => this\.appoint\(row\.id\)\)/, 'the face appoints its manager');
+  assert.match(panel, /e\.target\.closest\('\.js-manager-appoint'\)/, 'the Appoint button appoints');
+  assert.match(panel, /e\.target\.closest\('\.js-manager-dismiss'\)/, 'the Dismiss button dismisses');
   assert.match(css.slice(css.indexOf('\n.hud-manager-grid {')), /grid-template-columns:\s*1fr 1fr;/, 'two columns');
+  assert.ok(!/hud-manager-refuses/.test(css), 'no style for a "Never builds" line');
 });
 
 test('each manager\'s description is short and ends with its joke', () => {

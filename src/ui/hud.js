@@ -605,8 +605,6 @@ export class Hud {
         <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
         <div class="hud-sheet-body hud-managers-body">
           <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
-          <section class="hud-manager-office js-manager-office" aria-label="In office" hidden></section>
-          <ul class="hud-manager-list js-manager-list" aria-label="City managers"></ul>
         </div>
       </section>
       <section class="hud-settings js-settings" role="dialog" aria-label="Settings" hidden>
