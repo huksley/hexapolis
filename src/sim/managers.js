@@ -21,12 +21,10 @@
 //     straightens a crooked road of the player's;
 //   * no step may take the funds below zero (a style may keep a reserve).
 import {
-  MAP_W, MAP_H, BUILDINGS, ZONE, ZONE_COST, ROAD_COST, PIPE_COST, BULLDOZE_COST,
-  MANAGERS, LANDMARKS, UNLOCKS, START_FUNDS,
+  MAP_W, MAP_H, BUILDINGS, ZONE, ZONE_COST, ROAD_COST, PIPE_COST,
+  MANAGERS,
 } from './core.js';
-import {
-  lotProblem, roadAccess, lockedReason, hasLandmark, ZONE_IDS,
-} from './city.js';
+import { roadAccess, ZONE_IDS } from './city.js';
 
 export const MANAGER_STEP_DAYS = 3;
 
@@ -206,12 +204,6 @@ function lotReady(ctx, x, y) {
   return true;
 }
 
-// Why an empty zoned lot is stuck ('road' | 'power' | 'water' | 'demand'),
-// for the managers: the rule is never to zone a lot that would be stuck.
-function lotStuck(ctx, x, y) {
-  return lotProblem(ctx.city, x, y);
-}
-
 // The zone id for a ZONE name or id.
 const zoneNum = (z) => (typeof z === 'number' ? z : ZONE_IDS[z]);
 
@@ -315,32 +307,6 @@ function siteFree(ctx, x, y, w, h) {
   return true;
 }
 
-// The footprint tiles of a building record.
-function footprintTiles(b) {
-  const out = [];
-  for (let ty = b.y; ty < b.y + b.h; ty++) for (let tx = b.x; tx < b.x + b.w; tx++) out.push([tx, ty]);
-  return out;
-}
-
-// Mark a tile as the manager's (city.managerTiles), so a later appointment
-// does not protect it. Called by the Game after each manager action.
-function noteManagerTile(city, i) {
-  if (!city.managerTiles || city.managerTiles.length !== MAP_W * MAP_H) city.managerTiles = new Uint8Array(MAP_W * MAP_H);
-  city.managerTiles[i] = 1;
-}
-
-// Mark every tile a command changed. The Game calls this after a manager
-// step with the change's rectangle (x, y, w, h) or line.
-export function noteManagerChange(city, change) {
-  if (!change) return;
-  const { x, y, w = 1, h = 1 } = change;
-  for (let ty = y; ty < y + h; ty++) {
-    for (let tx = x; tx < x + w; tx++) {
-      if (inMap(tx, ty)) noteManagerTile(city, idx(tx, ty));
-    }
-  }
-}
-
 // A change line in the manager's voice: `${who}: ${text}`.
 function say(ctx, kind, text, extra = {}) {
   return { kind, text: `${ctx.who}: ${text}`, ...extra };
@@ -348,7 +314,7 @@ function say(ctx, kind, text, extra = {}) {
 
 // The unbuilt styles: one goal that waits, so the game and the HUD can be
 // built and tested now. The second bee replaces these with real plans.
-function waiting(name) {
+function waiting() {
   return (ctx) => ({ kind: 'wait', text: `${ctx.who}: still drawing up plans.` });
 }
 
@@ -358,9 +324,9 @@ function waiting(name) {
 
 const STYLES = {
   money: { reserve: 3000, goals: [] },
-  beauty: { goals: [waiting('Blossom')] },
-  grid: { goals: [waiting('Boris')] },
-  prepper: { goals: [waiting('Pat')] },
+  beauty: { goals: [waiting()] },
+  grid: { goals: [waiting()] },
+  prepper: { goals: [waiting()] },
 };
 
 // ---------------------------------------------------------------------------
@@ -668,49 +634,8 @@ function nearestLivePipe(ctx, x, y) {
   return best;
 }
 
-// The end of a straight run of at most `len` tiles from `start` toward
-// `target`: along `axis` ('x' or 'y') while that coordinate differs, then
-// along the other.
-function runToward(start, target, len, axis) {
-  const dx = target[0] - start[0], dy = target[1] - start[1];
-  const xFirst = axis ? axis === 'x' : Math.abs(dx) >= Math.abs(dy);
-  if (xFirst && dx !== 0) return [start[0] + Math.sign(dx) * Math.min(Math.abs(dx), len), start[1]];
-  if (!xFirst && dy !== 0) return [start[0], start[1] + Math.sign(dy) * Math.min(Math.abs(dy), len)];
-  if (dx !== 0) return [start[0] + Math.sign(dx) * Math.min(Math.abs(dx), len), start[1]];
-  return [start[0], start[1] + Math.sign(dy) * Math.min(Math.abs(dy), len)];
-}
 
-// The road tile nearest the target that has a free tile beside it toward
-// the target (either axis; the run then leaves along that axis). Roads the
-// player made may be joined, never built over.
-function roadStartToward(ctx, target) {
-  const c = ctx.city;
-  let best = null, bestD = Infinity;
-  for (let y = 0; y < MAP_H; y++) {
-    for (let x = 0; x < MAP_W; x++) {
-      if (!c.road[idx(x, y)]) continue;
-      const d = Math.abs(x - target[0]) + Math.abs(y - target[1]);
-      if (d >= bestD) continue;
-      if (!leaveToward(ctx, [x, y], target)) continue;
-      bestD = d; best = [x, y];
-    }
-  }
-  return best;
-}
 
-// The first free tile of a run from `start` toward `target`: along the axis
-// with the further to go first, else along the other. Null when both are
-// blocked (the run would have to cross the player's work).
-function leaveToward(ctx, start, target) {
-  const dx = target[0] - start[0], dy = target[1] - start[1];
-  const steps = [];
-  if (Math.abs(dx) >= Math.abs(dy)) { steps.push([Math.sign(dx), 0], [0, Math.sign(dy)]); } else { steps.push([0, Math.sign(dy)], [Math.sign(dx), 0]); }
-  for (const [sx, sy] of steps) {
-    if (!sx && !sy) continue;
-    if (free(ctx, start[0] + sx, start[1] + sy) || roadMayCross(ctx, start[0] + sx, start[1] + sy)) return [start[0] + sx, start[1] + sy];
-  }
-  return null;
-}
 
 // Goal: a wind turbine when the city is short of power.
 function moneyPower(ctx) {
