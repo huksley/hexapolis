@@ -39,6 +39,17 @@ export function managerAccent(id) {
   return MANAGER_ACCENT[id] || PALETTE.steel;
 }
 
+// ---------- the manager in office ----------
+
+// The manager in office, or null: `game.manager` as the contract says, or
+// the state the sim keeps on the city (`city.manager`, what
+// managers.managerSalary reads) when the game has no getter yet.
+export function managerOf(game) {
+  if (!game) return null;
+  const g = game.manager ?? game.city?.manager ?? null;
+  return g && typeof g === 'object' ? g : null;
+}
+
 // ---------- calendar ----------
 
 // Days since the start of the game for a city. The calendar counts months
@@ -392,7 +403,7 @@ export class ManagersPanel {
   dismiss() {
     const game = this.game;
     if (!game || typeof game.dismissManager !== 'function') return false;
-    const spec = managerSpec(game.manager?.id);
+    const spec = managerSpec(managerOf(game)?.id);
     const ok = game.dismissManager();
     const result = managerDismissResult(ok, spec);
     if (result.toast) this._toast(result.toast);
@@ -410,7 +421,7 @@ export class ManagersPanel {
   render(force = false) {
     const ui = this.ui;
     if (!ui) return;
-    const manager = this.game?.manager || null;
+    const manager = managerOf(this.game);
     const spec = manager ? managerSpec(manager.id) : null;
     const city = this.game?.city;
     const mood = (id) => managerMood(city, id === spec?.id ? manager : null);

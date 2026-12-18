@@ -19,7 +19,7 @@ import { MANAGERS, MANAGER_IDS, managerSpec } from '../src/sim/core.js';
 import {
   MANAGER_MONTHS, MANAGER_BUSY_DAYS, managerMood, managerButtonTitle, managerRows, managerTerms,
   managerSince, dayToDate, cityDay, managerAppointResult, managerDismissResult,
-  managerNoteText, dropOldManagerNotes, managerRowLabel,
+  managerNoteText, dropOldManagerNotes, managerRowLabel, managerOf,
 } from '../src/ui/managers-panel.js';
 
 test('formatMoney uses $, thousands separators and a red-worthy minus sign', () => {
@@ -599,6 +599,16 @@ test('managerSince: "January 1" from the absolute day, or from the stored calend
   assert.equal(cityDay(null), 0);
   // The month names are the HUD's.
   assert.deepEqual(MANAGER_MONTHS, MONTHS);
+});
+
+test('managerOf: game.manager as the contract says, or the state the sim keeps on the city', () => {
+  const state = { id: 'boris', since: 0 };
+  assert.equal(managerOf({ manager: state, city: {} }), state);
+  assert.equal(managerOf({ city: { manager: state } }), state, 'no getter on the game: the city holds the state');
+  assert.equal(managerOf({ manager: { id: 'moolah' }, city: { manager: state } }).id, 'moolah', 'the game wins');
+  assert.equal(managerOf({ manager: null, city: {} }), null);
+  assert.equal(managerOf({}), null);
+  assert.equal(managerOf(null), null);
 });
 
 test('managerAppointResult and managerDismissResult: a toast on success, nothing on a refusal', () => {

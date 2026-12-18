@@ -25,11 +25,16 @@
     document.body.classList.add('is-phone');
     g.hud._syncPhone(true);
   }
-  // Appoint Boris through the game when it can, otherwise stand in for it.
+  // Appoint Boris through the game when it can, otherwise stand in for it
+  // (the sim keeps the state on the city: city.manager).
   const before = g.game.city.funds;
   let appointed = false;
   try { appointed = g.game.appointManager('boris') === true; } catch {}
-  if (!appointed) g.game.manager = { id: 'boris', since: g.game.totalDays | 0, step: 0, plan: [], unpaid: 0 };
+  if (!appointed) {
+    const state = { id: 'boris', since: g.game.totalDays | 0, step: 0, plan: {}, unpaid: 0, lastStep: null };
+    g.game.city.manager = state;
+    if (!g.game.manager) g.game.manager = state;
+  }
   g.hud._syncManagers(true);
   g.hud.openSheet('managers');
   await new Promise((r) => setTimeout(r, 400)); // the portraits module, if any, lands async

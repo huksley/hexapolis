@@ -19,7 +19,7 @@ import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 import {
   ManagersPanel, loadPortraits, portraitCanvas, chairCanvas,
-  managerMood, managerButtonTitle, managerRowLabel, managerNoteText, dropOldManagerNotes,
+  managerMood, managerButtonTitle, managerRowLabel, managerNoteText, dropOldManagerNotes, managerOf,
 } from './managers-panel.js';
 
 export const MONTHS = Object.freeze([
@@ -836,7 +836,7 @@ export class Hud {
     const faces = this.ui.managersFaces;
     if (!faces.length) return;
     this._placeManagersPanel();
-    const manager = this.game?.manager || null;
+    const manager = managerOf(this.game);
     const spec = manager ? managerSpec(manager.id) : null;
     const city = this.game?.city;
     const mood = managerMood(city, manager);
@@ -1247,7 +1247,7 @@ export class Hud {
 
   _onMonth(p) {
     const r = readReport(p?.report);
-    this.monthly = { month: p?.month, year: p?.year, ...r, lines: budgetLines(p?.report, this.game?.manager) };
+    this.monthly = { month: p?.month, year: p?.year, ...r, lines: budgetLines(p?.report, managerOf(this.game)) };
     // A new month: the manager's line of the month before goes (at most one
     // manager line a month is kept), the other notes stay.
     const kept = dropOldManagerNotes(this.notes, p?.month, p?.year);
