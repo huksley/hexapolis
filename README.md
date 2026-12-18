@@ -10,11 +10,18 @@ plain JavaScript, Canvas 2D, DOM and WebAudio.
 ## Run
 
 ```
-npm start
+npm run build   # once: writes the game to dist/
+npm start       # serves dist/ at http://localhost:8080/
 ```
 
 Open http://localhost:8080/ and click the page once so the music can start.
 (Node 18 or newer is the only requirement.)
+
+`npm start` serves the built game in `dist/`; run `npm run build` again
+after a code change to see it. To work on the code, `npm run dev` serves
+the source files themselves at the same address, so a reload picks up
+every edit. Neither server caches: every file is sent with
+`Cache-Control: no-store`.
 
 ## Static build
 
@@ -39,7 +46,8 @@ PLAUSIBLE_URL=https://stats.example.com APP_URL=https://your-site.example npm ru
 `dist/index.html` then carries
 `<script defer data-domain="your-site.example" src="https://stats.example.com/js/collecte.js"></script>`
 before the game's script. Without `PLAUSIBLE_URL` nothing is added, and
-the dev page (`npm start`) never carries the tracker. A value that is not
+the dev page (`npm run dev`) never carries the tracker, and `npm start`
+serves whatever was last built. A value that is not
 a web address stops the build with the reason.
 
 ## Play
@@ -95,8 +103,8 @@ npm run smoke        # boots the game in headless Chrome, drags roads and
 npm run smoke:build  # the same check on the built copy in dist/
 ```
 
-`npm run smoke` needs the game served (`npm start` in another terminal)
-and Google Chrome.
+`npm run smoke` needs the game served (`npm start` or `npm run dev` in
+another terminal) and Google Chrome.
 
 ## Layout
 

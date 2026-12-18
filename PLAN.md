@@ -8,7 +8,9 @@ the headless smoke check.
 ## Run
 
 ```
-npm start          # serves the game at http://localhost:8080/ (optional port: npm start 9000)
+npm run build      # writes the built game to dist/
+npm start          # serves dist/ at http://localhost:8080/ (optional port: npm start 9000)
+npm run dev        # serves the source files at http://localhost:8080/ (no caching)
 npm test           # unit tests (node --test)
 npm run smoke      # headless Chrome check: boots the game, drags roads/zones, runs 100 days; exit 1 on JS errors
 node tools/check-menu.js http://localhost:8080/   # menu, new game, save and restore check (server must be running)

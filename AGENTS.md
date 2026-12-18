@@ -33,7 +33,9 @@ read it before touching anything in `src/render`.
 
 ## Commands
 
-    npm start            # serve at http://localhost:8080/ (npm start 9000 for another port)
+    npm run build        # write the built game to dist/
+    npm start            # serve dist/ at http://localhost:8080/ (npm start 9000 for another port)
+    npm run dev          # serve the source files at http://localhost:8080/, no caching
     npm test             # node --test test/
     npm run smoke        # headless Chrome: boot, drag roads/zones, run 100 days, fail on JS errors
 
