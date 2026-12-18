@@ -15,6 +15,12 @@ import { TOOLS, BUILDINGS, ZONE, TILE, MAP_W, MAP_H, ERAS, TICKS_PER_DAY } from 
 import { Game } from '../src/sim/game.js';
 import * as cityMod from '../src/sim/city.js';
 import { DEFAULT_SETTINGS, loadSettings, SETTINGS_KEY } from '../src/ui/settings.js';
+import { MANAGERS, MANAGER_IDS, managerSpec } from '../src/sim/core.js';
+import {
+  MANAGER_MONTHS, MANAGER_BUSY_DAYS, managerMood, managerButtonTitle, managerRows, managerTerms,
+  managerSince, dayToDate, cityDay, managerAppointResult, managerDismissResult,
+  managerNoteText, dropOldManagerNotes, managerRowLabel, managerOf,
+} from '../src/ui/managers-panel.js';
 
 test('formatMoney uses $, thousands separators and a red-worthy minus sign', () => {
   assert.equal(formatMoney(0), '$0');
@@ -525,4 +531,176 @@ test('phoneLabel: short tool labels for the 56 px buttons', () => {
   for (const t of HUD_TOOLS) {
     assert.ok(phoneLabel(t).length > 0 && phoneLabel(t).length <= 10, `${t.id}: "${phoneLabel(t)}"`);
   }
+});
+
+// ---------- city managers (docs/managers-plan.md, part C) ----------
+
+test('managerMood: broke below zero funds, busy for three days after a step, happy at 70, else ok', () => {
+  const city = { funds: 500, happiness: 60, day: 10, month: 0, year: 1 }; // absolute day 9
+  assert.equal(managerMood(city, null), 'ok');
+  assert.equal(managerMood(null, null), 'ok');
+  // Broke wins over everything else.
+  assert.equal(managerMood({ ...city, funds: -1 }, { lastStep: 9 }), 'broke');
+  assert.equal(managerMood({ ...city, funds: -1, happiness: 90 }, null), 'broke');
+  // Busy: the day of the step and the two days after it (three days in all).
+  assert.equal(managerMood(city, { lastStep: 9 }), 'busy', 'the step day');
+  assert.equal(managerMood(city, { lastStep: 8 }), 'busy');
+  assert.equal(managerMood(city, { lastStep: 7 }), 'busy', 'three days after');
+  assert.equal(managerMood(city, { lastStep: 6 }), 'ok', 'the fourth day is not busy');
+  assert.equal(managerMood(city, {}), 'ok', 'no step yet');
+  assert.equal(managerMood(city, { lastStep: 'x' }), 'ok', 'a bad record is not busy');
+  assert.equal(managerMood(city, { lastStep: 99 }), 'ok', 'a step in the future is not busy');
+  // Happy at 70 or more, when not broke or busy.
+  assert.equal(managerMood({ ...city, happiness: 70 }, null), 'happy');
+  assert.equal(managerMood({ ...city, happiness: 100 }, null), 'happy');
+  assert.equal(managerMood({ ...city, happiness: 69.9 }, null), 'ok');
+  assert.equal(managerMood({ ...city, happiness: 90 }, { lastStep: 9 }), 'busy', 'busy before happy');
+  // The day count follows the calendar (months of 30 days, years of 12).
+  assert.equal(managerMood({ funds: 1, happiness: 50, day: 2, month: 1, year: 1 }, { lastStep: 29 }), 'busy', 'day 30 of the game');
+  assert.equal(managerMood({ funds: 1, happiness: 50, day: 1, month: 0, year: 2 }, { lastStep: 359 }), 'busy', 'the last day of the year');
+  assert.equal(MANAGER_BUSY_DAYS, 3);
+});
+
+test('the button title names the manager and the salary, or asks to appoint', () => {
+  assert.equal(managerButtonTitle(managerSpec('boris')), 'Boris, the Grid. $40 a month');
+  assert.equal(managerButtonTitle(managerSpec('moolah')), 'Moolah, the tycoon. $90 a month');
+  assert.equal(managerButtonTitle(null), 'Appoint a city manager');
+  assert.equal(managerButtonTitle(undefined), 'Appoint a city manager');
+});
+
+test('managerRows: one row per catalog entry, with the terms and the one in office', () => {
+  const rows = managerRows('boris');
+  assert.deepEqual(rows.map((r) => r.id), [...MANAGER_IDS]);
+  assert.deepEqual(rows.map((r) => r.name), MANAGERS.map((m) => m.name), 'a new catalog entry appears by itself');
+  assert.deepEqual(rows.filter((r) => r.inOffice).map((r) => r.id), ['boris']);
+  assert.deepEqual(managerRows({ id: 'prepper' }).filter((r) => r.inOffice).map((r) => r.id), ['prepper'], 'the state object or the id');
+  assert.equal(managerRows(null).some((r) => r.inOffice), false);
+  const boris = rows.find((r) => r.id === 'boris');
+  assert.equal(boris.terms, '$40 a month, $150 to appoint');
+  assert.equal(boris.refuses, MANAGERS.find((m) => m.id === 'boris').refuses);
+  assert.ok(boris.blurb.length > 20);
+  assert.equal(managerTerms(managerSpec('prepper')), '$25 a month, no fee');
+  assert.equal(managerTerms({ salary: 90, fee: 0 }), '$90 a month, no fee');
+  assert.equal(managerTerms(null), '$0 a month, no fee');
+});
+
+test('managerSince: "January 1" from the absolute day, or from the stored calendar', () => {
+  assert.equal(managerSince({ since: 0 }), 'January 1');
+  assert.equal(managerSince({ since: 30 }), 'February 1');
+  assert.equal(managerSince({ since: 360 }), 'January 2');
+  assert.equal(managerSince({ since: 11 * 30 + 5, sinceMonth: 11, sinceYear: 1 }), 'December 1', 'the stored calendar wins');
+  assert.equal(managerSince({ sinceMonth: 11, sinceYear: 3 }), 'December 3');
+  assert.equal(managerSince({}), '', 'a record without a date');
+  assert.equal(managerSince(null), '');
+  assert.deepEqual(dayToDate(0), { year: 1, month: 0 });
+  assert.deepEqual(dayToDate(365), { year: 2, month: 0 });
+  assert.equal(cityDay({ year: 1, month: 0, day: 1 }), 0);
+  assert.equal(cityDay({ year: 2, month: 1, day: 30 }), 360 + 30 + 29);
+  assert.equal(cityDay(null), 0);
+  // The month names are the HUD's.
+  assert.deepEqual(MANAGER_MONTHS, MONTHS);
+});
+
+test('managerOf: game.manager as the contract says, or the state the sim keeps on the city', () => {
+  const state = { id: 'boris', since: 0 };
+  assert.equal(managerOf({ manager: state, city: {} }), state);
+  assert.equal(managerOf({ city: { manager: state } }), state, 'no getter on the game: the city holds the state');
+  assert.equal(managerOf({ manager: { id: 'moolah' }, city: { manager: state } }).id, 'moolah', 'the game wins');
+  assert.equal(managerOf({ manager: null, city: {} }), null);
+  assert.equal(managerOf({}), null);
+  assert.equal(managerOf(null), null);
+});
+
+test('managerAppointResult and managerDismissResult: a toast on success, nothing on a refusal', () => {
+  const ok = managerAppointResult(true, managerSpec('boris'));
+  assert.equal(ok.close, true);
+  assert.equal(ok.toast, 'Boris is now the city manager ($150 hiring fee).');
+  const free = managerAppointResult(true, managerSpec('prepper'));
+  assert.equal(free.close, true);
+  assert.equal(free.toast, 'Pat is now the city manager (no hiring fee).');
+  assert.deepEqual(managerAppointResult(false, managerSpec('boris')), { close: false, toast: null }, 'the game toasted why');
+  assert.deepEqual(managerDismissResult(true, managerSpec('boris')), { toast: 'Boris has left office.' });
+  assert.deepEqual(managerDismissResult(false, managerSpec('boris')), { toast: null });
+  assert.deepEqual(managerDismissResult(true, null), { toast: null });
+});
+
+test('managerNoteText reads the change of a manager event; dropOldManagerNotes keeps the current month', () => {
+  assert.equal(managerNoteText({ kind: 'road', text: 'Boris: laid 8 road tiles on row 31.' }), 'Boris: laid 8 road tiles on row 31.');
+  assert.equal(managerNoteText({ change: { kind: 'skip', text: 'Moolah: skipped a park.' } }), 'Moolah: skipped a park.');
+  assert.equal(managerNoteText({ notification: { text: 'n' } }), 'n');
+  assert.equal(managerNoteText('plain'), 'plain');
+  assert.equal(managerNoteText(null), null);
+  const notes = [
+    { text: 'january manager', manager: true, month: 0, year: 1 },
+    { text: 'an alert' },
+    { text: 'february manager', manager: true, month: 1, year: 1 },
+    { text: 'last year', manager: true, month: 11, year: 0 },
+  ];
+  assert.deepEqual(dropOldManagerNotes(notes, 1, 1).map((n) => n.text), ['an alert', 'february manager'], 'the month before goes, the alert stays');
+  assert.deepEqual(dropOldManagerNotes(notes, 2, 1).map((n) => n.text), ['an alert']);
+  assert.deepEqual(dropOldManagerNotes(notes, 0, 2).map((n) => n.text), ['an alert'], 'a new year drops the old months');
+  assert.deepEqual(dropOldManagerNotes(notes, 0, 1).map((n) => n.text).length, 3, 'the first month keeps its line');
+  assert.deepEqual(dropOldManagerNotes(null, 1, 1), []);
+});
+
+test('budgetLines: the manager\'s salary is a row under Expenses, named after the manager', () => {
+  const base = { income: 1200, expenses: 850, net: 350, buildingUpkeep: 700, roadUpkeep: 50 };
+  const rows = budgetLines({ ...base, managerSalary: 100 }, 'boris');
+  assert.deepEqual(rows.map((r) => r.label), ['Income', 'Buildings', 'Roads', 'Expenses', 'Manager (Boris)', 'Net']);
+  const salary = rows.find((r) => r.manager);
+  assert.equal(salary.amount, -100, 'a negative amount, like the other expense rows');
+  assert.equal(salary.kind, 'bad');
+  assert.equal(salary.detail, true);
+  // The report may name the manager itself.
+  assert.equal(budgetLines({ ...base, managerSalary: 40, managerId: 'boris' }).find((r) => r.manager).label, 'Manager (Boris)');
+  assert.equal(budgetLines({ ...base, managerSalary: 40, manager: { id: 'moolah' } }).find((r) => r.manager).label, 'Manager (Moolah)');
+  assert.equal(budgetLines({ ...base, managerSalary: 40 }, null).find((r) => r.manager).label, 'Manager', 'no name in the report or the game');
+  // No salary, no row.
+  assert.deepEqual(budgetLines(base).map((r) => r.label), ['Income', 'Buildings', 'Roads', 'Expenses', 'Net']);
+  assert.deepEqual(budgetLines({ ...base, managerSalary: 0 }, 'boris').map((r) => r.label), ['Income', 'Buildings', 'Roads', 'Expenses', 'Net']);
+  assert.equal(managerRowLabel('boris'), 'Manager (Boris)');
+  assert.equal(managerRowLabel({ id: 'prepper' }), 'Manager (Pat)');
+  assert.equal(managerRowLabel('nobody'), 'Manager');
+  assert.equal(managerRowLabel(null), 'Manager');
+});
+
+test('the Managers button sits left of the date and the panel is a sheet with the four managers', () => {
+  const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  // Right of the funds and population group, left of the date.
+  const stats = hud.indexOf('<span class="hud-v js-pop">');
+  const button = hud.indexOf('<button class="hud-btn hud-manager-btn js-managers-desktop"');
+  const date = hud.indexOf('<span class="hud-date js-date">');
+  assert.ok(stats >= 0 && button > stats, 'the button follows the stats');
+  assert.ok(button < date, 'and comes before the date');
+  // The phone copy is in the stats sheet.
+  const sheetStart = hud.indexOf('id="hud-sheet-stats"');
+  const phone = hud.indexOf('js-managers-phone"');
+  const sheetEnd = hud.indexOf('<p class="hud-statsheet-note">', sheetStart);
+  assert.ok(sheetStart >= 0 && phone > sheetStart && phone < sheetEnd, 'the phone button is in the stats sheet');
+  // Both open the panel through the sheet state.
+  assert.match(hud, /this\.toggleSheet\('managers'\)/, 'a click toggles the managers sheet');
+  assert.match(hud, /'managers'\]/, 'managers is one of the phone sheets');
+  assert.match(hud, /id="hud-sheet-managers" data-sheet="managers" role="dialog" aria-label="City manager"/, 'the panel is a dialog sheet');
+  // The click handlers call the game.
+  const panel = readFileSync(new URL('../src/ui/managers-panel.js', import.meta.url), 'utf8');
+  assert.match(panel, /game\.appointManager\(id\)/, 'Appoint goes through the game');
+  assert.match(panel, /game\.dismissManager\(\)/, 'Dismiss goes through the game');
+  assert.match(panel, />Dismiss<\/button>/, 'the office block has a Dismiss button');
+  assert.match(panel, /'In office' : 'Appoint'/, 'the manager in office shows "In office" instead of Appoint');
+  assert.match(panel, /Never builds: /, 'each row says what the manager never builds');
+  assert.match(panel, /managerRows\(officeId\)/, 'the list is built from the catalog');
+  // The stylesheet has the panel and the button.
+  const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  assert.ok(css.includes('\n.hud-manager-btn {'), 'the button is styled');
+  assert.ok(css.includes('body:not(.is-phone) .hud-managers {'), 'the desktop panel');
+  assert.ok(css.includes('body.is-phone .hud-manager-btn-phone {'), 'the phone button in the stats sheet');
+  assert.match(css.slice(css.indexOf('body:not(.is-phone) .hud-managers {')), /width:\s*min\(420px/, 'about 420 px wide');
+});
+
+test('the manager\'s line joins the notifications once a month and goes with the month', () => {
+  const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  assert.match(hud, /this\.bus\.on\('manager', \(p\) => this\._onManager\(p\)\)/, 'the HUD listens to the manager event');
+  assert.match(hud, /this\.notify\(text, 'info', 0, \{ manager: true \}\)/, 'the line stays until the month changes');
+  assert.match(hud, /dropOldManagerNotes\(this\.notes, p\?\.month, p\?\.year\)/, 'a new month drops the old manager lines');
+  assert.match(hud, /n\.manager && n\.year === note\.year && n\.month === note\.month/, 'a second line in the same month replaces the first');
 });

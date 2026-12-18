@@ -13,10 +13,14 @@
 
 import {
   TOOLS, ZONE, TILE, MAP_W, MAP_H, BUILDINGS, ERAS, LANDMARKS, UNLOCKS, BRIDGE_COST,
-  LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_PAYMENT, LOAN_MONTHS, LOAN_THRESHOLD,
+  LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_PAYMENT, LOAN_MONTHS, LOAN_THRESHOLD, managerSpec,
 } from '../sim/core.js';
 import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
+import {
+  ManagersPanel, loadPortraits, portraitCanvas, chairCanvas,
+  managerMood, managerButtonTitle, managerRowLabel, managerNoteText, dropOldManagerNotes, managerOf,
+} from './managers-panel.js';
 
 export const MONTHS = Object.freeze([
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -306,8 +310,11 @@ export function readReport(report) {
 // where kind is 'good' (money in), 'bad' (money out) or 'total'. Always the
 // three summary lines (income, expenses, net); a report that breaks its
 // expenses down (buildingUpkeep / roadUpkeep, or a lines[] list) also gets
-// those detail rows between income and expenses, indented.
-export function budgetLines(report) {
+// those detail rows between income and expenses, indented. The manager's
+// salary (`managerSalary`, part of the expenses) gets its own row under
+// Expenses, like the loan payment. `manager` is the manager in office (id
+// or state) for the row's label.
+export function budgetLines(report, manager = null) {
   const r = readReport(report);
   const rows = [
     { label: 'Income', amount: r.income, kind: 'good' },
@@ -330,6 +337,12 @@ export function budgetLines(report) {
   // Expenses that says how many payments are still to come.
   const payment = Number(src.loanPayment) || 0;
   if (payment > 0) rows.push({ label: loanRowLabel(src.loanPaymentsLeft), amount: -Math.abs(payment), kind: 'bad', detail: true, loan: true });
+  // The city manager's salary, while one is in office.
+  const salary = Number(src.managerSalary) || 0;
+  if (salary > 0) {
+    const who = src.manager ?? src.managerId ?? manager;
+    rows.push({ label: managerRowLabel(who), amount: -Math.abs(salary), kind: 'bad', detail: true, manager: true });
+  }
   rows.push({ label: 'Net', amount: r.net, kind: r.net < 0 ? 'bad' : 'good', total: true });
   return rows;
 }
@@ -420,8 +433,9 @@ export function phoneLayout(width, height, coarse = false) {
 
 // The sheets a phone can open over the tool sheet. 'stats' is the small
 // dropdown under the top bar; the others are bottom sheets. Only one is
-// open at a time.
-export const PHONE_SHEETS = Object.freeze(['stats', 'city', 'info']);
+// open at a time. 'managers' (the hiring panel, src/ui/managers-panel.js)
+// is the same sheet on the desktop, as a panel under its top-bar button.
+export const PHONE_SHEETS = Object.freeze(['stats', 'city', 'info', 'managers']);
 
 export class Hud {
   constructor(root, game, bus) {
@@ -446,6 +460,9 @@ export class Hud {
     this.game = game;
     this.selected = null;
     this.cache.delete('problems');
+    this.cache.delete('managers');
+    this.managers.game = game;
+    this.managers.render(true);
     this.update();
   }
 
@@ -473,17 +490,24 @@ export class Hud {
       gear: q('.js-gear'), settings: q('.js-settings'), settingsBody: q('.js-settings-body'),
       settingsReset: q('.js-settings-reset'), settingsClose: q('.js-settings-close'),
       // Phone layout: the sheets and their buttons (see openSheet).
-      sheets: { stats: q('#hud-sheet-stats'), city: q('#hud-sheet-city'), info: q('#hud-sheet-info') },
+      sheets: { stats: q('#hud-sheet-stats'), city: q('#hud-sheet-city'), info: q('#hud-sheet-info'), managers: q('#hud-sheet-managers') },
       sheetBtns: { stats: q('.js-sheet-stats'), city: q('.js-sheet-city'), info: q('.js-sheet-info') },
       backdrop: q('.js-backdrop'), sheetClose: [...hud.querySelectorAll('.js-sheet-close')],
       stats: q('.hud-stats'),
+      // The Managers button (the desktop copy in the bar, the phone's in the
+      // stats sheet) and the hiring panel (src/ui/managers-panel.js).
+      managersBtns: [q('.js-managers-desktop'), q('.js-managers-phone')].filter(Boolean),
+      managersFaces: [q('.js-managers-desktop .hud-manager-face'), q('.js-managers-phone .hud-manager-face')].filter(Boolean),
     };
     this.sheet = null; // the open phone sheet (null when none)
+    this.managers = new ManagersPanel(hud, this.game, this.bus, { onClose: () => this.closeSheet('managers') });
+    this.managers.mount();
 
     this._buildToolbar();
     this._buildSpeed();
     this._buildSettings();
     this._buildLoan();
+    this._buildManagers();
     this.applySettings();
     this._buildViews();
     this._buildCoach();
@@ -500,6 +524,7 @@ export class Hud {
       this.notify(`${name} is now available in the Landmarks group.`, 'info');
     });
     this.bus.on('month', (p) => this._onMonth(p));
+    this.bus.on('manager', (p) => this._onManager(p));
     this.bus.on('tool', ({ tool }) => this.setActiveTool(tool));
 
     this.cache.clear();
@@ -531,9 +556,11 @@ export class Hud {
           <div class="hud-stat" title="Average happiness"><span class="hud-k">Happiness</span><span class="hud-v js-happy">—</span></div>
           <div class="hud-stat" title="Power demand / supply (MW)"><span class="hud-k">Power</span><span class="hud-v js-power">—</span></div>
           <div class="hud-stat" title="Water demand / supply"><span class="hud-k">Water</span><span class="hud-v js-water">—</span></div>
+          <button class="hud-btn hud-manager-btn hud-manager-btn-phone js-managers-phone" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" aria-hidden="true"></span><span class="hud-manager-btn-label">Manager</span></button>
           <p class="hud-statsheet-note">A loan is offered when funds run low.</p>
         </div>
         <div class="hud-clock">
+          <button class="hud-btn hud-manager-btn js-managers-desktop" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" aria-hidden="true"></span><span class="hud-manager-btn-label">Manager</span></button>
           <span class="hud-date js-date"><span class="hud-date-long">—</span><span class="hud-date-short" aria-hidden="true">—</span></span>
           <div class="hud-speed js-speed" role="group" aria-label="Game speed"></div>
           <button class="hud-btn hud-phone-btn js-sheet-stats" type="button" title="Jobs, happiness, power and water" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-stats">▾</button>
@@ -571,6 +598,13 @@ export class Hud {
       <section class="hud-sheet js-sheet hud-info" id="hud-sheet-info" data-sheet="info" role="dialog" aria-label="Tile info">
         <header class="hud-sheet-head"><h3>Tile info</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the tile info">✕</button></header>
         <div class="js-info-body"></div>
+      </section>
+      <section class="hud-sheet js-sheet hud-managers" id="hud-sheet-managers" data-sheet="managers" role="dialog" aria-label="City manager" hidden>
+        <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
+        <div class="hud-sheet-body hud-managers-body">
+          <section class="hud-manager-office js-manager-office" aria-label="In office" hidden></section>
+          <ul class="hud-manager-list js-manager-list" aria-label="City managers"></ul>
+        </div>
       </section>
       <section class="hud-settings js-settings" role="dialog" aria-label="Settings" hidden>
         <h3>
@@ -763,6 +797,66 @@ export class Hud {
     }
   }
 
+  // ---------- city managers (docs/managers-plan.md) ----------
+
+  // The Managers button (one in the bar on the desktop, one in the stats
+  // sheet on the phone): the portrait of the manager in office or an empty
+  // chair; a click opens the hiring panel. Mouse focus stays off the button
+  // so the scene's shortcuts keep working.
+  _buildManagers() {
+    for (const b of this.ui.managersBtns) {
+      b.addEventListener('mousedown', (e) => e.preventDefault());
+      b.addEventListener('click', () => this.toggleSheet('managers'));
+    }
+    this._syncManagers(true);
+  }
+
+  // The button follows the game: the portrait and its mood for the manager
+  // in office, the chair while there is none, and a title that names the
+  // manager and the salary. Rebuilt only when one of those changes.
+  // The desktop panel hangs under the Managers button, its right edge on the
+  // button's (the stylesheet has a fallback for the first frame). On the
+  // phone the sheet spans the width: no inline position.
+  _placeManagersPanel() {
+    const panel = this.ui.sheets.managers;
+    if (!panel) return;
+    const b = this.ui.managersBtns.find((x) => x.classList.contains('js-managers-desktop'));
+    if (this.isPhone || !b) {
+      panel.style.right = '';
+      return;
+    }
+    const right = Math.max(12, Math.round(window.innerWidth - b.getBoundingClientRect().right));
+    panel.style.right = `${right}px`;
+  }
+
+  // The button follows the game: the portrait and its mood for the manager
+  // in office, the chair while there is none, and a title that names the
+  // manager and the salary. Rebuilt only when one of those changes.
+  _syncManagers(force = false) {
+    const faces = this.ui.managersFaces;
+    if (!faces.length) return;
+    this._placeManagersPanel();
+    const manager = managerOf(this.game);
+    const spec = manager ? managerSpec(manager.id) : null;
+    const city = this.game?.city;
+    const mood = managerMood(city, manager);
+    const title = managerButtonTitle(spec);
+    const key = [spec?.id || '', mood, this.managers?.portraits ? 1 : 0].join('|');
+    if (!force && this.cache.get('managers') === key) return;
+    this.cache.set('managers', key);
+    for (const b of this.ui.managersBtns) {
+      b.title = title;
+      b.setAttribute('aria-label', title);
+    }
+    const canvas = spec ? portraitCanvas(this.managers?.portraits, spec.id, 32, mood) : chairCanvas(32);
+    canvas.className = 'hud-manager-face-canvas';
+    for (const face of faces) {
+      face.replaceChildren(canvas.cloneNode(false));
+      const copy = face.firstElementChild;
+      copy.getContext('2d').drawImage(canvas, 0, 0);
+    }
+  }
+
   // ---------- public API ----------
 
   // Reflect a tool change (called by the 'tool' bus event). Does not emit.
@@ -810,6 +904,7 @@ export class Hud {
       if (panel) panel.hidden = on && this.sheet !== name;
     }
     this.el.setAttribute('data-phone', on ? 'true' : 'false');
+    this._placeManagersPanel();
   }
 
   // True while the HUD is in its phone layout.
@@ -817,8 +912,8 @@ export class Hud {
     return !!this._phone;
   }
 
-  // Open one phone sheet ('stats', 'city' or 'info'); any other open sheet
-  // closes first. Opening the sheet that is already open closes it.
+  // Open one phone sheet ('stats', 'city', 'info' or 'managers'); any other
+  // open sheet closes first. Opening the sheet that is already open closes it.
   openSheet(name) {
     if (!PHONE_SHEETS.includes(name)) return false;
     if (this.sheet === name) return this.closeSheet(), true;
@@ -829,6 +924,11 @@ export class Hud {
     panel.hidden = false;
     this.ui.sheetBtns[name]?.classList.add('is-active');
     this.ui.sheetBtns[name]?.setAttribute('aria-expanded', 'true');
+    if (name === 'managers') {
+      for (const b of this.ui.managersBtns) b.setAttribute('aria-expanded', 'true');
+      this._placeManagersPanel();
+      this.managers.render(true);
+    }
     // A dimmed backdrop closes the sheet on tap; the bottom sheets sit
     // over the tool sheet, the stats dropdown covers the City/Info pills.
     this.ui.backdrop.hidden = false;
@@ -837,14 +937,19 @@ export class Hud {
     return true;
   }
 
-  closeSheet() {
+  // Close the open sheet, or a named one only when it is the open one (a
+  // panel's own close button must not close a sheet opened after it).
+  closeSheet(only = null) {
     const name = this.sheet;
-    if (!name) return;
+    if (!name || (only && name !== only)) return;
     this.sheet = null;
     const panel = this.ui.sheets[name];
     if (panel) panel.hidden = true;
     this.ui.sheetBtns[name]?.classList.remove('is-active');
     this.ui.sheetBtns[name]?.setAttribute('aria-expanded', 'false');
+    if (name === 'managers') {
+      for (const b of this.ui.managersBtns) b.setAttribute('aria-expanded', 'false');
+    }
     this.ui.backdrop.hidden = true;
     document.body.classList.remove('has-sheet', 'has-stats-sheet');
   }
@@ -935,13 +1040,33 @@ export class Hud {
     setTimeout(() => this._dismiss(t), this.toastMs);
   }
 
-  // Add a notification (level: info | warn | bad). Auto-fades.
-  notify(text, level = 'info', ttl = 9000) {
+  // Add a notification (level: info | warn | bad). Auto-fades after `ttl`
+  // ms, unless ttl is 0 (a note that stays until it is dropped by a rule,
+  // like a manager's line, which goes with its month). `tags` are kept on
+  // the note (manager, month and year) for those rules.
+  notify(text, level = 'info', ttl = 9000, tags = null) {
     if (text == null || text === '') return;
-    const note = { text: String(text), level: level === 'warn' || level === 'bad' ? level : 'info' };
+    const note = {
+      text: String(text),
+      level: level === 'warn' || level === 'bad' ? level : 'info',
+      ...(tags || {}),
+      month: this.game?.city?.month ?? 0,
+      year: this.game?.city?.year ?? 1,
+    };
+    // One manager line a month: a new one replaces the month's earlier one.
+    if (note.manager) {
+      const i = this.notes.findIndex((n) => n.manager && n.year === note.year && n.month === note.month);
+      if (i >= 0) this.notes.splice(i, 1);
+    }
     this.notes.push(note);
-    while (this.notes.length > this.maxNotes) this.notes.shift();
+    while (this.notes.length > this.maxNotes) {
+      // Never the manager's line: it is the month's one, and dropping it
+      // would leave the month without a manager line.
+      const i = this.notes.findIndex((n) => !n.manager);
+      this.notes.splice(i >= 0 ? i : 0, 1);
+    }
     this._renderNotes();
+    if (!ttl) return;
     // Fade this note out after its lifetime so the list drains itself.
     setTimeout(() => {
       const i = this.notes.indexOf(note);
@@ -982,6 +1107,8 @@ export class Hud {
     this._shortage('power', s.powerDemand, s.powerSupply);
     this._shortage('water', s.waterDemand, s.waterSupply);
     this._syncLoan();
+    this._syncManagers();
+    if (this.managers?.isOpen) this.managers.render();
     this._renderProblems();
     this._syncView();
     this._syncLandmarks();
@@ -1120,8 +1247,25 @@ export class Hud {
 
   _onMonth(p) {
     const r = readReport(p?.report);
-    this.monthly = { month: p?.month, year: p?.year, ...r, lines: budgetLines(p?.report) };
+    this.monthly = { month: p?.month, year: p?.year, ...r, lines: budgetLines(p?.report, managerOf(this.game)) };
+    // A new month: the manager's line of the month before goes (at most one
+    // manager line a month is kept), the other notes stay.
+    const kept = dropOldManagerNotes(this.notes, p?.month, p?.year);
+    if (kept.length !== this.notes.length) {
+      this.notes = kept;
+      this._renderNotes();
+    }
     this._renderBudget();
+  }
+
+  // The manager built something (or skipped, or asks): its line joins the
+  // notifications like any other, tagged with the month so the next month
+  // drops it (one manager line a month). The panel and the button follow
+  // the state (a step changes the portrait's mood).
+  _onManager(p) {
+    const text = managerNoteText(p);
+    if (text) this.notify(text, 'info', 0, { manager: true });
+    this._syncManagers();
   }
 
   _renderBudget() {
@@ -1161,7 +1305,7 @@ export class Hud {
     list.innerHTML = '';
     for (const n of this.notes.slice(-this.maxNotes)) {
       const li = document.createElement('li');
-      li.className = 'hud-note is-' + n.level;
+      li.className = 'hud-note is-' + n.level + (n.manager ? ' is-manager' : '');
       li.textContent = n.text;
       list.appendChild(li);
     }
