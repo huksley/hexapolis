@@ -182,6 +182,21 @@ const LINE_COLOR = 'rgba(230, 230, 230, 0.4)';
 // many tiles behind the viewport so their roofs still show.
 const SPRITE_MARGIN = Math.ceil(240 / TILE_H);
 const PAN_SPEED = 560; // CSS pixels per second for keyboard panning
+// A wheel event is a trackpad's two-finger scroll rather than a mouse
+// wheel when it carries sideways travel, or when its vertical travel is
+// fractional or tiny. A mouse reports whole notches of 100 (or a few
+// lines at 16 or 40 units), sometimes split into pieces of a third of a
+// notch or more; a trackpad reports a stream of deltas of a few pixels.
+// Whole-pixel vertical deltas of a few pixels are a trackpad too: a
+// vertical swipe used to zoom when it reported those.
+export const TRACKPAD_MAX_STEP = 8; // px: vertical travel below this is a trackpad, not a mouse
+export function isTrackpadScroll(dx, dy) {
+  if (dx !== 0) return true;
+  if (dy === 0) return false;
+  const px = Math.abs(dy); // scaled to pixels by the caller (lines x 16, pages x 400)
+  if (!Number.isInteger(px)) return true;
+  return px < Math.min(WHEEL_STEP / 3, TRACKPAD_MAX_STEP);
+}
 const KEY_PAN = Object.freeze({
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
   a: [-1, 0], d: [1, 0], w: [0, -1], s: [0, 1],
@@ -1646,10 +1661,13 @@ export class Scene {
       // factor is chosen so a comfortable pinch is about one zoom step.
       this._wheel = 0;
       this.zoomAt(pt.x, pt.y, Math.pow(2, -dy / PINCH_STEP));
-    } else if (dx !== 0 || !Number.isInteger(dy / unit) || Math.abs(dy) < 1 && dy !== 0) {
-      // A two-finger drag on a trackpad: move the map with the fingers.
+    } else if (isTrackpadScroll(dx, dy)) {
+      // A two-finger drag on a trackpad. The deltas are in the scroll
+      // direction, which with "natural scrolling" (the default on macOS)
+      // is opposite to the fingers: a swipe up scrolls down. So the map
+      // moves by the delta, with the fingers, as a page's content does.
       this._wheel = 0;
-      this.panBy(-dx / this.worldScale, -dy / this.worldScale);
+      this.panBy(dx / this.worldScale, dy / this.worldScale);
     } else {
       // Wheel travel accumulates to whole zoom steps (one mouse notch = 100);
       // reversing direction starts a fresh notch.
@@ -1713,13 +1731,23 @@ export class Scene {
       claimKey(ev);
       return;
     }
-    if (k === '+' || k === '=' || k === 'Add') {
-      this.zoomBy(1.15);
+    if (k === '+' || k === '=' || k === 'Add' || k === '-' || k === '_' || k === 'Subtract') {
+      // Zoom a step at the pointer, like the wheel does, so the tile being
+      // looked at stays put (it used to zoom at the screen centre and the
+      // view drifted). Without a pointer on the map yet, the screen centre.
+      const in_ = k === '+' || k === '=' || k === 'Add';
+      const factor = in_ ? 1.15 : 1 / 1.15;
+      const at = this._pointer;
+      if (at && Number.isFinite(at.x) && Number.isFinite(at.y)) this.zoomAt(at.x, at.y, factor);
+      else this.zoomBy(factor);
       claimKey(ev);
       return;
     }
-    if (k === '-' || k === '_' || k === 'Subtract') {
-      this.zoomBy(1 / 1.15);
+    if (k === 'Home') {
+      // Centre the map on its middle tile (the genre's reset key).
+      this.camera.x = (MAP_W - MAP_H) * HW / 2;
+      this.camera.y = (MAP_W + MAP_H - 2) * HH / 2;
+      this._clampCamera();
       claimKey(ev);
       return;
     }

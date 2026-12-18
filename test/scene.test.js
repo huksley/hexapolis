@@ -2,7 +2,7 @@
 // Node has no DOM, so the canvas is a fake with a recording 2D context.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, PINCH_STEP, OVERLAYS, OVERLAY_COLORS } from '../src/render/scene.js';
+import { Scene, tileLine, ZOOM_MIN, ZOOM_MAX, ZOOM_DEFAULT, WHEEL_STEP, PINCH_STEP, OVERLAYS, OVERLAY_COLORS, isTrackpadScroll } from '../src/render/scene.js';
 import { EventBus, MAP_W, MAP_H, TOOLS, TILE, TILE_W, TILE_H, isoToScreen, TICKS_PER_DAY } from '../src/sim/core.js';
 import { createCity, placeBuilding, recompute } from '../src/sim/city.js';
 import { C as PALETTE_C } from '../src/render/palette.js';
@@ -298,20 +298,28 @@ test('trackpad: a two-finger drag pans the map with the fingers and does not zoo
   // Trackpad scroll: fractional deltas, both axes, many small events.
   const scroll = (dx, dy) => canvas.fire('wheel', new FakeEvent('wheel', { clientX: 300, clientY: 200, deltaX: dx, deltaY: dy }));
   for (let i = 0; i < 10; i++) scroll(4.6, -2.3);
-  // The map follows the fingers: fingers moving right and up move the
-  // camera left and down in world space by the same screen distance.
+  // The map moves with the fingers, as a page's content does under
+  // natural scrolling: the scroll deltas ARE the movement. (The deltas
+  // point the way the content should go: a swipe toward the lower right
+  // sends positive deltas and the map moves toward the lower right.)
   const ws = scene.worldScale;
-  assert.ok(Math.abs((scene.camera.x - cam0.x) + 46 / ws) < 1e-6, 'panned horizontally with the fingers');
-  assert.ok(Math.abs((scene.camera.y - cam0.y) - 23 / ws) < 1e-6, 'panned vertically with the fingers');
+  assert.ok(Math.abs((scene.camera.x - cam0.x) - 46 / ws) < 1e-6, 'panned horizontally with the fingers');
+  assert.ok(Math.abs((scene.camera.y - cam0.y) + 23 / ws) < 1e-6, 'panned vertically with the fingers');
   assert.equal(scene.camera.zoom, z0, 'a two-finger drag does not zoom');
   // A horizontal-only swipe pans too (it used to do nothing).
   const cam1 = { ...scene.camera };
   scroll(-30.5, 0);
-  assert.ok(Math.abs((scene.camera.x - cam1.x) - 30.5 / ws) < 1e-6, 'a horizontal swipe pans');
+  assert.ok(Math.abs((scene.camera.x - cam1.x) + 30.5 / ws) < 1e-6, 'a horizontal swipe pans');
   // A small vertical-only trackpad scroll pans as well.
   const cam2 = { ...scene.camera };
   scroll(0, 8.2);
-  assert.ok(Math.abs((scene.camera.y - cam2.y) + 8.2 / ws) < 1e-6, 'a slow vertical scroll pans');
+  assert.ok(Math.abs((scene.camera.y - cam2.y) - 8.2 / ws) < 1e-6, 'a slow vertical scroll pans');
+  // A vertical-only trackpad swipe that reports whole pixels pans too (it
+  // used to be taken for a mouse wheel and zoomed).
+  const cam3 = { ...scene.camera };
+  for (let i = 0; i < 25; i++) scroll(0, 4);
+  assert.ok(Math.abs((scene.camera.y - cam3.y) - 100 / ws) < 1e-6, 'a whole-pixel vertical swipe pans');
+  assert.equal(scene.camera.zoom, z0, 'and does not zoom');
   assert.equal(scene.camera.zoom, z0, 'still no zoom');
   // A mouse notch in between still zooms one step: the two never mix.
   canvas.fire('wheel', new FakeEvent('wheel', { clientX: 300, clientY: 200, deltaY: -WHEEL_STEP }));
@@ -1645,4 +1653,47 @@ test('lot markers draw palette colours only (badge, tail, glyph)', async () => {
   const isShade = (c) => [...PALETTE_COLORS].some((p) => { const a = parseInt(c.slice(1), 16), b = parseInt(p.slice(1), 16); return Math.abs(((a >> 16) & 255) - ((b >> 16) & 255)) + Math.abs(((a >> 8) & 255) - ((b >> 8) & 255)) + Math.abs((a & 255) - (b & 255)) < 4 || c === shade(p, 0.78) || c === shade(p, 0.8) || c === shade(p, 1.12); });
   for (const c of colours) assert.ok(isAllowedColor(c) || isShade(c), c);
   assert.ok(colours.size >= 6, 'badge tones and glyphs');
+});
+
+test('+/- zoom a step at the pointer like the wheel; Home centres the map', (t) => {
+  const { scene, canvas, win } = makeScene(t);
+  scene.setZoom(1);
+  // Move the pointer over a tile away from the screen centre.
+  pointer(canvas, win, 'pointermove', 120, 90);
+  const anchor = scene.tileAtScreen(120, 90);
+  win.fire('keydown', new FakeEvent('keydown', { key: '+' }));
+  assert.ok(Math.abs(scene.camera.zoom - 1.15) < 1e-9, 'one step in');
+  assert.deepEqual(scene.tileAtScreen(120, 90), anchor, 'the tile under the pointer stays put (it used to zoom at the screen centre)');
+  win.fire('keydown', new FakeEvent('keydown', { key: '-' }));
+  assert.ok(Math.abs(scene.camera.zoom - 1) < 1e-9, 'one step out');
+  assert.deepEqual(scene.tileAtScreen(120, 90), anchor);
+  // Without a pointer on the map, the step is around the screen centre.
+  const { scene: fresh, win: win2 } = makeScene(t);
+  fresh.setZoom(1);
+  win2.fire('keydown', new FakeEvent('keydown', { key: '=' }));
+  assert.ok(Math.abs(fresh.camera.zoom - 1.15) < 1e-9);
+  // Home centres the map on its middle tile.
+  scene.panBy(300, 200);
+  win.fire('keydown', new FakeEvent('keydown', { key: 'Home' }));
+  const mid = isoToScreen((MAP_W - 1) / 2, (MAP_H - 1) / 2);
+  assert.ok(Math.abs(scene.camera.x - mid.x) < 1e-6 && Math.abs(scene.camera.y - mid.y) < 1e-6, `centred on the middle tile (${scene.camera.x}, ${scene.camera.y} vs ${mid.x}, ${mid.y})`);
+});
+
+test('isTrackpadScroll tells a trackpad\'s two-finger scroll from a mouse wheel', () => {
+  // Sideways travel, or fractional vertical travel: a trackpad.
+  assert.equal(isTrackpadScroll(12, 8), true);
+  assert.equal(isTrackpadScroll(4, 0), true);
+  assert.equal(isTrackpadScroll(0, 4.5), true);
+  assert.equal(isTrackpadScroll(0, -2.25), true);
+  // A vertical swipe of a few whole pixels: a trackpad too (it used to zoom).
+  assert.equal(isTrackpadScroll(0, 4), true);
+  assert.equal(isTrackpadScroll(0, -7), true);
+  // A mouse: whole notches, also in lines, and pieces of a notch a third
+  // of it or larger (which accumulate to a zoom step).
+  assert.equal(isTrackpadScroll(0, 100), false);
+  assert.equal(isTrackpadScroll(0, -100), false);
+  assert.equal(isTrackpadScroll(0, 48), false, 'three lines of a line-mode wheel, scaled to pixels');
+  assert.equal(isTrackpadScroll(0, 40), false);
+  assert.equal(isTrackpadScroll(0, -20), false, 'a fifth of a notch is still the wheel');
+  assert.equal(isTrackpadScroll(0, 0), false, 'nothing');
 });
