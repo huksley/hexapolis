@@ -25,7 +25,7 @@
 import { MAP_W, MAP_H, BUILDINGS, LANDMARKS, ROAD_COST } from './core.js';
 import { ZONE_IDS, lockedReason, roadAccess } from './city.js';
 import { say, placeAt, siteFree } from './managers-kit.js';
-import { developBlock, nextBlock, blockMid, cx, cy } from './managers-blocks.js';
+import { developBlock, nextBlock, blockNeeds, blockLots, blockMid, BLOCK_DEPTH, cx, cy } from './managers-blocks.js';
 
 const BLOCK_LEN = 8;             // tiles: two rows of six lots between the streets
 const HOMES_MIX = [[ZONE_IDS.residential, 6]];
@@ -77,8 +77,16 @@ function patLoan(ctx, key, cost, what) {
 // grows toward the block; without a block, nearest the centre. The tower
 // beside a live pipe inside the power cover (a tower pumps only through a
 // pipe that touches it), nearest the block.
+//
+// The block's own water comes first when its lots are dry although its
+// streets are piped (blockWater): the planner would then build its tower
+// beside any piped street tile, and a pipe that is live from another tower
+// does not carry the new tower's water onward (a flood never passes through
+// pipes another tower already made live), so the block would be given up.
 function patUtilities(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
+  const water = blockWater(ctx);
+  if (water) return water;
   const first = !plan.patStart;
   const wantPower = first ? count(c, 'wind') < 2 : sparePower(c) < c.power.demand;
   const wantWater = first ? count(c, 'watertower') < 2 : spareWater(c) < c.waterSupply.demand;
@@ -91,12 +99,70 @@ function patUtilities(ctx) {
     const n = count(c, 'wind');
     return say(ctx, 'place', `built a${n === 2 ? ' second' : 'nother'} wind turbine. ${n === 2 ? 'You never know.' : 'The wind is free.'}`, { x: at[0], y: at[1] });
   }
-  const loan = patLoan(ctx, 'watertower', BUILDINGS.watertower.cost, 'a water tower');
+  return patTower(ctx, towerSites(ctx), 'a water tower');
+}
+
+// A tower on the first of the sites (best first), with the loan when the
+// money is not there. `line` is her line for it.
+function patTower(ctx, sites, line) {
+  const loan = patLoan(ctx, 'watertower', BUILDINGS.watertower.cost, line);
   if (loan) return loan;
-  const at = placeAt(ctx, 'watertower', towerSites(ctx));
+  const at = placeAt(ctx, 'watertower', sites);
   if (!at) return null;
-  const n = count(c, 'watertower');
+  const n = count(ctx.city, 'watertower');
   return say(ctx, 'place', `built a${n === 2 ? ' second' : 'nother'} water tower. You never know.`, { x: at[0], y: at[1] });
+}
+
+// The block's water: its streets are piped, its lots are dry, and the
+// planner is about to bring water (blockNeeds says so). A tower beside a
+// dry pipe of the block's streets, inside the power cover, floods the
+// block's pipes from the day it stands. Sites off the block's own lots come
+// first (a tower on a lot costs the block a home). Null when the block does
+// not need this.
+function blockWater(ctx) {
+  const b = ctx.state.plan.block;
+  if (!b || b.tower || b.unservable || b.next < b.streets.length) return null;
+  const c = ctx.city;
+  if (blockNeeds(ctx) !== 'water') return null;
+  const lots = blockLots(b);
+  const dry = lots.filter(([x, y]) => !c.waterLive[idx(x, y)] && !c.footprint[idx(x, y)]);
+  if (!dry.length) return null;
+  // Every lot must have its pipe beside it: until then the planner is still
+  // laying the block's pipes.
+  for (const [x, y] of lots) {
+    if (!(c.water[idx(x, y - 1)] || c.water[idx(x, y + 1)] || c.water[idx(x - 1, y)] || c.water[idx(x + 1, y)])) return null;
+  }
+  const mid = blockMid(b);
+  const sites = [];
+  for (const [x0, y0, x1, y1] of b.streets) {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    for (let x = x0, y = y0; ; x += dx, y += dy) {
+      const i = idx(x, y);
+      if (c.water[i] && !c.waterLive[i]) {
+        for (const [nx, ny] of [[x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]]) {
+          if (!c.powerCover[idx(nx, ny)] || !siteFree(ctx, nx, ny, 1, 1)) continue;
+          const onLot = lots.some(([lx, ly]) => lx === nx && ly === ny) ? 100 : 0;
+          sites.push([nx, ny, onLot + Math.abs(nx - mid[0]) + Math.abs(ny - mid[1])]);
+        }
+      }
+      if (x === x1 && y === y1) break;
+    }
+  }
+  if (!sites.length) return null;
+  sites.sort((p, q) => p[2] - q[2]);
+  return patTower(ctx, sites.map(([x, y]) => [x, y]), 'a water tower for the new block');
+}
+
+// Is (x, y) inside the block being laid (its streets and its lots)? Nothing
+// is built there: a turbine on a street not yet laid would cut the street
+// short, and a tower on a lot costs the block a home.
+function inBlock(ctx, x, y) {
+  const b = ctx.state.plan.block;
+  if (!b) return false;
+  // The block runs from its first street to its second (BLOCK_DEPTH rows of
+  // lots and the two streets), along its length.
+  const w = b.axis === 'x' ? b.len : BLOCK_DEPTH + 2, h = b.axis === 'x' ? BLOCK_DEPTH + 2 : b.len;
+  return x >= b.x && x < b.x + w && y >= b.y && y < b.y + h;
 }
 
 // The point the city is growing toward: the middle of the block being laid,
@@ -116,7 +182,7 @@ function windSites(ctx) {
   for (let y = 1; y < MAP_H - 2; y++) {
     for (let x = 1; x < MAP_W - 2; x++) {
       const i = idx(x, y);
-      if (!c.powerCover[i] || !siteFree(ctx, x, y, 1, 1)) continue;
+      if (!c.powerCover[i] || !siteFree(ctx, x, y, 1, 1) || inBlock(ctx, x, y)) continue;
       sites.push([x, y, Math.abs(x - toward[0]) + Math.abs(y - toward[1])]);
     }
   }
@@ -134,7 +200,7 @@ function towerSites(ctx) {
   for (let y = 1; y < MAP_H - 2; y++) {
     for (let x = 1; x < MAP_W - 2; x++) {
       const i = idx(x, y);
-      if (!c.powerCover[i] || !siteFree(ctx, x, y, 1, 1)) continue;
+      if (!c.powerCover[i] || !siteFree(ctx, x, y, 1, 1) || inBlock(ctx, x, y)) continue;
       let pipe = false;
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
         const j = idx(x + dx, y + dy);
@@ -179,6 +245,11 @@ function landmarkSites(ctx, type) {
     for (let x = 1; x < MAP_W - spec.w; x++) {
       if (!siteFree(ctx, x, y, spec.w, spec.h)) continue;
       if (!roadAccess(c, x, y, spec.w, spec.h)) continue;
+      // Not on the block being laid: a landmark on a street not yet laid
+      // would cut the street short and leave its lots without a road.
+      let onBlock = false;
+      for (let ty = y; ty < y + spec.h && !onBlock; ty++) for (let tx = x; tx < x + spec.w; tx++) if (inBlock(ctx, tx, ty)) { onBlock = true; break; }
+      if (onBlock) continue;
       let homes = Infinity;
       for (const b of c.buildings) {
         if (BUILDINGS[b.type]?.zone !== 'residential' || b.abandoned) continue;
@@ -205,6 +276,7 @@ function landmarkSites(ctx, type) {
 // of the last block grow.
 function chooseMix(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
+  if (plan.patHomes === undefined) plan.patHomes = HOMES_PER_JOBS; // the first block is a jobs block: the starter town has work for two
   if (c.jobs >= c.population * JOBS_PER_RESIDENT) { plan.patHomes = 0; return HOMES_MIX; }
   plan.patHomes = (plan.patHomes || 0) + 1;
   if (plan.patHomes > HOMES_PER_JOBS) { plan.patHomes = 0; return JOBS_MIX; }
