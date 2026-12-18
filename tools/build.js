@@ -10,8 +10,9 @@
 //      same name in two files stay separate) and their evaluation order.
 //   2. Writes dist/index.html: the same page, pointing at the bundle with a
 //      relative path.
-//   3. Copies styles/main.css. Nothing else is needed: sprites and audio are
-//      generated in code, and the page loads nothing from outside.
+//   3. Copies the files the page links by a relative path (PAGE_FILES): the
+//      stylesheet and the icons. Nothing else is needed: sprites and audio
+//      are generated in code, and the page loads nothing from outside.
 // Every path in dist/ is relative, so the folder can be served from any
 // directory, or opened directly (file://dist/index.html).
 //
@@ -27,6 +28,9 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const ENTRY = 'src/main.js';
+// The files index.html links by a relative path; each is copied into dist/.
+// The icons are drawn by tools/icons.js (node tools/icons.js rewrites them).
+export const PAGE_FILES = ['styles/main.css', 'favicon.ico', 'apple-touch-icon.png'];
 
 const IMPORT_RE = /^[ \t]*import\s+(?:([\s\S]*?)\s+from\s+)?['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
 const REEXPORT_RE = /^[ \t]*export\s*\{([\s\S]*?)\}\s*from\s*['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
@@ -238,7 +242,8 @@ export async function buildPage(env = process.env) {
     if (!html.includes('</head>')) fail('index.html: no </head> to put the tracker script before');
     html = html.replace('</head>', `  ${tracker}\n</head>`);
   }
-  if (/src="src\//.test(html) || /href="(?!data:)/.test(html.replace(/href="styles\/main.css"/, ''))) fail('index.html: unexpected external reference');
+  const other = PAGE_FILES.reduce((rest, f) => rest.split(`href="${f}"`).join(''), html);
+  if (/src="src\//.test(html) || /href="(?!data:)/.test(other)) fail('index.html: unexpected external reference');
   return html;
 }
 
@@ -284,12 +289,14 @@ __req(${JSON.stringify(modKey(join(root, ENTRY)))});
   }
   await writeFile(join(dist, 'index.html'), page);
 
-  // The stylesheet.
-  await mkdir(join(dist, 'styles'), { recursive: true });
-  await writeFile(join(dist, 'styles', 'main.css'), await readFile(join(root, 'styles', 'main.css')));
+  // The stylesheet and the icons.
+  for (const f of PAGE_FILES) {
+    await mkdir(dirname(join(dist, f)), { recursive: true });
+    await writeFile(join(dist, f), await readFile(join(root, f)));
+  }
 
   const kb = (n) => (n / 1024).toFixed(0) + ' KB';
-  const sizes = await Promise.all(['index.html', 'app.js', 'styles/main.css'].map(async (f) => [f, (await stat(join(dist, f))).size]));
+  const sizes = await Promise.all(['index.html', 'app.js', ...PAGE_FILES].map(async (f) => [f, (await stat(join(dist, f))).size]));
   console.log(`build: ${order.length} modules -> dist/ (${sizes.map(([f, n]) => `${f} ${kb(n)}`).join(', ')})`);
   console.log('serve it:  npx serve dist   or   python3 -m http.server -d dist   or   open dist/index.html');
 }

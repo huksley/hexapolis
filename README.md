@@ -30,7 +30,8 @@ npm run build
 ```
 
 Writes a self-contained copy of the game to `dist/`: one script, one
-stylesheet and the page, all with relative paths. Serve the folder from
+stylesheet, the icons (`favicon.ico`, `apple-touch-icon.png`, drawn by
+`node tools/icons.js`) and the page, all with relative paths. Serve the folder from
 anywhere (GitHub Pages, nginx, `python3 -m http.server -d dist`) or open
 `dist/index.html` directly. `npm run smoke:build` builds it and runs the
 headless check on the built copy.

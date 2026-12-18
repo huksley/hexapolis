@@ -97,3 +97,17 @@ test('analytics: a setting that would count nothing stops the build with a reaso
   bad({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'nope' }, /APP_URL is not a URL/);
   bad({ PLAUSIBLE_URL: 'https://stats.example.com', APP_URL: 'file:///tmp/x.html' }, /no hostname/);
 });
+
+test('icons: the page links favicon.ico and apple-touch-icon.png, and the committed files are what tools/icons.js draws', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { PAGE_FILES } = await import('../tools/build.js');
+  const { ICON_FILES } = await import('../tools/icons.js');
+  const html = await buildPage({});
+  for (const name of Object.keys(ICON_FILES)) {
+    assert.ok(html.includes(`href="${name}"`), `the page links ${name}`);
+    assert.ok(PAGE_FILES.includes(name), `the build copies ${name}`);
+    const onDisk = await readFile(new URL('../' + name, import.meta.url));
+    assert.ok(onDisk.equals(ICON_FILES[name]()), `${name} is up to date (run node tools/icons.js)`);
+  }
+  assert.ok(!html.includes('href="data:'), 'no data: icon left: crawlers and iOS do not read it');
+});
