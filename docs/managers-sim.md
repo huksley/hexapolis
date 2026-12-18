@@ -201,11 +201,17 @@ turbine and a tower at its end, and the warehouses line them.
 1. **Catalog**: the entry is already in `src/sim/core.js` (`MANAGERS`) with
    its `style`; do not edit core.js. If a fifth manager were added, the
    queen adds the entry.
-2. **Style**: in `src/sim/managers.js`, replace the waiting goal in
-   `STYLES.<style>` with your goal list, in the order the manager should try
-   them. Add `reserve` if the style keeps one. Write the goals below
-   Moolah's, under a heading with the manager's name; use the shared helpers
-   and `say(ctx, kind, text)` for the line.
+2. **Style**: each manager's goals live in their own small file:
+   `src/sim/manager-blossom.js` (`beautyGoals`), `manager-boris.js`
+   (`gridGoals`), `manager-pat.js` (`prepperGoals`), which `managers.js`
+   imports into `STYLES`. Replace the waiting goal in that file with your
+   goal list, in the order the manager should try them. Add `reserve` to
+   the `STYLES` entry in managers.js if the style keeps one. The helpers
+   are exported from `src/sim/managers-kit.js` (`free`, `lotReady`,
+   `readyTiles`, `zoneTiles`, `roadLine`, `pipeLine`, `pipeAlong`,
+   `siteFree`, `placeAt`, `serviceSite`, `utilitySite`, `newStreet`,
+   `centreDist`, `buildingAt`, `say`, `inMap`); use `say(ctx, kind, text)`
+   for the line.
 3. **Plan memory**: keep what the style remembers in `ctx.state.plan` as
    plain JSON (arrays, numbers, strings): it is saved with the city. Moolah's
    keys are `street`, `streetEnd`, `needsUtilities`, `parked`,
