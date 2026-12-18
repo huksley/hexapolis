@@ -142,25 +142,25 @@ export const MANAGERS = Object.freeze([
   Object.freeze({
     id: 'moolah', name: 'Moolah', title: 'The tycoon', style: 'money',
     salary: 90, fee: 400,
-    blurb: 'Money above all. Shops first, industry at the far edge, homes only when the jobs are there. Parks are statues, and statues do not pay rent.',
+    blurb: 'Statues pay no rent, and a park is a statue with grass. Shops first, factories at the edge, and no more questions about trees.',
     refuses: 'parks, trees and landmarks',
   }),
   Object.freeze({
     id: 'blossom', name: 'Blossom', title: 'The showman', style: 'beauty',
     salary: 60, fee: 250,
-    blurb: 'Beauty and fun first. Homes among trees, a plaza, parks and a promenade, and a landmark the day it unlocks. Industry may wait at the edge of the map.',
+    blurb: 'A tree comes before a factory any day. Parks on every corner, a landmark the moment it unlocks, and industry may sulk at the edge.',
     refuses: 'coal, and industry next to homes',
   }),
   Object.freeze({
     id: 'boris', name: 'Boris', title: 'The Grid', style: 'grid',
     salary: 40, fee: 150,
-    blurb: 'Everything in its place, on the grid. Identical blocks, pipes under every street, power at the corners. A crooked road offends him; he will ask before he straightens yours.',
+    blurb: 'If it is not at a right angle, it is a mistake. Streets every three tiles, a pipe under each, and he asks before fixing your crooked road.',
     refuses: 'diagonal roads and anything off the grid',
   }),
   Object.freeze({
     id: 'prepper', name: 'Pat', title: 'The prepper', style: 'prepper',
     salary: 25, fee: 0,
-    blurb: 'Something is coming, and Pat is ready. Extra power and water, towers and landmarks for the view, walls of industry. Savings are for people who are not prepared.',
+    blurb: 'Twice the power and water, just in case. Savings are for people who trust the future, and Pat does not. Towers make fine lookout posts.',
     refuses: 'nothing; it may all be needed',
   }),
 ]);

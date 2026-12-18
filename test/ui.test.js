@@ -697,6 +697,39 @@ test('the Managers button sits left of the date and the panel is a sheet with th
   assert.match(css.slice(css.indexOf('body:not(.is-phone) .hud-managers {')), /width:\s*min\(420px/, 'about 420 px wide');
 });
 
+test('the Managers button is the four portraits in a 2 x 2 grid, with no label', () => {
+  const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  for (const cls of ['js-managers-desktop', 'js-managers-phone']) {
+    const at = hud.indexOf(cls + '"');
+    const start = hud.lastIndexOf('<button', at);
+    const end = hud.indexOf('</button>', start);
+    const body = hud.slice(start, end);
+    const faces = [...body.matchAll(/<span class="hud-manager-face" data-manager="([a-z]+)"/g)].map((m) => m[1]);
+    assert.deepEqual(faces, [...MANAGER_IDS], `${cls}: one face per manager`);
+    assert.ok(!/hud-manager-btn-label/.test(body), `${cls}: no text label`);
+  }
+  assert.ok(!hud.includes('hud-manager-btn-label'), 'the label is gone from the template');
+  assert.match(css.slice(css.indexOf('\n.hud-manager-btn {')), /grid-template-columns:\s*1fr 1fr;/, 'two columns');
+  assert.match(css.slice(css.indexOf('\n.hud-manager-btn {')), /grid-template-rows:\s*1fr 1fr;/, 'two rows');
+  // Only the button dims the managers who are not in office; the panel's
+  // portraits stay in colour.
+  assert.match(css, /\.hud-manager-btn \.hud-manager-face:not\(\.is-in-office\) \.hud-manager-face-canvas \{ filter: grayscale\(1\)/, 'the button dims the others');
+  // The faces are drawn from the portraits module for every manager.
+  assert.match(hud, /portraitCanvas\(this\.managers\?\.portraits, id, 32, own \? mood : 'ok'\)/, 'each face is a portrait');
+});
+
+test('each manager\'s description is short and ends with its joke', () => {
+  for (const m of MANAGERS) {
+    assert.ok(m.blurb.length <= 140, `${m.name}: ${m.blurb.length} characters`);
+    assert.match(m.blurb, /[.!?]$/, `${m.name}: a whole sentence`);
+  }
+  assert.match(managerSpec('moolah').blurb, /no more questions about trees/);
+  assert.match(managerSpec('blossom').blurb, /sulk at the edge/);
+  assert.match(managerSpec('boris').blurb, /asks before fixing your crooked road/);
+  assert.match(managerSpec('prepper').blurb, /lookout posts/);
+});
+
 test('the manager\'s line joins the notifications once a month and goes with the month', () => {
   const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
   assert.match(hud, /this\.bus\.on\('manager', \(p\) => this\._onManager\(p\)\)/, 'the HUD listens to the manager event');
