@@ -19,7 +19,6 @@ const SHOPS_WAITING = 8;          // no more shops while this many empty lots wa
 const INDUSTRY_TILES = 4;         // industrial lots zoned per step
 const INDUSTRY_WAITING = 6;       // no more industry while this many empty lots wait
 const TREES_PER_STEP = 6;         // trees planted per step
-const TREES_EVERY = 3;            // ... at most every this many steps
 const TREES_PER_HOME = 2;         // ... until the town has this many per home
 const PARKS_PER_RESIDENTS = 200;  // one park for every this many residents
 const PROMENADES_PER_STEP = 3;    // promenade tiles laid per step
@@ -149,7 +148,6 @@ function landmarkFirst(ctx) {
 // first goal that finds a lot would take every step.
 function blossomHomes(ctx) {
   const plan = ctx.state.plan;
-  if (plan.blossomHomesStep === ctx.state.step - 1) return null;
   if (emptyLots(ctx, ZONE_IDS.residential) >= HOMES_WAITING) return null;
   const tiles = readyTiles(ctx, nearHomes(homeLots(ctx))).slice(0, HOMES_TILES);
   const n = zoneTiles(ctx, tiles, ZONE_IDS.residential);
@@ -158,11 +156,16 @@ function blossomHomes(ctx) {
   return say(ctx, 'zone', `zoned ${plural(n, 'home lot')} by the old ones.`, { x: tiles[0][0], y: tiles[0][1], count: n });
 }
 
-// The zoned lots of a zone with nothing built on them yet.
+// The zoned lots of a zone with nothing built on them yet. Only the lots she
+// zoned herself count (city.managerTiles): the player's empty lots are his
+// business and grow without her.
 function emptyLots(ctx, zone) {
   const c = ctx.city;
   let n = 0;
-  for (let i = 0; i < MAP_W * MAP_H; i++) if (c.zone[i] === zone && !c.footprint[i]) n++;
+  for (let i = 0; i < MAP_W * MAP_H; i++) {
+    if (c.zone[i] !== zone || c.footprint[i] || !c.managerTiles?.[i]) continue;
+    n++;
+  }
   return n;
 }
 
@@ -187,7 +190,11 @@ function blossomUtilities(ctx) {
     if (site) return say(ctx, 'place', 'raised a wind turbine. Light without smoke.', { x: site[0], y: site[1] });
     if (at) { giveUpEnd(ctx); return null; }
   }
-  const dry = at ? !c.waterLive[idx(at[0], at[1])] : c.waterSupply.supply - c.waterSupply.demand < WATER_SPARE;
+  // Water: the street's end when it is dry, else the homes that have no water
+  // (a tower beside a pipe that already serves the town would serve nobody
+  // new), else the spare water running low.
+  const dryHomes = c.buildings.filter((b) => !b.abandoned && BUILDINGS[b.type].zone === ZONE.RESIDENTIAL && c.waterNeed?.[b.id] !== 0 && !b.watered);
+  const dry = at ? !c.waterLive[idx(at[0], at[1])] : (dryHomes.length > 0 || c.waterSupply.supply - c.waterSupply.demand < WATER_SPARE);
   if (dry) {
     // The street's end gets a pipe first (under the road): a tower beside the
     // pipe then floods the whole street, and the end with it.
@@ -197,11 +204,42 @@ function blossomUtilities(ctx) {
       giveUpEnd(ctx);
       return null;
     }
-    const change = waterTower(ctx, near);
+    // A dry home is served by a pipe to its lot (the flood reaches two tiles
+    // past a live pipe), from the live pipe nearest to it.
+    if (!at && dryHomes.length) {
+      const home = dryHomes[0];
+      if (!c.waterLive[idx(home.x, home.y)] && nearestLivePipe(ctx, home.x, home.y)) {
+        const end = pipeToward(ctx, home.x, home.y);
+        if (end) {
+          const n = pipeAlong(ctx, home.x, home.y, end[0], end[1]);
+          if (n) return say(ctx, 'pipe', `laid ${plural(n, 'pipe tile')} to bring water to ${n > 1 ? 'the dry homes' : 'a dry home'}.`, { x: end[0], y: end[1], count: n });
+        }
+      }
+    }
+    const where = dryHomes.length ? [dryHomes[0].x, dryHomes[0].y] : near;
+    const change = waterTower(ctx, where);
     if (change) return change;
     if (at) giveUpEnd(ctx);
   }
   return null;
+}
+
+// The free tile beside the home's lot (or under its road) that a pipe to the
+// home should end on: a free tile next to the footprint, nearest the live
+// network. Null when there is none.
+function pipeToward(ctx, x, y) {
+  const c = ctx.city;
+  let best = null, bestD = Infinity;
+  const from = nearestLivePipe(ctx, x, y);
+  if (!from) return null;
+  for (const [dx, dy] of ORTHO) {
+    const nx = x + dx, ny = y + dy;
+    if (!inMap(nx, ny)) continue;
+    if (!free(ctx, nx, ny) && !c.road[idx(nx, ny)]) continue;
+    const d = Math.abs(nx - from[0]) + Math.abs(ny - from[1]);
+    if (d < bestD) { bestD = d; best = [nx, ny]; }
+  }
+  return best;
 }
 
 // The far end of the street has no room for a turbine or a tower: a dead end.
@@ -227,25 +265,27 @@ function turbineSites(ctx, near) {
   return sites.map(([x, y]) => [x, y]);
 }
 
-// A water tower inside the power cover, nearest (x, y) first, that will pump
-// from the day it stands: a pipe beside its lot with live water. A site that
-// touches a live pipe is built at once; otherwise a pipe is laid from the
-// live network to the tile beside the best site (a tower pumps only through a
-// pipe next to it, and only with power of its own), and the tower follows on a
-// later step. A tower by a dead pipe would add to the supply figure and pump
-// nothing, so the live pipe is what counts.
+// A water tower inside the power cover, nearest (x, y) first, with a pipe
+// beside its lot: a tower pumps only through a pipe next to it, and only with
+// power of its own, and it floods its own pipes (the flood starts at the tower
+// and spreads through the pipes within its reach), so a dead pipe beside the
+// site is good enough once the site is chosen. A site that touches a pipe
+// already is built at once; otherwise a pipe is laid from the live network to
+// the tile beside the best site, and the tower follows on a later step.
 function waterTower(ctx, near) {
   const c = ctx.city, spec = BUILDINGS.watertower, sites = [];
   for (let y = 1; y < MAP_H - 1; y++) {
     for (let x = 1; x < MAP_W - 1; x++) {
       if (!siteFree(ctx, x, y, spec.w, spec.h) || !c.powerCover[idx(x, y)]) continue;
+      if (!nearestLivePipe(ctx, x, y)) continue;
       const d = Math.abs(x - near[0]) + Math.abs(y - near[1]);
-      sites.push([x, y, d, touchesLive(ctx, x, y)]);
+      // A site beside a pipe (live or dead) is ready; the others need a pipe.
+      sites.push([x, y, (touchesPipe(ctx, x, y) ? 0 : 100) + d]);
     }
   }
   sites.sort((a, b) => a[2] - b[2]);
-  for (const [x, y, , live] of sites.slice(0, 6)) {
-    if (live) {
+  for (const [x, y] of sites.slice(0, 6)) {
+    if (touchesPipe(ctx, x, y)) {
       const at = placeAt(ctx, 'watertower', [[x, y]]);
       if (at) return say(ctx, 'place', 'built a water tower. Clear water for every garden.', { x, y });
       return null;
@@ -253,26 +293,21 @@ function waterTower(ctx, near) {
     const beside = freeNeighbour(ctx, x, y);
     if (!beside) continue;
     const n = pipeAlong(ctx, x, y, beside[0], beside[1]);
-    if (!n || !c.waterLive[idx(beside[0], beside[1])]) continue;
+    // The pipe must reach the tile beside the tower's lot. A pipe that
+    // stopped short (the player's work in the way) is no use: try another
+    // site next step.
+    if (!n || !c.water[idx(beside[0], beside[1])]) continue;
     return say(ctx, 'pipe', `laid ${plural(n, 'pipe tile')} toward a new water tower.`, { x: beside[0], y: beside[1], count: n });
   }
   return null;
 }
 
-// Does a pipe beside the lot at (x, y) carry live water (the tower pumps)?
-function touchesLive(ctx, x, y) {
-  const c = ctx.city;
-  for (const [dx, dy] of ORTHO) {
-    const nx = x + dx, ny = y + dy;
-    if (inMap(nx, ny) && c.water[idx(nx, ny)] && c.waterLive[idx(nx, ny)]) return true;
-  }
-  return false;
-}
-
+// Does a pipe (live or dead) touch the lot at (x, y)?
 function touchesPipe(ctx, x, y) {
   const c = ctx.city;
   for (const [dx, dy] of ORTHO) {
-    if (inMap(x + dx, y + dy) && c.water[idx(x + dx, y + dy)]) return true;
+    const nx = x + dx, ny = y + dy;
+    if (inMap(nx, ny) && c.water[idx(nx, ny)]) return true;
   }
   return false;
 }
@@ -294,10 +329,6 @@ function freeNeighbour(ctx, x, y) {
 function blossomStreet(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
   if (plan.blossomNeedsUtilities) return null;
-  // A street takes a step every other step at most: the trees, the services
-  // and the shops get the step between (the street is for the homes, the
-  // homes are for the people, and the people want a pretty town).
-  if (plan.blossomStreetStep === ctx.state.step - 1) return null;
   let street = plan.blossomStreet;
   if (!street) {
     // Only when no ready lot is left anywhere (the homes goal may simply be
@@ -324,7 +355,6 @@ function blossomStreet(ctx) {
   // Nothing could be laid (the map edge, water, the player's work): give
   // this street up; the next one starts elsewhere.
   if (!n) { giveUpStreet(ctx); return null; }
-  plan.blossomStreetStep = ctx.state.step;
   street.length += n;
   street.run = runEnd(from, to, n);
   const [ex, ey] = street.run;
@@ -372,12 +402,7 @@ function giveUpStreet(ctx) {
 // never on a street front), and a plaza when there is none.
 function blossomTrees(ctx) {
   const homes = homeLots(ctx);
-  const plan = ctx.state.plan;
-  // The trees come in now and then (every TREES_EVERY steps at most): a
-  // garden a step would leave no step for the fire station and the parks.
-  const step = ctx.state.step || 0;
-  const due = !plan.blossomTrees || step - plan.blossomTrees >= TREES_EVERY;
-  if (due && count(ctx, 'tree') < TREES_PER_HOME * homes.length) {
+  if (count(ctx, 'tree') < TREES_PER_HOME * homes.length) {
     const spots = sitesNearHomes(ctx, homes, 1, 1, 4, false, true).slice(0, TREES_PER_STEP * 3);
     let n = 0, first = null;
     for (const [x, y] of spots) {
@@ -387,10 +412,7 @@ function blossomTrees(ctx) {
       if (!first) first = [x, y];
       n++;
     }
-    if (n) {
-      plan.blossomTrees = step;
-      return say(ctx, 'place', `planted ${plural(n, 'tree')} by the homes. They will be lovely in spring.`, { x: first[0], y: first[1], count: n });
-    }
+    if (n) return say(ctx, 'place', `planted ${plural(n, 'tree')} by the homes. They will be lovely in spring.`, { x: first[0], y: first[1], count: n });
   }
   if (count(ctx, 'plaza')) return null;
   const at = placeAt(ctx, 'plaza', sitesNearHomes(ctx, homes, 1, 1, 6, true, false));
@@ -420,17 +442,18 @@ function blossomServices(ctx) {
 // centre she says so once and never tries again.
 function blossomParks(ctx) {
   const c = ctx.city, plan = ctx.state.plan, homes = homeLots(ctx);
+  // Without water near the town there is no promenade: she says so once.
+  let bank = plan.blossomNoWater ? [] : bankTiles(ctx);
+  if (!bank.length && !plan.blossomNoWater) {
+    plan.blossomNoWater = true;
+    return say(ctx, 'skip', 'no water near the town: no promenade today.');
+  }
   const wanted = Math.max(1, Math.ceil(c.population / PARKS_PER_RESIDENTS));
   if (count(ctx, 'park') < wanted) {
     const at = placeAt(ctx, 'park', sitesNearHomes(ctx, homes, 2, 2, 8, false, true));
     if (at) return say(ctx, 'place', 'made a park. Every window needs a green view.', { x: at[0], y: at[1] });
   }
-  if (plan.blossomNoWater || count(ctx, 'promenade') >= PROMENADES_MAX) return null;
-  const bank = bankTiles(ctx);
-  if (!bank.length) {
-    plan.blossomNoWater = true;
-    return say(ctx, 'skip', 'no water near the town: no promenade today.');
-  }
+  if (count(ctx, 'promenade') >= PROMENADES_MAX) return null;
   // The walk grows from the water nearest the homes.
   const ranked = bank.map(([x, y]) => [x, y, homes.length ? homeDist(homes, x, y) : centreDist(x, y) ** 2]);
   ranked.sort((a, b) => a[2] - b[2]);
@@ -509,13 +532,28 @@ function blossomNoCoal(ctx) {
   return say(ctx, 'skip', 'no coal plant. Never in my city.');
 }
 
+// The goals that take turns, in the order the turns come round: a home step,
+// a street step, a shop step, a tree step, a park step, a service step. Every
+// step one of them is tried first (plan.blossomTurn counts the steps); when
+// it can do nothing, the whole list runs in order and the first goal that can
+// act wins. Without the turns the first goal that finds a lot would take
+// every step (homes, then streets), and the parks and the shops would never
+// get one.
+const TURNS = [blossomHomes, blossomStreet, blossomShops, blossomTrees, blossomParks, blossomServices];
+
+function blossomTurn(ctx) {
+  const turn = TURNS[(ctx.state.step || 1) % TURNS.length];
+  return turn(ctx);
+}
+
 // The order she tries them: the landmark's saved money first (it keeps the
 // bank for the monument and builds it the moment the money is there), then
-// the homes; what a lot needs to grow (the utilities, a new street when no
-// ready lot is left); the trees and the plaza; the fire and police cover; the
-// parks and the promenade; the word that she is saving; the shops; and, past
-// 300 residents, the industry at the edge.
+// the goal whose turn it is, then what a lot needs to grow (the utilities,
+// a new street when no ready lot is left), the trees and the plaza, the
+// shops, the fire and police cover, the parks and the promenade, the word
+// that she is saving, and, past 300 residents, the industry at the edge.
 export const beautyGoals = [
-  landmarkFirst, blossomHomes, blossomUtilities, blossomStreet, blossomShops,
-  blossomTrees, blossomServices, blossomParks, blossomLandmark, blossomIndustry, blossomNoCoal,
+  landmarkFirst, blossomTurn, blossomUtilities, blossomHomes, blossomStreet,
+  blossomShops, blossomTrees, blossomServices, blossomParks, blossomLandmark,
+  blossomIndustry, blossomNoCoal,
 ];
