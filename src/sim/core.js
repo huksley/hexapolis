@@ -134,6 +134,39 @@ export const ERAS = Object.freeze([
   Object.freeze({ id: '2026', label: '2026', minDensity: 3, minValue: 16000 }),
 ]);
 
+// City managers (docs/managers-plan.md): a character the player appoints
+// who builds the city in their own style (src/sim/managers.js). `salary`
+// is paid every month and `fee` once when appointed; `refuses` lists what
+// they never build, for the panel.
+export const MANAGERS = Object.freeze([
+  Object.freeze({
+    id: 'moolah', name: 'Moolah', title: 'The tycoon', style: 'money',
+    salary: 90, fee: 400,
+    blurb: 'Money above all. Shops first, industry at the far edge, homes only when the jobs are there. Parks are statues, and statues do not pay rent.',
+    refuses: 'parks, trees and landmarks',
+  }),
+  Object.freeze({
+    id: 'blossom', name: 'Blossom', title: 'The showman', style: 'beauty',
+    salary: 60, fee: 250,
+    blurb: 'Beauty and fun first. Homes among trees, a plaza, parks and a promenade, and a landmark the day it unlocks. Industry may wait at the edge of the map.',
+    refuses: 'coal, and industry next to homes',
+  }),
+  Object.freeze({
+    id: 'boris', name: 'Boris', title: 'The Grid', style: 'grid',
+    salary: 40, fee: 150,
+    blurb: 'Everything in its place, on the grid. Identical blocks, pipes under every street, power at the corners. A crooked road offends him; he will ask before he straightens yours.',
+    refuses: 'diagonal roads and anything off the grid',
+  }),
+  Object.freeze({
+    id: 'prepper', name: 'Pat', title: 'The prepper', style: 'prepper',
+    salary: 25, fee: 0,
+    blurb: 'Something is coming, and Pat is ready. Extra power and water, towers and landmarks for the view, walls of industry. Savings are for people who are not prepared.',
+    refuses: 'nothing; it may all be needed',
+  }),
+]);
+export const MANAGER_IDS = Object.freeze(MANAGERS.map((m) => m.id));
+export function managerSpec(id) { return MANAGERS.find((m) => m.id === id) || null; }
+
 // Every landmark with its catalog entry and unlock condition, in unlock order.
 export function landmarkSpecs() {
   return LANDMARKS.map((type) => ({ type, ...BUILDINGS[type], unlock: UNLOCKS[type] }));

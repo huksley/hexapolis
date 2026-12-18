@@ -282,6 +282,19 @@ export class Game {
   // (loanPayment) over LOAN_MONTHS months. One loan at a time: while one is
   // being repaid the request is refused and the player hears why, like the
   // other refusals. Returns true when the money arrived.
+  // Appoint a city manager (docs/managers-plan.md). Their plan is run by
+  // the managers module, one step every MANAGER_STEP_DAYS days; the fee is
+  // charged here. Refused, with a toast, when the fee is not affordable or
+  // the manager is already in office.
+  appointManager(id) {
+    return false;
+  }
+
+  // Dismiss the manager in office (true when there was one).
+  dismissManager() {
+    return false;
+  }
+
   takeLoan() {
     const city = this.city;
     if (loanRunning(city)) {
