@@ -55,8 +55,16 @@ function rectFree(ctx, x0, y0, w, h, { street = false } = {}) {
 // Returns the first candidate whose streets and lots are free, as
 //   { axis: 'x' | 'y', x, y, len, streets: [[x0, y0, x1, y1], ...], lots: [[x, y], ...] }
 // or null when no block fits.
-export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
+export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null } = {}) {
   const L = Math.max(BLOCK_MIN, Math.min(BLOCK_MAX, len));
+  // `align`: [ax, ay] the grid lines a block's corner must lie on (Boris's
+  // grid: every block the same size, side by side, sharing its streets).
+  // align: [stepX, stepY, originX, originY]: a corner lies on every stepXth
+  // column from originX and every stepYth row from originY.
+  const onGrid = (x, y) => !align || (
+    ((x - (align[2] || 0)) % align[0] + align[0]) % align[0] === 0
+    && ((y - (align[3] || 0)) % align[1] + align[1]) % align[1] === 0
+  );
   // A block at least `minDist` from the centre (industry away from homes).
   const tooNear = (x, y, w, h) => minDist > 0 && Math.hypot(x + (w - 1) / 2 - cx(), y + (h - 1) / 2 - cy()) < minDist;
   const c = ctx.city;
@@ -65,7 +73,7 @@ export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
   // street on row y+BLOCK_DEPTH+1.
   for (let y = 2; y < MAP_H - BLOCK_DEPTH - 3; y++) {
     for (let x = 2; x < MAP_W - L - 2; x++) {
-      if (tooNear(x, y, L, BLOCK_DEPTH)) continue;
+      if (tooNear(x, y, L, BLOCK_DEPTH) || !onGrid(x, y)) continue;
       const streets = [[x, y, x + L - 1, y], [x, y + BLOCK_DEPTH + 1, x + L - 1, y + BLOCK_DEPTH + 1], [x, y, x, y + BLOCK_DEPTH + 1], [x + L - 1, y, x + L - 1, y + BLOCK_DEPTH + 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + k, y + d]);
@@ -76,7 +84,7 @@ export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
   // Blocks along y: the same, turned 90 degrees.
   for (let x = 2; x < MAP_W - BLOCK_DEPTH - 3; x++) {
     for (let y = 2; y < MAP_H - L - 2; y++) {
-      if (tooNear(x, y, BLOCK_DEPTH, L)) continue;
+      if (tooNear(x, y, BLOCK_DEPTH, L) || !onGrid(x, y)) continue;
       const streets = [[x, y, x, y + L - 1], [x + BLOCK_DEPTH + 1, y, x + BLOCK_DEPTH + 1, y + L - 1], [x, y, x + BLOCK_DEPTH + 1, y], [x, y + L - 1, x + BLOCK_DEPTH + 1, y + L - 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + d, y + k]);
@@ -516,8 +524,8 @@ export function blockDone(ctx) {
 
 // Start the next block: the best place for one of `len` tiles, nearest
 // `prefer` when given. Returns true when a block was found.
-export function startBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
-  const b = nextBlock(ctx, { len, prefer, minDist });
+export function startBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null } = {}) {
+  const b = nextBlock(ctx, { len, prefer, minDist, align });
   if (!b) return false;
   ctx.state.plan.block = { axis: b.axis, x: b.x, y: b.y, len: b.len, streets: b.streets, next: 0, zoned: 0 };
   return true;
@@ -539,10 +547,10 @@ export function blockMid(b) {
 // This is what makes a manager build a town of joined blocks instead of a
 // ribbon along one street (docs/managers-blocks.md). A style's own goals
 // run before it and handle what is special about the style.
-export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, perStep = 4 } = {}) {
+export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, align = null, perStep = 4 } = {}) {
   const plan = ctx.state.plan;
   if (!plan.block || blockDone(ctx)) {
-    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist });
+    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist, align: typeof align === 'function' ? align(ctx) : align });
     if (!started) return null;
     return say(ctx, 'wait', 'planned a new block.', {});
   }
