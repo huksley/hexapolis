@@ -656,6 +656,7 @@ function floodWater(city, tower, radius, live) {
     }
   }
   const frontier = []; // live pipe tiles, kept for the neighbour pass
+  const walked = new Set(); // live pipes this flood has already walked through
   while (queue.length) {
     const i = queue.pop();
     if (city.water[i]) frontier.push(i); // the tower footprint itself is not a pipe
@@ -664,7 +665,15 @@ function floodWater(city, tower, radius, live) {
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= MAP_W || ny >= MAP_H) continue;
       const ni = ny * MAP_W + nx;
-      if (live[ni] || !city.water[ni] || !inReach(nx, ny)) continue;
+      if (!city.water[ni] || !inReach(nx, ny)) continue;
+      // A pipe another tower already made live is connected: the flood
+      // walks on through it (once, without marking it again), so a second
+      // tower beside a fed pipe still pushes water further along the
+      // network. (It used to stop there, and the new tower watered nothing.)
+      if (live[ni]) {
+        if (!walked.has(ni)) { walked.add(ni); queue.push(ni); }
+        continue;
+      }
       live[ni] = 1;
       queue.push(ni);
     }

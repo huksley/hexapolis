@@ -13,10 +13,10 @@
 // manager keeps still hold: the game's commands only, nothing on the
 // player's tiles, no zoning without road, power and water in reach.
 import {
-  inMap, free, lotReady, zoneTiles, roadLine, pipeLine, pipeAlong, placeAt, siteFree,
-  say, utilitySite, buildingAt,
+  inMap, free, lotReady, zoneTiles, roadLine, lineBetween, roadMayCross, ownEmptyLot, pipeLine, pipeAlong,
+  placeAt, siteFree, say, utilitySite, buildingAt,
 } from './managers-kit.js';
-import { MAP_W, MAP_H, BUILDINGS, ZONE } from './core.js';
+import { MAP_W, MAP_H, BUILDINGS, ZONE, ROAD_COST } from './core.js';
 
 export const BLOCK_DEPTH = 2;      // rows of lots between two streets
 export const BLOCK_MIN = 4;        // shortest block along its streets
@@ -55,14 +55,17 @@ function rectFree(ctx, x0, y0, w, h, { street = false } = {}) {
 // Returns the first candidate whose streets and lots are free, as
 //   { axis: 'x' | 'y', x, y, len, streets: [[x0, y0, x1, y1], ...], lots: [[x, y], ...] }
 // or null when no block fits.
-export function nextBlock(ctx, { len = 8, prefer = null } = {}) {
+export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
   const L = Math.max(BLOCK_MIN, Math.min(BLOCK_MAX, len));
+  // A block at least `minDist` from the centre (industry away from homes).
+  const tooNear = (x, y, w, h) => minDist > 0 && Math.hypot(x + (w - 1) / 2 - cx(), y + (h - 1) / 2 - cy()) < minDist;
   const c = ctx.city;
   const candidates = [];
   // Blocks along x: a street on row y, lots on rows y+1..y+BLOCK_DEPTH, a
   // street on row y+BLOCK_DEPTH+1.
   for (let y = 2; y < MAP_H - BLOCK_DEPTH - 3; y++) {
     for (let x = 2; x < MAP_W - L - 2; x++) {
+      if (tooNear(x, y, L, BLOCK_DEPTH)) continue;
       const streets = [[x, y, x + L - 1, y], [x, y + BLOCK_DEPTH + 1, x + L - 1, y + BLOCK_DEPTH + 1], [x, y, x, y + BLOCK_DEPTH + 1], [x + L - 1, y, x + L - 1, y + BLOCK_DEPTH + 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + k, y + d]);
@@ -73,6 +76,7 @@ export function nextBlock(ctx, { len = 8, prefer = null } = {}) {
   // Blocks along y: the same, turned 90 degrees.
   for (let x = 2; x < MAP_W - BLOCK_DEPTH - 3; x++) {
     for (let y = 2; y < MAP_H - L - 2; y++) {
+      if (tooNear(x, y, BLOCK_DEPTH, L)) continue;
       const streets = [[x, y, x, y + L - 1], [x + BLOCK_DEPTH + 1, y, x + BLOCK_DEPTH + 1, y + L - 1], [x, y, x + BLOCK_DEPTH + 1, y], [x, y + L - 1, x + BLOCK_DEPTH + 1, y + L - 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + d, y + k]);
@@ -137,15 +141,49 @@ export function layBlock(ctx) {
   let b = plan.block;
   if (!b || b.next >= b.streets.length) return null;
   const [x0, y0, x1, y1] = b.streets[b.next];
+  // The street is laid whole or not at all. The tiles it still needs are
+  // counted first: when the money does not cover them, the step waits for
+  // the month's taxes (a short street would leave a loose connector and
+  // lots without a road).
+  const need = streetTilesLeft(ctx, x0, y0, x1, y1);
+  // The streets come before the style's reserve: a block's street is what
+  // makes the block possible, and it costs a few dollars.
+  if (need.count > 0 && ctx.city.funds < need.count * ROAD_COST) {
+    return say(ctx, 'wait', `waiting for ${need.count * ROAD_COST} to lay the next street.`, {});
+  }
+  // A street that is already a road (shared with the block beside it) is
+  // done: nothing to lay, nothing to wait for.
+  if (need.count === 0 && !need.blocked) {
+    b.next++;
+    return null;
+  }
+  const before = need.count;
   const n = roadLine(ctx, x0, y0, x1, y1);
   b.next++;
-  // A street that cannot be laid (a pipe stub of the player's, water) is
-  // skipped: the block closes with the streets it has.
-  if (!n) {
+  // A street that cannot be laid (a pipe stub of the player's, water, a
+  // building in the way) is skipped: the block closes with the streets it
+  // has. A run that stopped short for another reason is tried again.
+  if (!n && before > 0 && need.blocked) {
     b.skipped = (b.skipped || 0) + 1;
     return say(ctx, 'skip', `a street of the new block cannot be laid; building around it.`, {});
   }
+  if (!n) return null;
   return say(ctx, 'road', `laid ${n} tiles of a new street.`, { x: x0, y: y0, count: n });
+}
+
+// The tiles of a street that are not road yet, and whether one of them
+// can never carry a road (the player's, water, a building): then the
+// street is blocked.
+function streetTilesLeft(ctx, x0, y0, x1, y1) {
+  const c = ctx.city;
+  let count = 0, blocked = false;
+  for (const [x, y] of lineBetween(x0, y0, x1, y1)) {
+    const i = y * MAP_W + x;
+    if (c.road[i] && !c.footprint[i]) continue;
+    if (!free(ctx, x, y) && !roadMayCross(ctx, x, y) && !ownEmptyLot(ctx, x, y)) { blocked = true; continue; }
+    count++;
+  }
+  return { count, blocked };
 }
 
 // Pipes for the block, from the live network nearest it, until every lot
@@ -295,6 +333,18 @@ export function serveBlock(ctx, need) {
   const b = ctx.state.plan.block;
   if (!b) return null;
   const c = ctx.city;
+  // A site is free only on land the block does not need: not on one of
+  // its streets still to be laid (that would cut the street short) and
+  // not on one of its lots still to be zoned. Land just outside the block
+  // is fine, and so is a lot that cannot be zoned any more.
+  const siteOk = (x, y) => {
+    if (!siteFree(ctx, x, y)) return false;
+    for (const [sx0, sy0, sx1, sy1] of b.streets.slice(b.next)) {
+      if (y === sy0 && y === sy1 && x >= Math.min(sx0, sx1) && x <= Math.max(sx0, sx1)) return false;
+      if (x === sx0 && x === sx1 && y >= Math.min(sy0, sy1) && y <= Math.max(sy0, sy1)) return false;
+    }
+    return !blockLots(b).some(([lx, ly]) => lx === x && ly === y && free(ctx, lx, ly) && !c.zone[lx + ly * MAP_W]);
+  };
   const mid = b.axis === 'x' ? [b.x + Math.floor(b.len / 2), b.y + 1] : [b.x + 1, b.y + Math.floor(b.len / 2)];
   if (need === 'power') {
     // A turbine extends the cover toward the block: it stands inside the
@@ -302,10 +352,12 @@ export function serveBlock(ctx, need) {
     // cover nearest the block, which puts the block within reach of the
     // new cover. The search walks outward from the block's middle.
     let best = null, bestD = Infinity;
-    for (let ty = Math.max(1, mid[1] - 12); ty <= Math.min(MAP_H - 2, mid[1] + 12); ty++) {
-      for (let tx = Math.max(1, mid[0] - 12); tx <= Math.min(MAP_W - 2, mid[0] + 12); tx++) {
-        if (!c.powerCover[ty * MAP_W + tx]) continue;
-        if (!siteFree(ctx, tx, ty, 1, 1)) continue;
+    for (let ty = Math.max(1, mid[1] - 8); ty <= Math.min(MAP_H - 2, mid[1] + 8); ty++) {
+      for (let tx = Math.max(1, mid[0] - 8); tx <= Math.min(MAP_W - 2, mid[0] + 8); tx++) {
+        // Any free land near the block: a turbine needs none of the old
+        // cover (the starter's stands alone), and near a full town the
+        // cover has no site left.
+        if (!siteOk(tx, ty)) continue;
         const d = Math.abs(tx - mid[0]) + Math.abs(ty - mid[1]);
         if (d < bestD) { bestD = d; best = [tx, ty]; }
       }
@@ -328,7 +380,7 @@ export function serveBlock(ctx, need) {
         if (!c.water[y * MAP_W + x]) continue; // the street is piped
         for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
           const px = x + dx, py = y + dy;
-          if (!siteFree(ctx, px, py, 1, 1) || !c.powerCover[py * MAP_W + px]) continue;
+          if (!siteOk(px, py) || !c.powerCover[py * MAP_W + px]) continue;
           const d = Math.abs(px - mid[0]) + Math.abs(py - mid[1]);
           if (d < bestD) { bestD = d; best = [px, py]; }
         }
@@ -412,15 +464,19 @@ export function blockDone(ctx) {
     // does not.
     const besideStreet = c.road[(y - 1) * MAP_W + x] || c.road[(y + 1) * MAP_W + x] || c.road[y * MAP_W + x - 1] || c.road[y * MAP_W + x + 1];
     const usable = inMap(x, y) && c.terrain[i] !== 'water' && !ctx.protected[i] && !c.road[i] && besideStreet;
-    if (usable) return false;
+    if (usable && lotReady(ctx, x, y)) return false;
+    // A lot beside a street that still cannot be zoned waits only while
+    // the block is being served (power or water on the way); once the
+    // block has both and the lot still cannot be zoned, it is not a lot.
+    if (usable && !blockNeeds(ctx)) return false;
   }
   return true;
 }
 
 // Start the next block: the best place for one of `len` tiles, nearest
 // `prefer` when given. Returns true when a block was found.
-export function startBlock(ctx, { len = 8, prefer = null } = {}) {
-  const b = nextBlock(ctx, { len, prefer });
+export function startBlock(ctx, { len = 8, prefer = null, minDist = 0 } = {}) {
+  const b = nextBlock(ctx, { len, prefer, minDist });
   if (!b) return false;
   ctx.state.plan.block = { axis: b.axis, x: b.x, y: b.y, len: b.len, streets: b.streets, next: 0, zoned: 0 };
   return true;
@@ -442,15 +498,18 @@ export function blockMid(b) {
 // This is what makes a manager build a town of joined blocks instead of a
 // ribbon along one street (docs/managers-blocks.md). A style's own goals
 // run before it and handle what is special about the style.
-export function developBlock(ctx, { mix, len = 8, prefer = null, perStep = 4 } = {}) {
+export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, perStep = 4 } = {}) {
   const plan = ctx.state.plan;
   if (!plan.block || blockDone(ctx)) {
-    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer });
+    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist });
     if (!started) return null;
     return say(ctx, 'wait', 'planned a new block.', {});
   }
   let ch = layBlock(ctx);
-  if (ch) return ch;
+  if (ch && ch.kind !== 'wait') return ch;
+  // The streets come first: nothing else happens on a block until they are
+  // laid (pipes under streets that are not roads, a tower beside them).
+  if (ctx.state.plan.block.next < ctx.state.plan.block.streets.length) return ch;
   // Power first (a block outside every cover gets its turbine), then the
   // pipes (a dry block gets its pipes before any tower: a tower pumps only
   // into pipes), then a tower only if fed pipes still leave lots dry.

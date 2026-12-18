@@ -738,3 +738,23 @@ test('cityProblems: an empty list for a well-served city; at most four entries',
   assert.equal(list.length, MAX_PROBLEMS);
   assert.deepEqual(list.map((p) => p.id), ['jobs', 'fire', 'police', 'school']);
 });
+
+test('a second water tower beside a fed pipe pushes water further: the flood walks through pipes already live', () => {
+  // One tower feeds a short pipe; a second tower beside that pipe must
+  // water the pipes beyond it (the flood used to stop at the first live
+  // pipe, so the new tower added nothing).
+  const city = createCity(13, { starter: false });
+  for (let y = 20; y <= 27; y++) for (let x = 20; x <= 40; x++) city.terrain[idx(x, y)] = TILE.GRASS;
+  for (let x = 22; x <= 39; x++) city.water[idx(x, 24)] = 1; // one long pipe
+  assert.ok(placeBuilding(city, 'watertower', 21, 24), 'the first tower at the pipe\'s west end');
+  city.water[idx(21, 24)] = 1;
+  assert.ok(placeBuilding(city, 'wind', 21, 22), 'a turbine for the towers');
+  recompute(city);
+  // A second tower at the pipe's east end, out of the first tower's reach
+  // (radius 12): without it the far end is dry.
+  assert.ok(!city.waterLive[idx(39, 24)], 'the far end is beyond the first tower');
+  assert.ok(placeBuilding(city, 'watertower', 36, 24), 'the second tower beside the pipe, past the first tower\'s reach');
+  assert.ok(placeBuilding(city, 'wind', 36, 26), 'a turbine within its reach');
+  recompute(city);
+  assert.ok(city.waterLive[idx(39, 24)], 'the second tower feeds the pipes within its reach');
+});
