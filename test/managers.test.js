@@ -306,7 +306,7 @@ test('a manager acts on days that are multiples of 3 from the appointment and no
 
 // The styles whose plan is not built yet. Each one leaves this list when
 // its plan lands (its own test file then pins what it builds).
-const UNBUILT_STYLES = ['blossom'];
+const UNBUILT_STYLES = [];
 
 test('the unbuilt styles return a wait change and build nothing', () => {
   for (const id of UNBUILT_STYLES) {

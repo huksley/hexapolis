@@ -77,6 +77,7 @@ setAnimTime, setGridVisible, setDetail, normalizeZone.
 - [x] terrain: grass variation, forests as tree clusters, sand, rock, animated water, roads with curbs and lanes, pipes, zone strips (@nimblebeam4) — merged 6f75050; follow-up (continuous meadow, zone strips once around a lot) merged 7c1ac77, with the live map wired to the tiles (62a73d4) and the night tint drawn once over the view (7d997da)
 - [x] buildings: era facades (b.era 0..5) as volumes with windows and roofs by density, the six landmarks, night glow, sprite cache (@litpear9) — merged ae4ca46; open: ribbon windows light a whole facade instead of single panes
 - [x] vehicles and pedestrians as low poly models on the road grid (@litpear9) — merged ae4ca46; one depth order with buildings and headlights at night dce6bb7; open: the pedestrian's legs merge into one post
+- [x] city managers: four appointable managers with portraits who build the city in their own style (docs/managers-plan.md, docs/managers-contract.md): Moolah, Blossom, Boris and Pat (@queen with nimblekiwi2, snugemu2, vastfox2, oddlime3, litowl8)
 - [ ] tests: palette-only and "no drawing errors" tests for every tile, building and vehicle; smoke check clean (@queen)
 
 ## Building rework: ordered facades and multi-tile houses

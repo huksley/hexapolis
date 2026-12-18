@@ -21,7 +21,9 @@ async function startServer(folder, files) {
     mkdirSync(resolve(base, name, '..'), { recursive: true });
     writeFileSync(join(base, name), body);
   }
-  const port = 44900 + Math.floor(Math.random() * 90);
+  // Away from the ports the dev servers and the shot tool use (44913 and
+  // up): a port in use would look like a server that failed to start.
+  const port = 45100 + Math.floor(Math.random() * 400);
   // The folder is resolved from the server's working directory, so the
   // test names the temp folder itself (npm start names dist/ there).
   const child = spawn(process.execPath, [serve, String(port), folder ? base : root], { stdio: ['ignore', 'pipe', 'pipe'] });

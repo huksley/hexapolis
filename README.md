@@ -93,7 +93,35 @@ Controls:
   (or you click "Got it").
 - Budget panel (top-right): funds, and after each month the income,
   expenses and net result of the month with a breakdown.
-- Esc closes the settings sheet and returns from a data view to the map.
+- Esc backs out one step at a time: it closes a sheet, returns from a data
+  view to the map, puts the Inspect tool back in place of a build tool, and
+  only then opens the menu.
+
+## City managers
+
+You can let the city build itself. The Managers button in the top bar
+(an empty chair) opens a panel with four city managers; appoint one and
+they take a step of their own plan every three days, through the same
+rules as your own building. They are paid a salary every month and charge
+a hiring fee once, and they never build on a tile you zoned or built on.
+
+- **Moolah, the tycoon** ($90 a month, $400 to appoint): shops first,
+  then industry at the edge of the map; homes only when the jobs are there.
+  He builds no parks or landmarks, and keeps $3,000 in reserve.
+- **Blossom, the showman** ($60, $250): homes among trees and plazas, parks
+  and a promenade, a landmark as soon as it unlocks, fire and police
+  cover. She builds no coal plant.
+- **Boris, the Grid** ($40, $150): streets every three tiles, pipes under
+  every street, power and water at the crossings, and lots in the pattern
+  of five homes, three shops and two factories. A crooked road of yours on
+  one of his lines: he asks before he straightens it.
+- **Pat, the prepper** ($25, no fee): power and water to twice the demand,
+  a landmark whenever one unlocks, and a ring of industry around the homes.
+  She keeps no reserve and takes the loan when she is short.
+
+The panel dismisses a manager or replaces them with another. A manager
+who is not paid for three months resigns. On a phone the button is in the
+stats sheet and the panel opens as a bottom sheet.
 
 ## Checks
 
