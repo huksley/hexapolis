@@ -32,7 +32,7 @@
 //   the list stay dry.
 import {
   MAP_W, MAP_H, TILE, ZONE, ZONE_BUILDINGS, BUILDINGS, START_FUNDS,
-  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_MONTHS, LOAN_PAYMENT, makeRng,
+  POWER_RADIUS, ERAS, UNLOCKS, LOAN_PRINCIPAL, LOAN_TOTAL, LOAN_MONTHS, LOAN_PAYMENT, makeRng, managerSpec,
 } from './core.js';
 
 const N = MAP_W * MAP_H;
@@ -1422,16 +1422,19 @@ export function monthlyBudget(city, report) {
   const taxes = Math.round((city.population * TAX_PER_PERSON + city.jobs * TAX_PER_JOB) * taxFactor);
   const upkeep = Math.round(buildingUpkeep + roadUpkeep);
   const loanPayment = loanPaymentOf(city.loan);
+  const managerSalary = city.manager ? managerSpec(city.manager.id)?.salary || 0 : 0;
   const r = report || {};
   Object.assign(r, {
     income: taxes,
-    expenses: upkeep + loanPayment,
-    net: taxes - upkeep - loanPayment,
+    expenses: upkeep + loanPayment + managerSalary,
+    net: taxes - upkeep - loanPayment - managerSalary,
     taxes,
     upkeep,
     buildingUpkeep,
     roadUpkeep,
     loanPayment,
+    // The salary of the manager in office (0 without one).
+    managerSalary,
     // The payments still to come, for the "Loan (18 payments left)" row.
     loanPaymentsLeft: city.loan?.months ?? 0,
     funds: city.funds,
