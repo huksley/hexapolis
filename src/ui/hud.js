@@ -18,7 +18,7 @@ import {
 import * as cityMod from '../sim/city.js';
 import { OVERLAYS, OVERLAY_COLORS } from '../render/scene.js';
 import {
-  ManagersPanel, loadPortraits, portraitCanvas,
+  ManagersPanel, loadPortraits, portraitCanvas, chairCanvas,
   managerMood, managerButtonTitle, managerRowLabel, managerNoteText, dropOldManagerNotes, managerOf,
 } from './managers-panel.js';
 
@@ -558,11 +558,11 @@ export class Hud {
           <div class="hud-stat" title="Average happiness"><span class="hud-k">Happiness</span><span class="hud-v js-happy">—</span></div>
           <div class="hud-stat" title="Power demand / supply (MW)"><span class="hud-k">Power</span><span class="hud-v js-power">—</span></div>
           <div class="hud-stat" title="Water demand / supply"><span class="hud-k">Water</span><span class="hud-v js-water">—</span></div>
-          <button class="hud-btn hud-manager-btn hud-manager-btn-phone js-managers-phone" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" data-manager="moolah" aria-hidden="true"></span><span class="hud-manager-face" data-manager="blossom" aria-hidden="true"></span><span class="hud-manager-face" data-manager="boris" aria-hidden="true"></span><span class="hud-manager-face" data-manager="prepper" aria-hidden="true"></span></button>
+          <button class="hud-btn hud-manager-btn hud-manager-btn-phone js-managers-phone" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" aria-hidden="true"></span></button>
           <p class="hud-statsheet-note">A loan is offered when funds run low.</p>
         </div>
         <div class="hud-clock">
-          <button class="hud-btn hud-manager-btn js-managers-desktop" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" data-manager="moolah" aria-hidden="true"></span><span class="hud-manager-face" data-manager="blossom" aria-hidden="true"></span><span class="hud-manager-face" data-manager="boris" aria-hidden="true"></span><span class="hud-manager-face" data-manager="prepper" aria-hidden="true"></span></button>
+          <button class="hud-btn hud-manager-btn js-managers-desktop" type="button" title="Appoint a city manager" aria-label="Appoint a city manager" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-managers"><span class="hud-manager-face" aria-hidden="true"></span></button>
           <span class="hud-date js-date"><span class="hud-date-long">—</span><span class="hud-date-short" aria-hidden="true">—</span></span>
           <div class="hud-speed js-speed" role="group" aria-label="Game speed"></div>
           <button class="hud-btn hud-phone-btn js-sheet-stats" type="button" title="Jobs, happiness, power and water" aria-haspopup="dialog" aria-expanded="false" aria-controls="hud-sheet-stats">▾</button>
@@ -604,6 +604,7 @@ export class Hud {
       <section class="hud-sheet js-sheet hud-managers" id="hud-sheet-managers" data-sheet="managers" role="dialog" aria-label="City manager" hidden>
         <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
         <div class="hud-sheet-body hud-managers-body">
+          <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
           <section class="hud-manager-office js-manager-office" aria-label="In office" hidden></section>
           <ul class="hud-manager-list js-manager-list" aria-label="City managers"></ul>
         </div>
@@ -850,25 +851,13 @@ export class Hud {
       b.title = title;
       b.setAttribute('aria-label', title);
     }
-    // The four portraits; the manager in office is drawn in their mood and
-    // the others dimmed (a greyscale copy), so the grid reads as "the
-    // people" and still shows who is appointed. Without portraits (the
-    // module not loaded yet) the discs with initials stand in.
-    const ids = MANAGER_IDS;
-    const lit = new Map();
-    for (const id of ids) {
-      const own = spec && spec.id === id;
-      const canvas = portraitCanvas(this.managers?.portraits, id, 32, own ? mood : 'ok');
-      canvas.className = 'hud-manager-face-canvas';
-      if (!own) canvas.classList.add('is-dim');
-      lit.set(id, canvas);
-    }
+    // One portrait: the manager in office in their mood, or the empty chair
+    // while there is none. (The four of them are in the panel.)
+    const canvas = spec ? portraitCanvas(this.managers?.portraits, spec.id, 32, mood) : chairCanvas(32);
+    canvas.className = 'hud-manager-face-canvas';
     for (const face of faces) {
-      const id = face.dataset.manager;
-      const canvas = lit.get(id) || lit.get(ids[0]);
       face.replaceChildren(canvas.cloneNode(false));
       face.firstElementChild.getContext('2d').drawImage(canvas, 0, 0);
-      face.classList.toggle('is-in-office', !!spec && spec.id === id);
     }
   }
 

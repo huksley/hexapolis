@@ -697,26 +697,26 @@ test('the Managers button sits left of the date and the panel is a sheet with th
   assert.match(css.slice(css.indexOf('body:not(.is-phone) .hud-managers {')), /width:\s*min\(420px/, 'about 420 px wide');
 });
 
-test('the Managers button is the four portraits in a 2 x 2 grid, with no label', () => {
+test('the Managers button is one portrait (or the chair); the four portraits are a 2 x 2 grid at the top of the panel', () => {
   const hud = readFileSync(new URL('../src/ui/hud.js', import.meta.url), 'utf8');
+  const panel = readFileSync(new URL('../src/ui/managers-panel.js', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
+  // One face per button, no label; the phone's copy is shown only on the phone.
   for (const cls of ['js-managers-desktop', 'js-managers-phone']) {
     const at = hud.indexOf(cls + '"');
     const start = hud.lastIndexOf('<button', at);
-    const end = hud.indexOf('</button>', start);
-    const body = hud.slice(start, end);
-    const faces = [...body.matchAll(/<span class="hud-manager-face" data-manager="([a-z]+)"/g)].map((m) => m[1]);
-    assert.deepEqual(faces, [...MANAGER_IDS], `${cls}: one face per manager`);
+    const body = hud.slice(start, hud.indexOf('</button>', start));
+    assert.equal([...body.matchAll(/<span class="hud-manager-face"/g)].length, 1, `${cls}: one portrait`);
     assert.ok(!/hud-manager-btn-label/.test(body), `${cls}: no text label`);
   }
-  assert.ok(!hud.includes('hud-manager-btn-label'), 'the label is gone from the template');
-  assert.match(css.slice(css.indexOf('\n.hud-manager-btn {')), /grid-template-columns:\s*1fr 1fr;/, 'two columns');
-  assert.match(css.slice(css.indexOf('\n.hud-manager-btn {')), /grid-template-rows:\s*1fr 1fr;/, 'two rows');
-  // Only the button dims the managers who are not in office; the panel's
-  // portraits stay in colour.
-  assert.match(css, /\.hud-manager-btn \.hud-manager-face:not\(\.is-in-office\) \.hud-manager-face-canvas \{ filter: grayscale\(1\)/, 'the button dims the others');
-  // The faces are drawn from the portraits module for every manager.
-  assert.match(hud, /portraitCanvas\(this\.managers\?\.portraits, id, 32, own \? mood : 'ok'\)/, 'each face is a portrait');
+  assert.match(hud, /hud-manager-btn-phone js-managers-phone/, 'the phone copy carries the class the stylesheet shows on phones only');
+  assert.match(css, /body:not\(\.is-phone\) \.hud-manager-btn-phone \{ display: none; \}/, 'hidden on the desktop');
+  assert.match(hud, /portraitCanvas\(this\.managers\?\.portraits, spec\.id, 32, mood\) : chairCanvas\(32\)/, 'the face is the manager in office, or the chair');
+  // The panel's grid: four tiles built from the catalog, a click appoints.
+  assert.match(panel, /<div class="hud-manager-grid js-manager-grid"/, 'the grid is in the panel template');
+  assert.match(panel, /_renderGrid\(spec, moods\)/, 'it is rendered');
+  assert.match(panel, /tile\.addEventListener\('click', \(\) => this\.appoint\(row\.id\)\)/, 'a tile appoints its manager');
+  assert.match(css.slice(css.indexOf('\n.hud-manager-grid {')), /grid-template-columns:\s*1fr 1fr;/, 'two columns');
 });
 
 test('each manager\'s description is short and ends with its joke', () => {

@@ -338,6 +338,7 @@ export class ManagersPanel {
     return `
       <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
       <div class="hud-sheet-body hud-managers-body">
+        <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
         <section class="hud-manager-office js-manager-office" aria-label="In office" hidden></section>
         <ul class="hud-manager-list js-manager-list" aria-label="City managers"></ul>
       </div>`;
@@ -351,7 +352,7 @@ export class ManagersPanel {
     const el = this.root.querySelector?.('#hud-sheet-managers') || null;
     if (el) {
       this.el = el;
-      this.ui = { office: el.querySelector('.js-manager-office'), list: el.querySelector('.js-manager-list') };
+      this.ui = { grid: el.querySelector('.js-manager-grid'), office: el.querySelector('.js-manager-office'), list: el.querySelector('.js-manager-list') };
       this._bind(el);
       return el;
     }
@@ -366,6 +367,7 @@ export class ManagersPanel {
     this.root.appendChild(made);
     this.el = made;
     this.ui = {
+      grid: made.querySelector('.js-manager-grid'),
       office: made.querySelector('.js-manager-office'),
       list: made.querySelector('.js-manager-list'),
     };
@@ -429,8 +431,36 @@ export class ManagersPanel {
     const key = [spec?.id || '', manager?.since ?? '', moods, this.portraits ? 1 : 0].join('|');
     if (!force && key === this._key) return;
     this._key = key;
+    this._renderGrid(spec, moods);
     this._renderOffice(spec, manager);
     this._renderList(spec, moods);
+  }
+
+  // The four portraits as a 2 x 2 grid at the top of the panel: a tile per
+  // manager, their name under the face, the one in office outlined. A tile
+  // appoints its manager (the row's Appoint button does the same).
+  _renderGrid(spec, moods) {
+    const grid = this.ui.grid;
+    if (!grid) return;
+    const officeId = spec?.id || null;
+    const key = `${officeId}|${moods}|${this.portraits ? 1 : 0}`;
+    if (grid.dataset.key === key) return;
+    grid.dataset.key = key;
+    grid.replaceChildren();
+    const moodOf = (id) => moods.split('/')[MANAGER_IDS.indexOf(id)] || 'ok';
+    for (const row of managerRows(officeId)) {
+      const tile = document.createElement('button');
+      tile.type = 'button';
+      tile.className = 'hud-manager-tile' + (row.inOffice ? ' is-office' : '');
+      tile.dataset.manager = row.id;
+      tile.title = row.inOffice ? `${row.name} is in office` : `Appoint ${row.name}`;
+      tile.setAttribute('aria-label', tile.title);
+      tile.setAttribute('aria-pressed', row.inOffice ? 'true' : 'false');
+      tile.innerHTML = `<span class="hud-manager-face js-manager-face" data-manager="${escape(row.id)}"></span><span class="hud-manager-tile-name">${escape(row.name)}</span>`;
+      tile.addEventListener('click', () => this.appoint(row.id));
+      this._face(tile.querySelector('.js-manager-face'), row, moodOf(row.id));
+      grid.appendChild(tile);
+    }
   }
 
   _renderOffice(spec, manager) {

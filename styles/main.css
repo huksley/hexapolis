@@ -625,29 +625,25 @@ body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
 .hud-toast.is-bad { border-color: var(--hud-bad); color: var(--hud-bad); }
 
 /* ---------- City managers: the top-bar button and the hiring panel ---------- */
-/* The button sits left of the date: the four managers as portraits in a
-   2 x 2 grid, the one in office lit and the others dimmed, and a tooltip
-   naming the manager and the salary. Each face is 22 px, so the button is
-   a 48 px square inside the 44 px bar (it overflows the bar by 2 px above
-   and below, like the portrait buttons of the data views). */
+/* The button sits left of the date: the portrait of the manager in office
+   at 32 px (or an empty chair while there is none), and a tooltip naming
+   the manager and the salary. Its box is 36 px tall so the 32 px portrait
+   has a 1 px frame; the bar is 44 px. (The four portraits are in the
+   panel, as a 2 x 2 grid.) */
 .hud-manager-btn {
   flex: 0 0 auto;
-  width: 48px;
-  height: 48px;
-  min-width: 48px;
+  height: 36px;
+  min-width: 36px;
   padding: 2px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  grid-template-rows: 1fr 1fr;
-  gap: 2px;
-  border-radius: 10px;
+  border-radius: 9px;
 }
 .hud-manager-face {
   display: block;
-  min-width: 0;
-  min-height: 0;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
   overflow: hidden;
-  border-radius: 5px;
+  border-radius: 8px;
   background: rgba(0, 0, 0, 0.35);
 }
 .hud-manager-face-canvas {
@@ -655,12 +651,37 @@ body:not(.is-phone) #hud-sheet-city .hud-panel { margin: 0; }
   width: 100%;
   height: 100%;
 }
-.hud-manager-btn .hud-manager-face:not(.is-in-office) .hud-manager-face-canvas { filter: grayscale(1) brightness(0.55); }
-.hud-manager-btn .hud-manager-face.is-in-office { outline: 1.5px solid var(--hud-accent); outline-offset: -1px; }
 /* On the phone the bar has no room: the desktop copy hides and the button
-   lives in the stats sheet, as a full-width row. */
-.hud-manager-btn-phone { display: none; }
+   lives in the stats sheet. */
+body:not(.is-phone) .hud-manager-btn-phone { display: none; }
 body.is-phone .js-managers-desktop { display: none; }
+
+/* The panel's 2 x 2 grid of the four managers. */
+.hud-manager-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+.hud-manager-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px 6px;
+  font: inherit;
+  color: var(--hud-text);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 12px;
+  cursor: pointer;
+}
+.hud-manager-tile:hover { background: rgba(255, 255, 255, 0.14); border-color: var(--hud-accent); }
+.hud-manager-tile.is-office { border-color: var(--hud-accent); background: var(--hud-accent-soft); }
+.hud-manager-tile .hud-manager-face { width: 64px; height: 64px; border-radius: 12px; }
+.hud-manager-tile-name { font-size: 12px; font-weight: 600; }
+.hud-manager-tile.is-office .hud-manager-tile-name::after { content: ' \00b7 in office'; color: var(--hud-accent); font-weight: 400; }
+
 
 /* The hiring panel. On the phone it is a bottom sheet like the City sheet
    (the .hud-sheet rules above); on the desktop it is a panel anchored under
@@ -828,10 +849,13 @@ body:not(.is-phone) .hud-managers .hud-sheet-body {
 /* Phone: the panel is a bottom sheet (the .hud-sheet rules); the portraits
    are 48 px, so two rows fit above the tool sheet. */
 body.is-phone .hud-manager-btn-phone {
-  display: grid;
-  grid-column: 1 / -1;
+  display: block;
   justify-self: end;
-  margin: 6px 2px 2px;
+  margin: 2px;
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  padding: 5px;
 }
 body.is-phone .hud-manager-office .hud-manager-face,
 body.is-phone .hud-manager-row .hud-manager-face {
