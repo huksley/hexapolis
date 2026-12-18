@@ -304,8 +304,12 @@ test('a manager acts on days that are multiples of 3 from the appointment and no
 // ---------------------------------------------------------------------------
 // 8. The unbuilt styles wait and build nothing.
 
+// The styles whose plan is not built yet. Each one leaves this list when
+// its plan lands (its own test file then pins what it builds).
+const UNBUILT_STYLES = ['blossom', 'prepper'];
+
 test('the unbuilt styles return a wait change and build nothing', () => {
-  for (const id of ['blossom', 'boris', 'prepper']) {
+  for (const id of UNBUILT_STYLES) {
     const bus = new EventBus();
     const game = new Game({ seed: 1, bus });
     const c = game.city;
@@ -332,11 +336,14 @@ test('the unbuilt styles return a wait change and build nothing', () => {
   }
   // managerStep itself, on a hand-made state.
   const game = new Game({ seed: 1 });
-  const state = createManagerState('boris', 0);
+  const id = UNBUILT_STYLES[0];
+  const state = createManagerState(id, 0);
   const ch = managerStep(game.city, game, state);
-  assert.equal(ch.kind, 'wait');
-  assert.equal(ch.text, 'Boris: still drawing up plans.');
-  assert.equal(state.step, 1);
+  if (id) {
+    assert.equal(ch.kind, 'wait');
+    assert.match(ch.text, /^\w+: still drawing up plans\.$/);
+    assert.equal(state.step, 1);
+  }
 });
 
 // ---------------------------------------------------------------------------
