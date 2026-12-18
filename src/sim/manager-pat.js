@@ -5,7 +5,7 @@
 //     spare power or water falls below the demand (the city then has less
 //     than twice what it needs), a wind turbine and a water tower, placed so
 //     that the cover grows toward the next block;
-//   * blocks of homes (six home lots a block), and a jobs block (three shops,
+//   * blocks of homes (the mix six homes), and a jobs block (three shops,
 //     four industry) for every two homes blocks while the jobs are below the
 //     workforce, so the homes have work;
 //   * a ring of industry around the homes: the jobs blocks go six to twelve
@@ -21,7 +21,8 @@
 // lives in ctx.state.plan: `patStart` (the first pair stands), `patMix` (the
 // mix of the block being started), `patHomes` (the homes blocks since the
 // last jobs block), `patBlocks` (the blocks started, for the side of town),
-// `patBroke` (the steps a wanted thing could not be paid for).
+// `patBroke` (the steps a wanted thing could not be paid for), `patStuck`
+// (the steps the current block could not move).
 import { MAP_W, MAP_H, BUILDINGS, LANDMARKS, ROAD_COST } from './core.js';
 import { ZONE_IDS, lockedReason, roadAccess } from './city.js';
 import { say, placeAt, siteFree, inMap } from './managers-kit.js';
@@ -397,9 +398,10 @@ function mix(city) {
 // A block that cannot be finished: its streets are laid, but a free lot
 // has no street beside it (a house of the town grew into the street the
 // block was about to lay, so the street stopped short), or its lots are dry
-// and no pipe path reaches its streets; nothing more can be done for it. The planner would wait for that lot for ever; after
-// STUCK_STEPS steps without a change the block is given up the way the
-// planner gives up an unservable one, and the city grows somewhere else.
+// and no pipe path reaches its streets; nothing more can be done for it.
+// The planner would wait for that lot for ever; after STUCK_STEPS steps
+// the block is given up the way the planner gives up an unservable one,
+// and the city grows somewhere else.
 function stuckBlock(ctx) {
   const b = ctx.state.plan.block, plan = ctx.state.plan;
   if (!b || b.next < b.streets.length || b.unservable) { plan.patStuck = 0; return null; }
