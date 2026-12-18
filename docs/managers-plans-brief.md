@@ -1,37 +1,56 @@
-# Brief for one manager's plan
+# Brief for one manager's plan on the block planner
 
-Each of the three remaining managers is built by one bee in its own file:
-`src/sim/manager-blossom.js`, `manager-boris.js` or `manager-pat.js`. The
-plan is the goal list exported from that file (`beautyGoals`, `gridGoals`,
-`prepperGoals`), already imported into `STYLES` by `src/sim/managers.js`.
+Each manager's plan is one file: `src/sim/manager-<name>.js`, exporting
+`<style>Goals` (a list of goals). The engine runs the first goal that
+returns a change.
 
 Read, in this order, and nothing more of the simulation:
 
-1. `docs/managers-sim.md`, the sections "The engine" and "Adding a manager".
-2. `src/sim/managers-kit.js`: the exported helpers. A goal is
-   `(ctx) => change | null`; it acts only through these helpers, which keep
-   the rules (the game's commands only, no zoning without road, power and
-   water in reach, nothing on the player's tiles in `ctx.protected`, no step
-   below zero funds, or below `ctx.afford`'s reserve).
-3. Your own file, and `moneyHomes`, `moneyPower`, `moneyUtilities` in
-   `src/sim/managers.js` (lines around `function moneyHomes`) as the model
-   for a goal.
+1. `docs/managers-blocks.md`: the block planner and its rules.
+2. `src/sim/manager-moolah.js`: a complete plan on the planner (the model).
+3. `src/sim/managers-blocks.js`, the functions `developBlock`, `startBlock`,
+   `blockMid`, `cx`, `cy`: the shared goal and what it needs.
+4. `src/sim/managers-kit.js`: the exported helpers (`say`, `serviceSite`,
+   `placeAt`, `siteFree`, `readyTiles`, `free`, `centreDist`, `buildingAt`).
 
-`ctx` has: `ctx.city`, `ctx.game`, `ctx.state` (with `plan`, a JSON record
-you may use for memory; prefix your keys), `ctx.who` (the manager's name),
-`ctx.protected` (a Set of tile indices), `ctx.afford(cost)`,
-`ctx.emergency` (true when the city is out of power or water).
+The shape of a plan:
 
-A change is `{ kind, text, x, y, ... }` made with `say(ctx, kind, text,
-extra)`; `kind` is one of `road`, `pipe`, `zone`, `place`, `skip`, `wait`.
-Return null when the goal can do nothing now (the next goal is tried).
+```
+import { say, serviceSite } from './managers-kit.js';
+import { developBlock, startBlock, blockMid, cx, cy } from './managers-blocks.js';
+import { ZONE_IDS } from './city.js';
 
-Tests go in `test/managers-<name>.test.js` (a new file of yours), using the
-real `Game` on the starter town: `new Game({ seed: 1 })`,
-`game.city.funds = 30000`, `game.appointManager('<id>')`, then one day per
-`game.update(24 * 250)`. The model is "Moolah alone for 200 days" in
-`test/managers.test.js`.
+function mix(city) { return [[ZONE_IDS.residential, 7]]; }   // what a block holds
+function prefer(ctx) { return [cx(), cy()]; }                 // where the next block goes
+function develop(ctx) { return developBlock(ctx, { mix, len: 8, prefer, perStep: 5 }); }
 
-Report to the queen: what the manager built in 200 days (buildings by
-type, population, jobs, lowest funds), the test count, and anything odd.
+export const <style>Goals = [ownGoal, develop];
+```
+
+`developBlock(ctx, { mix, len, prefer, perStep })` carries the current block
+from its streets to zoned lots, one thing per step, and starts the next
+block (nearest `prefer`, or nearest the centre) when the current one is
+done. `mix` is a function of the city returning `[[zone, count], ...]`
+(zones: `ZONE_IDS.residential`, `.commercial`, `.industrial`). A goal
+returns a change (`say(ctx, kind, text, extra)`) or null when it can do
+nothing now.
+
+The rules every manager keeps are enforced by the planner and the helpers:
+the game's commands only, nothing on the player's tiles (`ctx.protected`),
+no zoning without road, power and water, no step below the funds (a style
+may keep a reserve, `ctx.afford`). Money: `ctx.afford(cost)`.
+
+The measurement: `node tools/measure-managers.js --days 600 --seeds 1,2,3`
+prints one line per manager and map (residents, jobs, buildings, parks,
+landmarks, growth in the last 200 days, dead ends, the share of the map
+developed). Run it for your manager before and after; say what changed.
+`--shots <dir>` writes a text map per run.
+
+Tests: `test/managers-<name>.test.js` is yours; keep the existing cases
+that still describe the manager, and change the ones the new plan makes
+untrue only with a reason in the test. Do not weaken a test to hide a
+regression: a manager must build more and keep growing, never less.
+
+Report to the queen: what the manager builds on the three maps (the
+measurement lines), what is distinct about the city, and the test count.
 Commit early and push.
