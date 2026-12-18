@@ -369,6 +369,11 @@ test('the Loan button sits right after the funds and calls takeLoan', () => {
   const css = readFileSync(new URL('../styles/main.css', import.meta.url), 'utf8');
   assert.ok(css.includes('\n.hud-loan {'), 'the button is styled');
   assert.match(css.slice(css.indexOf('\n.hud-loan {')), /height:\s*22px/, 'smaller than the 28px HUD buttons, so the top bar holds at 800 px');
+  // It is shown only when it has something to do: a loan offered (funds
+  // low, none running) or one being repaid. A greyed-out button on a
+  // healthy city only looked broken.
+  assert.match(hud, /b\.hidden = !offer\.offered && !offer\.running;/, 'hidden unless offered or running');
+  assert.match(css, /\.hud-loan\[hidden\]\s*\{\s*display:\s*none;/, 'and the stylesheet honours it');
 });
 
 test('problemRows and problemText render the sim\'s worst problems as the panel shows them', () => {

@@ -748,6 +748,10 @@ export class Hud {
     if (!force && this.cache.get('loan') === key) return;
     this.cache.set('loan', key);
     b.disabled = !offer.offered;
+    // Shown only when it does something: offered (funds low, no loan
+    // running) or repaying. A greyed-out "Loan" on a healthy city only
+    // looked broken.
+    b.hidden = !offer.offered && !offer.running;
     b.classList.toggle('is-offered', offer.offered);
     b.classList.toggle('is-running', offer.running);
     b.title = offer.title;
