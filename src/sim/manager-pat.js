@@ -6,20 +6,21 @@
 //
 // A goal is `(ctx) => change | null`; it acts only through the game's
 // commands (docs/managers-sim.md, "Adding a manager"). What she remembers
-// lives in ctx.state.plan: `patStreet` (the street being laid),
-// `patNeeds` (its far end, waiting for the utilities), `patBroke` (the steps
-// she stood without the money for what she wanted).
-import { MAP_W, MAP_H, BUILDINGS, ZONE, LANDMARKS, ROAD_COST, PIPE_COST, ZONE_COST } from './core.js';
+// lives in ctx.state.plan: `patEarly` (the early pair stands), `patNeeds`
+// (the far end of the last street or ring street, waiting for the
+// utilities), `patStreet` (the street being laid), `patRing` (the ring
+// street being laid), `patBroke` (the steps she stood without the money
+// for what she wanted).
+import { MAP_W, MAP_H, BUILDINGS, ZONE, LANDMARKS, PIPE_COST, ZONE_COST } from './core.js';
 import { lockedReason } from './city.js';
 import { say, readyTiles, zoneTiles, roadLine, placeAt, siteFree, newStreet, runEnd, inMap } from './managers-kit.js';
 
 const HOMES_TILES = 6;        // home lots per step
-const INDUSTRY_TILES = 6;     // industrial lots per step
 const RING_MIN = 3;           // industry stands 3..6 tiles from the nearest home
 const RING_MAX = 6;
 const EARLY_DAYS = 20;        // the second turbine and tower stand by this day
 const LOAN_STEPS = 3;         // steps without the money for a step before the loan
-const JOBS_PER_RESIDENT = 0.6; // homes only when the jobs are there for the people         // steps without the money for a step before the loan
+const JOBS_PER_RESIDENT = 0.6; // homes only when the jobs are there for the people
 const ROAD_RUN = 8;           // road tiles per step while a street is laid
 const STREET_LONG = 12;       // a street this long gets its utilities at the end
 const LOAN_WORDS = { wind: 'a wind turbine', watertower: 'a water tower' };
@@ -32,29 +33,23 @@ const count = (c, type) => c.buildings.filter((b) => b.type === type && !b.aband
 // Money. Pat keeps nothing back: ctx.afford lets her spend to the last dollar
 // (no reserve in STYLES.prepper). When a step cannot be paid for she counts
 // the steps she stood broke and, after LOAN_STEPS of them, takes the loan
-// (game.takeLoan: false while one is running, and then she keeps saving).
+// (game.takeLoan: false while one is running, and then she keeps building
+// what she can pay for).
 // Returns a `skip` change on the step the loan is taken, else null.
 function patLoan(ctx, cost, what) {
   const plan = ctx.state.plan;
   if (ctx.afford(cost)) { plan.patBroke = 0; return null; }
-  if (plan.patSaving && plan.patSaving !== what) plan.patBroke = 0; // a new want
-  plan.patSaving = what;
   const broke = (plan.patBroke || 0) + 1;
   plan.patBroke = broke;
   if (broke < LOAN_STEPS) return null;
-  // One loan at a time: while one runs she keeps saving for it.
+  // One loan at a time: while one runs she cannot borrow again and keeps
+  // building what she can pay for.
   if (!ctx.game.takeLoan()) return null;
   plan.patBroke = 0;
-  delete plan.patSaving;
-  return say(ctx, 'skip', `took the loan. ${what} cannot wait, and savings are for people who are not prepared.`, { cost });
+  return say(ctx, 'skip', `took the loan: ${what} cannot wait, and savings are for people who are not prepared.`, { cost });
 }
 
 function paid(ctx) { ctx.state.plan.patBroke = 0; }
-
-// Is Pat saving for something she could not pay for? While she is, the
-// goals that would spend money on something else step aside (patBroke is
-// counted by patLoan and cleared when the thing is paid for or given up).
-function saving(ctx) { return (ctx.state.plan.patBroke || 0) > 0; }
 
 // ---------------------------------------------------------------------------
 // Pipes. A pipe from the live network to the tile (tx, ty): the shortest
@@ -129,7 +124,6 @@ function patPipe(ctx, tx, ty, skip) {
 // there brings the water to the lots along it.
 function patUtilities(ctx) {
   const c = ctx.city, plan = ctx.state.plan;
-  if (saving(ctx)) return null;
   const early = !plan.patEarly && gameDay(ctx) <= EARLY_DAYS;
   // The end of the last street: power first, then a pipe from the live
   // network to its end (a pipe brings the water of the towers there are);
@@ -304,7 +298,6 @@ function patHomes(ctx) {
   // of its residents, the industry (the ring) goes first and the homes
   // wait for the work.
   if (ctx.city.jobs < JOBS_PER_RESIDENT * ctx.city.population) return null;
-  if (saving(ctx)) return null;
   const tiles = readyTiles(ctx, (x, y) => Math.abs(x - 32) + Math.abs(y - 32))
     .filter(([x, y]) => { const d = homeDist(ctx, x, y); return d < RING_MIN || d > RING_MAX; });
   // No lot left beside the homes: the industry gets its turn (the ring),
@@ -312,7 +305,7 @@ function patHomes(ctx) {
   if (!tiles.length) return null;
   const loan = patLoan(ctx, ZONE_COST[ZONE.RESIDENTIAL], 'a home lot');
   if (loan) return loan;
-  const n = zoneTiles(ctx, tiles, ZONE.RESIDENTIAL);
+  const n = zoneTiles(ctx, tiles.slice(0, HOMES_TILES), ZONE.RESIDENTIAL);
   if (!n) return null;
   paid(ctx);
   return say(ctx, 'zone', `zoned ${n} home lot${n === 1 ? '' : 's'}. A full pantry starts with a roof.`, { x: tiles[0][0], y: tiles[0][1], count: n });
@@ -423,7 +416,6 @@ function landmarkSites(ctx, type) {
 // tiles 3..6 tiles from the nearest home, all around them, ranked by that
 // distance (the nearest first).
 function patIndustry(ctx) {
-  if (saving(ctx)) return null;
   const tiles = readyTiles(ctx, (x, y) => ringRank(ctx, x, y))
     .filter(([x, y, d]) => d >= RING_MIN && d <= RING_MAX);
   if (!tiles.length) return patRingRoad(ctx);
