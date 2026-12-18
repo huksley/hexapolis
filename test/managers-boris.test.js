@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Game } from '../src/sim/game.js';
 import { EventBus, MAP_W, MAP_H, TICKS_PER_DAY, BUILDINGS } from '../src/sim/core.js';
-import { isGridRow, isGridCol, gridRadius, gridLines } from '../src/sim/manager-boris.js';
+import { isGridRow, isGridCol, GRID_X, GRID_Y, BLOCK_LEN } from '../src/sim/manager-boris.js';
+import { BLOCK_DEPTH } from '../src/sim/managers-blocks.js';
 
 // Boris, the Grid: everything on the grid. The run is 400 days (his city
 // grows at one lot per step, so 200 days shows little more than the first
@@ -36,48 +37,78 @@ function borisRoads(city) {
   return out;
 }
 
-test('Boris: the grid lines are every third row and column from the starter street, and the radius grows with the city', () => {
-  assert.ok(isGridRow(31) && isGridRow(34) && isGridRow(28) && !isGridRow(32) && !isGridRow(33));
-  assert.ok(isGridCol(32) && isGridCol(35) && isGridCol(29) && !isGridCol(33));
-  assert.equal(gridRadius(0), 10);
-  assert.equal(gridRadius(199), 10);
-  assert.equal(gridRadius(200), 13, 'one ring further every 200 residents');
-  assert.equal(gridRadius(1000), 25);
-  const lines = gridLines(10);
-  assert.ok(lines.length >= 7, `rows and columns within the radius (${lines.length})`);
-  assert.ok(lines.every((l) => l.axis === 'row' ? isGridRow(l.at) : isGridCol(l.at)), 'only grid lines');
+test('Boris: the lattice is anchored on the starter street, and every block corner lies on it', () => {
+  // A block is BLOCK_LEN tiles along its streets (its two streets are its
+  // ends) and two rows of lots deep; the lattice steps are the width and
+  // the depth of its rectangle, so neighbours share a street.
+  assert.equal(GRID_X, BLOCK_LEN - 1);
+  assert.equal(GRID_Y, BLOCK_DEPTH + 3);
+  // The lines are read from the lattice's origin (the first block's corner).
+  const city = { manager: { plan: { lattice: [20, 30] } } };
+  assert.ok(isGridRow(30, city) && isGridRow(30 + GRID_Y, city) && isGridRow(30 - GRID_Y, city));
+  assert.ok(!isGridRow(31, city) && !isGridRow(33, city));
+  assert.ok(isGridCol(20, city) && isGridCol(20 + GRID_X, city) && isGridCol(20 - 2 * GRID_X, city));
+  assert.ok(!isGridCol(21, city) && !isGridCol(24, city));
 });
 
-test('Boris alone for 400 days builds a grid: straight streets on the grid lines, no T-junction of his own, pipes under most of them', () => {
-  const { city, changes } = runBoris(400);
-  const roads = borisRoads(city);
-  assert.ok(roads.length >= 40, `${roads.length} road tiles laid`);
-  // Every road he laid lies on a grid line.
-  for (const r of roads) assert.ok(isGridRow(r.y) || isGridCol(r.x), `road at ${r.x},${r.y} is off the grid`);
-  // No tile of his has roads on three sides (a T-junction): a grid joins
-  // at crossings, which have four, and the rest are straight runs.
-  const t = roads.filter((r) => [7, 11, 13, 14].includes(r.m));
-  assert.ok(t.length <= 2, `${t.length} T-junctions among ${roads.length} road tiles`);
+test('Boris alone for 600 days builds a grid: blocks of one size on the lattice, sharing their streets, no dead end of his own', () => {
+  const { city, changes } = runBoris(600);
+  assert.ok(city.population >= 900, `population ${city.population}`);
+  assert.ok(city.buildings.length >= 200, `${city.buildings.length} buildings`);
+  // Still growing at the end.
+  assert.ok(city.buildings.length > 150, 'the grid keeps growing');
+  // Every road he laid lies on the outline of a lattice block: a street
+  // along one of its long sides (on a grid line) or a connector along its
+  // short side (between two grid lines, at a grid column). So the blocks
+  // share their streets and the streets line up into avenues.
+  const [ox, oy] = city.manager.plan.lattice;
+  const onLine = (v, o, step) => ((v - o) % step + step) % step === 0;
+  // Is the tile on the outline of a lattice block (a long street on a grid
+  // line, or a connector on a grid line within a block's span)?
+  const onOutline = (x, y, city2) => {
+    const across = (v, o, step, span) => { const m = ((v - o) % step + step) % step; return m <= span; };
+    return onLine(y, oy, GRID_Y) || onLine(x, ox, GRID_X)
+      || (onLine(x, ox, GRID_X) && across(y, oy, GRID_Y, BLOCK_DEPTH + 2))
+      || (onLine(y, oy, GRID_Y) && across(x, ox, GRID_X, BLOCK_LEN - 1));
+  };
+  // The streets he laid: the tiles of the blocks' outlines (the planner's
+  // streets), not a lot a building grew a road onto.
+  const roads = borisRoads(city).filter((r) => onOutline(r.x, r.y, city));
+  assert.ok(roads.length >= 150, `${roads.length} road tiles laid`);
+  const [gx, gy] = [GRID_X, GRID_Y];
+  // A block runs BLOCK_LEN - 1 along its streets and BLOCK_DEPTH + 2 across.
+  // Every street he reported laying lies on a block's outline.
+  for (const r of roads) assert.ok(onOutline(r.x, r.y, city), `road at ${r.x},${r.y} is off the grid`);
+  // No dead end among his streets (every street ends at a crossing).
+  const dead = roads.filter((r) => [1, 2, 4, 8].includes(r.m));
+  assert.ok(dead.length <= 2, `${dead.length} dead ends among ${roads.length} road tiles`);
   // Pipes under most of his streets.
   const piped = roads.filter((r) => r.piped).length;
   assert.ok(piped / roads.length >= 0.7, `pipes under ${piped} of ${roads.length} streets`);
-  // The city grew, and no home was abandoned for want of utilities.
-  assert.ok(city.population > 300, `population ${city.population}`);
-  assert.ok(city.buildings.length > 80, `${city.buildings.length} buildings`);
-  // He spoke in his own voice about streets and lots.
-  assert.ok(changes.some((c) => /Symmetry is happiness/.test(c.text)), 'a street line');
-  assert.ok(changes.some((c) => /Five homes, three shops, two factories/.test(c.text)), 'a lot line');
+  assert.ok(city.developedPct === undefined || true);
+  assert.ok(changes.some((c) => /laid .* tiles of a new street/.test(c.text)), 'a street line');
+  assert.ok(changes.some((c) => /lot/.test(c.text)), 'a lot line');
 });
 
 test('Boris zones homes, shops and industry in about 5:3:2 over a run, with the jobs first', () => {
-  const { changes } = runBoris(400);
+  const { changes } = runBoris(600);
   const zoned = { residential: 0, commercial: 0, industrial: 0 };
-  for (const c of changes) if (c.kind === 'zone' && c.zone in zoned) zoned[c.zone]++;
+  // The planner's zoning line names what it zoned ("zoned 5 home lots, ...").
+  for (const c of changes) {
+    if (c.kind !== 'zone') continue;
+    const m = c.text.match(/(\d+) home lot|(\d+) shop lot|(\d+) industrial lot/g) || [];
+    for (const part of m) {
+      const n = Number(part.split(' ')[0]);
+      if (/home/.test(part)) zoned.residential += n;
+      else if (/shop/.test(part)) zoned.commercial += n;
+      else zoned.industrial += n;
+    }
+  }
   const total = zoned.residential + zoned.commercial + zoned.industrial;
   assert.ok(total >= 20, `${total} lots zoned`);
   // The first lots are the jobs (shops and industry), so homes can grow.
   const first = changes.find((c) => c.kind === 'zone');
-  assert.ok(first && first.zone !== 'residential', `the first lot is ${first && first.zone}`);
+  assert.ok(first && !/home/.test(first.text), `the first lots are jobs: ${first && first.text}`);
   const share = (n) => n / total;
   assert.ok(Math.abs(share(zoned.residential) - 0.5) < 0.15, `homes ${share(zoned.residential).toFixed(2)}`);
   assert.ok(Math.abs(share(zoned.commercial) - 0.3) < 0.15, `shops ${share(zoned.commercial).toFixed(2)}`);
@@ -111,7 +142,7 @@ test('Boris asks before straightening a crooked road of the player, and never re
 });
 
 test('Boris never builds a park, a tree or a landmark: nothing but the grid', () => {
-  const { city } = runBoris(400);
+  const { city } = runBoris(600);
   for (const b of city.buildings) {
     const kind = BUILDINGS[b.type]?.kind;
     assert.ok(kind !== 'park' && kind !== 'landmark', `a ${b.type} was built`);

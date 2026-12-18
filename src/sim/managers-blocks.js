@@ -55,7 +55,7 @@ function rectFree(ctx, x0, y0, w, h, { street = false } = {}) {
 // Returns the first candidate whose streets and lots are free, as
 //   { axis: 'x' | 'y', x, y, len, streets: [[x0, y0, x1, y1], ...], lots: [[x, y], ...] }
 // or null when no block fits.
-export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null } = {}) {
+export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null, near = false } = {}) {
   const L = Math.max(BLOCK_MIN, Math.min(BLOCK_MAX, len));
   // `align`: [ax, ay] the grid lines a block's corner must lie on (Boris's
   // grid: every block the same size, side by side, sharing its streets).
@@ -77,7 +77,7 @@ export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = nu
       const streets = [[x, y, x + L - 1, y], [x, y + BLOCK_DEPTH + 1, x + L - 1, y + BLOCK_DEPTH + 1], [x, y, x, y + BLOCK_DEPTH + 1], [x + L - 1, y, x + L - 1, y + BLOCK_DEPTH + 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + k, y + d]);
-      if (!fits(ctx, streets, lots)) continue;
+      if (!fits(ctx, streets, lots, near)) continue;
       candidates.push({ axis: 'x', x, y, len: L, streets, lots, score: score(c, x, y, L, BLOCK_DEPTH, prefer) });
     }
   }
@@ -88,7 +88,7 @@ export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = nu
       const streets = [[x, y, x, y + L - 1], [x + BLOCK_DEPTH + 1, y, x + BLOCK_DEPTH + 1, y + L - 1], [x, y, x + BLOCK_DEPTH + 1, y], [x, y + L - 1, x + BLOCK_DEPTH + 1, y + L - 1]];
       const lots = [];
       for (let d = 1; d <= BLOCK_DEPTH; d++) for (let k = 1; k < L - 1; k++) lots.push([x + d, y + k]);
-      if (!fits(ctx, streets, lots)) continue;
+      if (!fits(ctx, streets, lots, near)) continue;
       candidates.push({ axis: 'y', x, y, len: L, streets, lots, score: score(c, x, y, BLOCK_DEPTH, L, prefer) });
     }
   }
@@ -100,7 +100,7 @@ export function nextBlock(ctx, { len = 8, prefer = null, minDist = 0, align = nu
 
 // Do the block's streets and lots fit: the streets are free or already
 // road (a street may join the streets around it), the lots are free.
-function fits(ctx, streets, lots) {
+function fits(ctx, streets, lots, near) {
   // The block must join the city, or it is an island that gets no pipes
   // and never grows: one of its street tiles is a road already, or a
   // street touches a road or a fed pipe on a neighbouring tile.
@@ -126,6 +126,22 @@ function fits(ctx, streets, lots) {
     }
   }
   if (!joined) return false;
+  // `near`: the block must touch the streets or the lots of the blocks
+  // already laid (a lattice grows outward one block at a time, never
+  // leaping to a far corner that touches a road by chance).
+  if (near) {
+    let beside = false;
+    // Any street, zone or building beside the block counts, the starter
+    // town's included (the first block hangs from the town's street).
+    const touches = (x, y) => c.road[y * MAP_W + x] || c.zone[y * MAP_W + x] || c.footprint[y * MAP_W + x];
+    for (const [x, y] of [...streets.flatMap(([x0, y0, x1, y1]) => lineBetween(x0, y0, x1, y1)), ...lots]) {
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, -1], [1, -1], [-1, 1]]) {
+        const nx = x + dx, ny = y + dy;
+        if (inMap(nx, ny) && touches(nx, ny) && !streets.some(([x0, y0, x1, y1]) => lineBetween(x0, y0, x1, y1).some(([sx, sy]) => sx === nx && sy === ny))) { beside = true; }
+      }
+    }
+    if (!beside) return false;
+  }
   for (const [x, y] of lots) if (!free(ctx, x, y)) return false;
   return true;
 }
@@ -364,7 +380,7 @@ export function serveBlock(ctx, need) {
   // not on one of its lots still to be zoned. Land just outside the block
   // is fine, and so is a lot that cannot be zoned any more.
   const siteOk = (x, y) => {
-    if (!siteFree(ctx, x, y)) return false;
+    if (!siteFree(ctx, x, y, 1, 1)) return false;
     for (const [sx0, sy0, sx1, sy1] of b.streets.slice(b.next)) {
       if (y === sy0 && y === sy1 && x >= Math.min(sx0, sx1) && x <= Math.max(sx0, sx1)) return false;
       if (x === sx0 && x === sx1 && y >= Math.min(sy0, sy1) && y <= Math.max(sy0, sy1)) return false;
@@ -423,7 +439,7 @@ export function serveBlock(ctx, need) {
       const sites = [];
       for (let ty = Math.max(1, mid[1] - 10); ty <= Math.min(MAP_H - 2, mid[1] + 10); ty++) {
         for (let tx = Math.max(1, mid[0] - 10); tx <= Math.min(MAP_W - 2, mid[0] + 10); tx++) {
-          if (!c.water[ty * MAP_W + tx] || !siteOk(tx, ty)) continue;
+          if (!c.water[ty * MAP_W + tx]) continue; // a piped tile (the tower stands beside it)
           for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const px = tx + dx, py = ty + dy;
             if (!siteOk(px, py) || !c.powerCover[py * MAP_W + px]) continue;
@@ -432,7 +448,7 @@ export function serveBlock(ctx, need) {
         }
       }
       sites.sort((a, b2) => a[2] - b2[2]);
-      const extra = placeAt(ctx, 'watertower', sites);
+      const extra = placeAt(ctx, 'watertower', sites.map(([px, py]) => [px, py]));
       if (extra) return say(ctx, 'place', `built a water tower for the new block.`, { x: extra[0], y: extra[1] });
       return null;
     }
@@ -524,10 +540,20 @@ export function blockDone(ctx) {
 
 // Start the next block: the best place for one of `len` tiles, nearest
 // `prefer` when given. Returns true when a block was found.
-export function startBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null } = {}) {
-  const b = nextBlock(ctx, { len, prefer, minDist, align });
+export function startBlock(ctx, { len = 8, prefer = null, minDist = 0, align = null, near = false } = {}) {
+  // A lattice with no origin yet is anchored on the first block: its corner
+  // becomes the origin, and every later block is placed on that lattice.
+  // A lattice with no origin is anchored on the first block: the block
+  // nearest the centre that joins the town (found without the lattice) is
+  // laid first, and its corner becomes the origin for every later block.
+  let a = align;
+  if (a && !a[2] && !a[3] && ctx.state.plan.lattice) a = [a[0], a[1], ctx.state.plan.lattice[0], ctx.state.plan.lattice[1]];
+  const b = nextBlock(ctx, { len, prefer, minDist, align: a, near });
   if (!b) return false;
   ctx.state.plan.block = { axis: b.axis, x: b.x, y: b.y, len: b.len, streets: b.streets, next: 0, zoned: 0 };
+  // The lattice's origin, as the blocks were found with it (the tests and
+  // the plans read the lines from it).
+  if (align && !ctx.state.plan.lattice) ctx.state.plan.lattice = align[2] ? [align[2], align[3]] : [b.x, b.y];
   return true;
 }
 
@@ -547,10 +573,10 @@ export function blockMid(b) {
 // This is what makes a manager build a town of joined blocks instead of a
 // ribbon along one street (docs/managers-blocks.md). A style's own goals
 // run before it and handle what is special about the style.
-export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, align = null, perStep = 4 } = {}) {
+export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, align = null, near = false, perStep = 4 } = {}) {
   const plan = ctx.state.plan;
   if (!plan.block || blockDone(ctx)) {
-    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist, align: typeof align === 'function' ? align(ctx) : align });
+    const started = startBlock(ctx, { len, prefer: typeof prefer === 'function' ? prefer(ctx) : prefer, minDist: typeof minDist === 'function' ? minDist(ctx) : minDist, align: typeof align === 'function' ? align(ctx) : align, near });
     if (!started) return null;
     return say(ctx, 'wait', 'planned a new block.', {});
   }
@@ -570,6 +596,8 @@ export function developBlock(ctx, { mix, len = 8, prefer = null, minDist = 0, al
   }
   ch = pipeBlock(ctx);
   if (ch) { cur.idle = 0; return ch; }
+  // The pipes are there and the block still needs water: a tower, for the
+  // dry lots or for the supply the new lots will use.
   if (blockNeeds(ctx) === 'water') {
     ch = serveBlock(ctx, 'water');
     if (ch) { cur.idle = 0; return ch; }

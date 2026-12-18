@@ -26,7 +26,8 @@ import {
   say, free, lotReady, zoneTiles, siteFree, placeAt, nearestLivePipe, pipeAlong, inMap, roadLine, runEnd,
 } from './managers-kit.js';
 import {
-  BLOCK_DEPTH, cx, cy, developBlock, nextBlock, blockLots, blockMid, blockDone, blockReady, blockNeeds,
+  BLOCK_DEPTH, cx, cy, nextBlock, blockLots, blockMid, blockDone, blockReady, blockNeeds, layBlock,
+  pipeBlock, serveBlock, zoneBlock,
 } from './managers-blocks.js';
 
 const HOMES_MIX = [[ZONE_IDS.residential, 7]];                         // every lot a home
@@ -34,8 +35,9 @@ const SHOPS_MIX = [[ZONE_IDS.commercial, 7]];                          // every 
 const JOBS_MIX = [[ZONE_IDS.industrial, 4], [ZONE_IDS.commercial, 3]]; // 8 industry, 6 shops
 const JOBS_PER_RESIDENT = 0.6;       // the workforce, as the game counts it
 const HOMES_PER_JOBS_BLOCK = 2;      // a jobs block for every two homes blocks
-const INDUSTRY_DIST = 12;            // industry only in blocks this far from the centre
+const INDUSTRY_DIST = 9;             // industry only in blocks this far from the centre (pollution reaches 8 tiles)
 const INDUSTRY_REACH = 18;           // ... where she looks for one, further out each try
+const INDUSTRY_MIN = 10;             // the town aims at this many industrial buildings
 const BLOCK_LEN = 8;                 // a block holds 2 x (BLOCK_LEN - 1) lots
 const LOTS_PER_STEP = 5;             // lots zoned per step
 const TREES_PER_STEP = 6;            // trees planted per step at most
@@ -52,6 +54,7 @@ const POWER_SPARE = 2;               // a wind turbine below this spare power
 const WATER_SPARE = 4;               // a water tower below this spare water
 const NO_WATER_AFTER_BLOCKS = 6;     // she gives up the promenade once this many blocks were planned
 const STUCK_STEPS = 3;               // steps a block may stay unready before she gives it up
+const TURBINE_NEAR = 8;              // ... a block's turbine stands within this many tiles of its middle
 
 const idx = (x, y) => y * MAP_W + x;
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
@@ -159,6 +162,22 @@ function landmarkSites(ctx, spec) {
 // adds what is hers: what the next block holds and where, the green heart of
 // every block, the trees on the lots that cannot be zoned, and her voice on
 // the planner's lines.
+// Is the block finished? The planner's own test, with one guard: a block
+// that still lacks power or water for its lots is not done while its
+// turbine or tower can still be built (blockDone lets a lot that is not
+// ready go once the block has both; a block that has neither keeps its
+// lots, and they get their utility on a later step).
+function finished(ctx) {
+  const b = ctx.state.plan.block;
+  if (!b) return true;
+  if (!blockDone(ctx)) return false;
+  if (b.unservable || b.next < b.streets.length) return true;
+  // A block with lots still to zone is not done while it lacks power or
+  // water (with a unit to spare for each lot: lotReady refuses a lot when
+  // the spare is spent, and the trees would take the lot).
+  return blockNeeds(ctx) === null || !blockLots(b).some(([x, y]) => free(ctx, x, y));
+}
+
 function blossomDevelop(ctx) {
   const plan = ctx.state.plan;
   // A step without the price of a street is a step that would only mark a
@@ -166,7 +185,7 @@ function blossomDevelop(ctx) {
   // she waits for the money instead.
   if (!ctx.afford(ROAD_COST * 4)) return null;
   const b = plan.block;
-  if (!b || blockDone(ctx)) {
+  if (finished(ctx)) {
     // A finished block gets its green before the next one is planned.
     if (b && plan.blossomGreened !== blockKey(b)) {
       const ch = greenBlock(ctx, b);
@@ -182,13 +201,20 @@ function blossomDevelop(ctx) {
     if (ch) return ch;
     b.heart = true;
   }
-  // The block's water tower, beside a dead pipe of its streets (see
-  // blockTower), before the planner would place it beside any pipe.
+  // The block's turbine on free land near it, inside the power cover (see
+  // blockTurbine), when the city's spare power is short.
+  if (b.next >= b.streets.length && blockNeeds(ctx) === 'power') {
+    const ch = blockTurbine(ctx, b);
+    if (ch) return ch;
+  }
+  // The block's water tower, on an unserved tile beside a dead pipe of its
+  // streets (see blockTower), before the planner would place it beside any
+  // pipe.
   if (b.next >= b.streets.length && !b.tower && blockNeeds(ctx) === 'water') {
     const ch = blockTower(ctx, b);
     if (ch) return ch;
   }
-  const ch = revoice(ctx, developBlock(ctx, { mix: () => blockMix(ctx), len: BLOCK_LEN, perStep: LOTS_PER_STEP }));
+  const ch = revoice(ctx, carryBlock(ctx));
   // A block the planner cannot finish and cannot give up (a street it could
   // not lay leaves lots with no road beside them: ready for nothing, done
   // never) is given up here: its lots get their trees (greenBlock) and the
@@ -208,46 +234,27 @@ function blossomDevelop(ctx) {
   return ch;
 }
 
-// The block's water tower, on a tile no pipe serves yet, beside a dead pipe
-// of its streets, inside the power cover, nearest the block's middle. A
-// tower pumps only through the pipes beside it, and the water flood
-// (floodWater in city.js) starts from the tower's own tiles only when they
-// are not served already: a tower on a tile a live pipe already reaches is
-// never seeded and floods nothing, and the block is given up. A tower on an
-// unserved tile beside a dead pipe floods the block's own pipes.
-// Returns the change, or null when the block has no such site (the planner
-// then places its own tower).
-function blockTower(ctx, b) {
-  const c = ctx.city, mid = blockMid(b);
-  let best = null, bestD = Infinity;
-  for (const [x, y] of streetTiles(b)) {
-    const i = idx(x, y);
-    if (!c.water[i] || c.waterLive[i]) continue;
-    for (const [dx, dy] of ORTHO) {
-      const px = x + dx, py = y + dy;
-      if (!siteFree(ctx, px, py, 1, 1) || !c.powerCover[idx(px, py)] || c.waterLive[idx(px, py)]) continue;
-      const d = Math.abs(px - mid[0]) + Math.abs(py - mid[1]);
-      if (d < bestD) { bestD = d; best = [px, py]; }
-    }
+// One step of the block, in the planner's own order (developBlock): a
+// street, then the power, the pipes, the water, then the lots. Written out
+// here so that the block is carried on while it still needs its water or
+// power, where the planner's blockDone would start the next block.
+function carryBlock(ctx) {
+  const b = ctx.state.plan.block;
+  let ch = layBlock(ctx);
+  if (ch && ch.kind !== 'wait') return ch;
+  if (b.next < b.streets.length) return ch;
+  if (blockNeeds(ctx) === 'power') {
+    ch = serveBlock(ctx, 'power');
+    if (ch) return ch;
   }
-  if (!best) return null;
-  const at = placeAt(ctx, 'watertower', [best]);
-  if (!at) return null;
-  b.tower = true;
-  return say(ctx, 'place', 'built a water tower for the new block. Clear water for every garden.', { x: at[0], y: at[1] });
-}
-
-// The tiles of the block's streets.
-function streetTiles(b) {
-  const out = [];
-  for (const [x0, y0, x1, y1] of b.streets) {
-    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
-    for (let x = x0, y = y0; ; x += dx, y += dy) {
-      out.push([x, y]);
-      if (x === x1 && y === y1) break;
-    }
+  ch = pipeBlock(ctx);
+  if (ch) return ch;
+  if (blockNeeds(ctx) === 'water') {
+    ch = serveBlock(ctx, 'water');
+    if (ch) return ch;
   }
-  return out;
+  if (!blockReady(ctx)) return null;
+  return zoneBlock(ctx, blockMix(ctx), { perStep: LOTS_PER_STEP });
 }
 
 // Zone the lots, each with the kind the block's mix gives it in turn (the
@@ -270,6 +277,30 @@ function zoneTilesChange(ctx, lots, mix) {
   return { kind: 'zone', x: first[0], y: first[1], count: done, zones: counted };
 }
 
+// Does a block join the city's streets: one of its street tiles is a road
+// already, or touches a road tile outside the block (its pipes can then be
+// laid along the roads to the live network)?
+function blockJoins(ctx, b) {
+  const c = ctx.city;
+  const own = new Set();
+  for (const [x0, y0, x1, y1] of b.streets) {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    for (let x = x0, y = y0; ; x += dx, y += dy) { own.add(idx(x, y)); if (x === x1 && y === y1) break; }
+  }
+  for (const [x0, y0, x1, y1] of b.streets) {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    for (let x = x0, y = y0; ; x += dx, y += dy) {
+      if (c.road[idx(x, y)]) return true;
+      for (const [ox, oy] of ORTHO) {
+        const nx = x + ox, ny = y + oy;
+        if (inMap(nx, ny) && !own.has(idx(nx, ny)) && c.road[idx(nx, ny)]) return true;
+      }
+      if (x === x1 && y === y1) break;
+    }
+  }
+  return false;
+}
+
 // What the next block holds: a jobs block for every two homes blocks while
 // the jobs are fewer than the workforce, else homes. The first block is one
 // of shops beside the village (the starter town has work for nobody).
@@ -287,6 +318,11 @@ function chooseKind(ctx) {
   }
 }
 
+// The industrial buildings that stand.
+function countIndustry(ctx) {
+  return ctx.city.buildings.filter((b) => !b.abandoned && BUILDINGS[b.type]?.zone === ZONE.INDUSTRIAL).length;
+}
+
 // Is the block being planned one of shops and industry (far enough from the
 // centre for the industry)?
 function industryBlock(ctx) {
@@ -297,41 +333,27 @@ function industryBlock(ctx) {
 }
 
 // Plan the next block with the planner's own search: homes and shops near
-// the homes, industry at the edge. The planner scores its candidates by the
-// distance to the centre and to the streets (its `prefer` only breaks ties:
-// a point 30 tiles out returns the same block as one 14 tiles out), so for
-// the industry block the tiles nearer than INDUSTRY_DIST - 1 to the centre
-// are hidden from it for this one call, through the step's own protected
-// mask (a copy made for the step; the city is not touched). A block whose
-// every tile is that far out has its middle at least INDUSTRY_DIST from the
-// centre, and its near street still reaches the town's streets. A block
-// that joins no street (the pipes could never reach it) is hidden in turn.
+// the homes; industry in a block at least INDUSTRY_DIST from the centre
+// (the planner's minDist), toward the edge the city is growing to. The
+// jobs blocks alternate: one of shops beside the homes, then one of shops
+// and industry at the edge (chooseKind remembers which comes next), so the
+// homes keep their shops near and the industry stays far from them.
 function planBlock(ctx) {
   const plan = ctx.state.plan;
   chooseKind(ctx);
   const near = homeCentre(homeBuildings(ctx));
-  let b = null;
-  if (plan.blossomKind === 'jobs' && plan.blossomJobsShort) {
-    // The last jobs block was one of shops beside the homes; this one is
-    // the block of industry at the edge (with shops on its street).
-    const a = (plan.blossomBlocks * 2.4) % (Math.PI * 2);
-    const keep = ctx.protected;
-    const mask = keep.slice();
-    for (let y = 0; y < MAP_H; y++) {
-      for (let x = 0; x < MAP_W; x++) if (fromCentre(x, y) < INDUSTRY_DIST - 1) mask[idx(x, y)] = 1;
-    }
-    ctx.protected = mask;
-    try {
-      for (let tries = 0; tries < 5 && !b; tries++) {
-        const cand = nextBlock(ctx, { len: BLOCK_LEN, prefer: [cx() + Math.cos(a) * INDUSTRY_REACH, cy() + Math.sin(a) * INDUSTRY_REACH] });
-        if (!cand) break;
-        if (blockJoins(ctx, cand)) { b = cand; break; }
-        for (const [x, y] of blockTiles(cand)) mask[idx(x, y)] = 1;
-      }
-    } finally {
-      ctx.protected = keep;
-    }
-  }
+  const a = (plan.blossomBlocks * 2.4) % (Math.PI * 2);
+  const edge = [cx() + Math.cos(a) * INDUSTRY_REACH, cy() + Math.sin(a) * INDUSTRY_REACH];
+  // The jobs block is the industry one when the last one was shops beside
+  // the homes, and always while the town has fewer industry buildings than
+  // INDUSTRY_MIN (the shops it already has serve the homes).
+  const far = plan.blossomKind === 'jobs' && (plan.blossomJobsShort || countIndustry(ctx) < INDUSTRY_MIN);
+  let b = far ? nextBlock(ctx, { len: BLOCK_LEN, prefer: edge, minDist: INDUSTRY_DIST - 1 }) : null;
+  // The industry block must join the town's streets (its pipes are laid
+  // along them): a block at the edge that touches no road yet would never
+  // get its water. Until the town has grown that far, the jobs block is one
+  // of shops beside the homes.
+  if (b && !blockJoins(ctx, b)) b = null;
   if (!b) b = nextBlock(ctx, { len: BLOCK_LEN, prefer: near });
   if (!b) return null;
   plan.block = { axis: b.axis, x: b.x, y: b.y, len: b.len, streets: b.streets, next: 0, zoned: 0 };
@@ -344,33 +366,6 @@ function planBlock(ctx) {
   return say(ctx, 'wait', plan.blossomKind === 'jobs'
     ? (plan.blossomJobsShort ? 'planned a new block of shops beside the homes.' : 'planned a new block of work at the edge of town, the industry far from the homes.')
     : 'planned a new block of homes among the green.', {});
-}
-
-// Every tile of a block's rectangle (its streets and its lots).
-function blockTiles(b) {
-  const [x0, y0, x1, y1] = blockRect(b);
-  const out = [];
-  for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) out.push([x, y]);
-  return out;
-}
-
-// Does the block join the city's streets: one of its street tiles is a road
-// already, or touches a road tile outside the block?
-function blockJoins(ctx, b) {
-  const c = ctx.city;
-  const own = new Set(blockTiles(b).map(([x, y]) => idx(x, y)));
-  for (const [x0, y0, x1, y1] of b.streets) {
-    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
-    for (let x = x0, y = y0; ; x += dx, y += dy) {
-      if (c.road[idx(x, y)]) return true;
-      for (const [ox, oy] of ORTHO) {
-        const nx = x + ox, ny = y + oy;
-        if (inMap(nx, ny) && !own.has(idx(nx, ny)) && c.road[idx(nx, ny)]) return true;
-      }
-      if (x === x1 && y === y1) break;
-    }
-  }
-  return false;
 }
 
 // The mix of the block being zoned: homes; shops near the homes; shops and
@@ -409,6 +404,88 @@ function heartOfBlock(ctx, b) {
   return null;
 }
 
+// The block's wind turbine: on free land within TURBINE_NEAR tiles of the
+// block's middle, inside the power cover (so the block lies within reach of
+// the new cover), not on a street still to be laid nor on a lot still to be
+// zoned, nearest the middle first. Returns the change, or null when the
+// block has no such site (the planner then tries its own).
+function blockTurbine(ctx, b) {
+  const c = ctx.city, mid = blockMid(b), spec = BUILDINGS.wind;
+  let best = null, bestD = Infinity;
+  for (let ty = Math.max(1, mid[1] - TURBINE_NEAR); ty <= Math.min(MAP_H - 2, mid[1] + TURBINE_NEAR); ty++) {
+    for (let tx = Math.max(1, mid[0] - TURBINE_NEAR); tx <= Math.min(MAP_W - 2, mid[0] + TURBINE_NEAR); tx++) {
+      if (!siteFree(ctx, tx, ty, spec.w, spec.h) || !c.powerCover[idx(tx, ty)]) continue;
+      if (!clearOfBlock(ctx, b, tx, ty)) continue;
+      const d = Math.abs(tx - mid[0]) + Math.abs(ty - mid[1]);
+      if (d < bestD) { bestD = d; best = [tx, ty]; }
+    }
+  }
+  if (!best) return null;
+  const at = placeAt(ctx, 'wind', [best]);
+  if (!at) return null;
+  return say(ctx, 'place', 'raised a wind turbine for the new block. Light without smoke.', { x: at[0], y: at[1] });
+}
+
+// Is (x, y) land the block does not need: not on a street still to be laid
+// and not on a lot still free to be zoned?
+function clearOfBlock(ctx, b, x, y) {
+  for (const [x0, y0, x1, y1] of b.streets.slice(b.next)) {
+    if (y0 === y1 && y === y0 && x >= Math.min(x0, x1) && x <= Math.max(x0, x1)) return false;
+    if (x0 === x1 && x === x0 && y >= Math.min(y0, y1) && y <= Math.max(y0, y1)) return false;
+  }
+  return !blockLots(b).some(([lx, ly]) => lx === x && ly === y && free(ctx, lx, ly));
+}
+
+// The block's water tower, inside the power cover, on free land beside a
+// pipe of the block's streets, nearest the block's middle. A tower pumps
+// only through the pipes beside it, and the water flood (floodWater in
+// city.js) is seeded from the tower's own tiles only when they are not
+// served already, so a tower on an unserved tile beside a dead pipe is
+// best (its flood then reaches the block's pipes), one beside a live pipe
+// next (the flood walks on through it), and any tile beside a pipe last
+// (its supply still counts for the city). Returns the change, or null when
+// the block has no such site (the planner then places its own tower).
+function blockTower(ctx, b) {
+  const c = ctx.city, mid = blockMid(b);
+  let best = null, bestD = Infinity;
+  // Best first: an unserved tile beside a dead pipe (the tower's own flood
+  // then reaches the block's pipes whatever the network behind them), then
+  // an unserved tile beside a live pipe, then any free tile beside a pipe
+  // (its supply still counts for the city when its flood adds nothing).
+  let bestRank = Infinity;
+  for (const [x, y] of streetTiles(b)) {
+    const i = idx(x, y);
+    if (!c.water[i]) continue;
+    for (const [dx, dy] of ORTHO) {
+      const px = x + dx, py = y + dy;
+      if (!siteFree(ctx, px, py, 1, 1) || !c.powerCover[idx(px, py)]) continue;
+      // Not on a street still to be laid or a lot still to be zoned.
+      if (!clearOfBlock(ctx, b, px, py)) continue;
+      const rank = (c.waterLive[i] ? 1 : 0) + (c.waterLive[idx(px, py)] ? 2 : 0);
+      const d = Math.abs(px - mid[0]) + Math.abs(py - mid[1]);
+      if (rank < bestRank || (rank === bestRank && d < bestD)) { bestRank = rank; bestD = d; best = [px, py]; }
+    }
+  }
+  if (!best) return null;
+  const at = placeAt(ctx, 'watertower', [best]);
+  if (!at) return null;
+  b.tower = true;
+  return say(ctx, 'place', 'built a water tower for the new block. Clear water for every garden.', { x: at[0], y: at[1] });
+}
+
+// The tiles of the block's streets.
+function streetTiles(b) {
+  const out = [];
+  for (const [x0, y0, x1, y1] of b.streets) {
+    const dx = Math.sign(x1 - x0), dy = Math.sign(y1 - y0);
+    for (let x = x0, y = y0; ; x += dx, y += dy) {
+      out.push([x, y]);
+      if (x === x1 && y === y1) break;
+    }
+  }
+  return out;
+}
+
 // The green of a finished block: trees on every lot that could not be zoned
 // (a pipe, a street that could not be laid; the player's tile is not hers to
 // plant), then a park beside every second block whose heart was taken, and a
@@ -433,6 +510,13 @@ function greenBlock(ctx, b) {
     if (at) return say(ctx, 'place', 'laid a little plaza where the neighbours meet.', { x: at[0], y: at[1] });
   }
   return null;
+}
+
+// The rectangle of the block being laid (its streets and lots), widened by
+// the planner's reach for a site, or null when no block is in hand.
+function planBlockRect(ctx) {
+  const b = ctx.state.plan.block;
+  return b && !finished(ctx) ? blockRect(b) : null;
 }
 
 // The rectangle of a block's streets: [x0, y0, x1, y1].
@@ -512,26 +596,24 @@ function turbineSites(ctx, near) {
   return sites.map(([x, y]) => [x, y]);
 }
 
-// A water tower inside the power cover beside a pipe, nearest (x, y) first: a
-// tower pumps only through a pipe next to it, and only with power of its own.
-// A site that touches a pipe (live or dead) is built at once; otherwise a
-// pipe is laid from the live network to the tile beside the best site, and
-// the tower follows on a later step.
-// (A tower stands on a tile no pipe serves yet: the flood starts only at
-// such a tile, see blockTower.)
+// A water tower inside the power cover beside a pipe, nearest (x, y) first:
+// a tower pumps only through a pipe next to it, and only with power of its
+// own. A site that touches a pipe (live or dead) is built at once;
+// otherwise a pipe is laid from the live network to the tile beside the
+// best site, and the tower follows on a later step.
 function waterTower(ctx, near) {
   const c = ctx.city, spec = BUILDINGS.watertower, sites = [];
   for (let y = 1; y < MAP_H - 1; y++) {
     for (let x = 1; x < MAP_W - 1; x++) {
-      if (!siteFree(ctx, x, y, spec.w, spec.h) || !c.powerCover[idx(x, y)] || c.waterLive[idx(x, y)]) continue;
+      if (!siteFree(ctx, x, y, spec.w, spec.h) || !c.powerCover[idx(x, y)]) continue;
       if (!nearestLivePipe(ctx, x, y)) continue;
       const d = Math.abs(x - near[0]) + Math.abs(y - near[1]);
-      sites.push([x, y, (touchesDeadPipe(ctx, x, y) ? 0 : 100) + d]);
+      sites.push([x, y, (touchesPipe(ctx, x, y) ? 0 : 100) + d]);
     }
   }
   sites.sort((a, b) => a[2] - b[2]);
   for (const [x, y] of sites.slice(0, 6)) {
-    if (touchesDeadPipe(ctx, x, y)) {
+    if (touchesPipe(ctx, x, y)) {
       const at = placeAt(ctx, 'watertower', [[x, y]]);
       if (at) return say(ctx, 'place', 'built a water tower. Clear water for every garden.', { x, y });
       return null;
@@ -547,24 +629,11 @@ function waterTower(ctx, near) {
   return null;
 }
 
-// Does a dead pipe touch the lot at (x, y)? (A live pipe beside it would
-// serve the tile already, and the tower's flood would never start.)
-function touchesDeadPipe(ctx, x, y) {
-  for (const [dx, dy] of ORTHO) {
-    if (inMap(x + dx, y + dy) && c_water(ctx, x + dx, y + dy)) return true;
-  }
-  return false;
-}
-
-function c_water(ctx, x, y) {
-  const i = idx(x, y);
-  return ctx.city.water[i] && !ctx.city.waterLive[i];
-}
-
 // Does a pipe (live or dead) touch the lot at (x, y)?
 function touchesPipe(ctx, x, y) {
   for (const [dx, dy] of ORTHO) {
-    if (inMap(x + dx, y + dy) && ctx.city.water[idx(x + dx, y + dy)]) return true;
+    if (!inMap(x + dx, y + dy)) continue;
+    if (ctx.city.water[idx(x + dx, y + dy)]) return true;
   }
   return false;
 }
@@ -587,11 +656,15 @@ function blossomTrees(ctx) {
   if (count(ctx, 'tree') >= TREES_PER_HOME * homes.length) return null;
   const c = ctx.city;
   const spots = [];
+  // The block being laid keeps its land free: a turbine or a tower for it
+  // is placed on the free land near it, and a tree is never bulldozed.
+  const open = planBlockRect(ctx);
   for (let y = 1; y < MAP_H - 1; y++) {
     for (let x = 1; x < MAP_W - 1; x++) {
       if (!free(ctx, x, y) || c.terrain[idx(x, y)] === 'water') continue;
       // Not a street front: a lot could still grow there.
       if (c.road[idx(x - 1, y)] || c.road[idx(x + 1, y)] || c.road[idx(x, y - 1)] || c.road[idx(x, y + 1)]) continue;
+      if (open && x >= open[0] - 3 && x <= open[2] + 3 && y >= open[1] - 3 && y <= open[3] + 3) continue;
       let d = Infinity;
       for (const b of homes) {
         const dx = Math.max(0, b.x - x, x - (b.x + b.w - 1)), dy = Math.max(0, b.y - y, y - (b.y + b.h - 1));

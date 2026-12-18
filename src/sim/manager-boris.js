@@ -22,20 +22,25 @@ import { MAP_W } from './core.js';
 
 // The block: BLOCK_LEN tiles along its streets, two rows of lots between.
 export const BLOCK_LEN = 6;
-// The lattice: a block's corner lies on every (BLOCK_LEN + 1)th column and
-// every (BLOCK_DEPTH + 4)th row, so neighbours share a street. The rows are
-// anchored on the starter street (row 31).
-export const GRID_X = BLOCK_LEN + 1;
-export const GRID_Y = BLOCK_DEPTH + 4;
-export const GRID_ROW0 = 31;
-// The lattice's origin: a corner on the starter street's row (so the first
-// blocks hang from the town's own street) and on a column of the town.
-export const align = [GRID_X, GRID_Y, 27, GRID_ROW0];
+// The lattice: a block's rectangle runs from its corner to the corner plus
+// BLOCK_LEN - 1 along its streets and plus BLOCK_DEPTH + 2 across (its two
+// streets and the two rows of lots between), so neighbours that share a
+// street have their corners BLOCK_LEN - 1 apart along the street and
+// BLOCK_DEPTH + 3 apart across it.
+export const GRID_X = BLOCK_LEN - 1;
+export const GRID_Y = BLOCK_DEPTH + 3;
+// The lattice's origin: the starter town's left edge and the row above its
+// street, so the first block lies under the town's own street and every
+// later block shares its lines.
+export const align = [GRID_X, GRID_Y, 27, 28];
 
 // Is a column or a row one of the grid's lines (the corners of blocks)?
-export const GRID_COL0 = 27;
-export function isGridCol(x) { return ((x - GRID_COL0) % GRID_X + GRID_X) % GRID_X === 0; }
-export function isGridRow(y) { return ((y - GRID_ROW0) % GRID_Y + GRID_Y) % GRID_Y === 0; }
+export function latticeOrigin(city) {
+  const l = city.manager?.plan?.lattice;
+  return l ? [l[0], l[1]] : [0, 0];
+}
+export function isGridCol(x, city) { const [ox] = latticeOrigin(city); return ((x - ox) % GRID_X + GRID_X) % GRID_X === 0; }
+export function isGridRow(y, city) { const [, oy] = latticeOrigin(city); return ((y - oy) % GRID_Y + GRID_Y) % GRID_Y === 0; }
 
 // What a block holds: the pattern of five homes, three shops and two
 // industrial lots. The first blocks hold the jobs the homes will need
@@ -49,18 +54,12 @@ function mix(city) {
   return jobsFirst;
 }
 
-// Where the next block goes: round the centre in rings, on the lattice.
-// A point that walks round a circle of growing radius; the planner picks
-// the free lattice block nearest to it.
-function prefer(ctx) {
-  const ring = Math.floor(ctx.state.step / 8);
-  const a = (ctx.state.step * 2.4) % (Math.PI * 2);
-  const r = 6 + GRID_X * (ring % 3);
-  return [(MAP_W - 1) / 2 + Math.cos(a) * r, (MAP_W - 1) / 2 + Math.sin(a) * r];
-}
-
+// Where the next block goes: the lattice block nearest the centre that
+// joins the city (the planner's own rule, with no `prefer`), so the grid
+// grows outward from the town ring by ring and never leaps to a corner
+// of the map.
 function develop(ctx) {
-  return developBlock(ctx, { mix, len: BLOCK_LEN, prefer, align, perStep: 4 });
+  return developBlock(ctx, { mix, len: BLOCK_LEN, align, near: true, perStep: 4 });
 }
 
 // The crooked road of the player's: a corner (roads on exactly two
@@ -75,7 +74,7 @@ function crookedRoad(ctx) {
     for (let x = 1; x < MAP_W - 1; x++) {
       const i = y * MAP_W + x;
       if (!c.road[i] || !ctx.protected[i]) continue;
-      if (!isGridRow(y) && !isGridCol(x)) continue;
+      if (!isGridRow(y, c) && !isGridCol(x, c)) continue;
       const m = (c.road[i - MAP_W] ? 1 : 0) | (c.road[i + 1] ? 2 : 0) | (c.road[i + MAP_W] ? 4 : 0) | (c.road[i - 1] ? 8 : 0);
       if (![3, 6, 9, 12].includes(m)) continue; // a corner, not a straight run or a T
       const key = `${x},${y}`;
@@ -86,7 +85,7 @@ function crookedRoad(ctx) {
       // Asked before: straighten it. The corner keeps its grid line; the
       // run that turns into it along the other axis is cut back by one
       // tile, so the corner no longer turns.
-      const alongX = isGridRow(y);
+      const alongX = isGridRow(y, c);
       if (!ctx.afford(2 * 5)) return null;
       const sides = alongX ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
       let removed = 0;
