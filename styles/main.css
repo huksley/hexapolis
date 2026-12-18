@@ -739,6 +739,19 @@ body.is-phone .js-managers-desktop { display: none; }
   white-space: nowrap;
 }
 .hud-manager-appoint { flex: 0 0 auto; height: 28px; font-size: 12px; }
+/* The line above the grid and the way out below it. */
+.hud-manager-lead {
+  margin: 0 0 2px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--hud-dim);
+}
+.hud-manager-selfbuild {
+  flex: 0 0 auto;
+  width: 100%;
+  min-height: 44px; /* a thumb-sized target on a phone */
+  margin-top: 2px;
+}
 /* A manager's line in the notifications: the accent edge of an info note,
    with a small portrait-free marker so it reads as the manager's voice. */
 .hud-note.is-manager { border-left-color: var(--hud-good); }
@@ -1175,6 +1188,21 @@ body.is-phone .hud-sheet-close {
 body.is-phone .hud-sheet-body {
   overflow-y: auto; padding: 8px 10px 12px; display: flex; flex-direction: column; gap: 8px; min-height: 0;
 }
+/* The managers sheet on a phone: the grid scrolls inside the body, and
+   the way out ("I'll build it myself") stays in view under it. */
+body.is-phone .hud-managers .hud-sheet-body {
+  overflow: hidden;
+  padding-bottom: 10px;
+}
+body.is-phone .hud-manager-grid {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+  align-content: start;
+  padding-bottom: 4px;
+  -webkit-overflow-scrolling: touch;
+}
+body.is-phone .hud-manager-lead { flex: 0 0 auto; }
 body.is-phone .hud-sheet .hud-panel {
   background: transparent; border: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; padding: 0;
 }

@@ -60,6 +60,10 @@ const menu = new Menu(app, game, bus, {
     const fresh = new Game({ seed, bus, starter: scenario !== 'downtown' });
     if (scenario === 'downtown') buildDowntown(fresh.city);
     swapGame(fresh);
+    // A new city starts with a choice: appoint a city manager, or build it
+    // yourself. The panel opens once the menu has closed (a reload of a
+    // saved city goes another way and never shows it).
+    setTimeout(() => hud.openSheet('managers'), 150);
     return fresh;
   },
 });

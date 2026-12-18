@@ -79,18 +79,31 @@ try {
     await new Promise((r) => setTimeout(r, 500));
     const c = g.game.city;
     const types = c.buildings.map((b) => b.type);
+    const sheet = document.getElementById('hud-sheet-managers');
+    const selfBuild = sheet.querySelector('.js-manager-selfbuild');
     return { swapped: g.game !== before, speed: g.game.speed, buildings: c.buildings.length,
+      choice: !sheet.hidden, tiles: sheet.querySelectorAll('.hud-manager-tile').length, selfBuild: !!selfBuild && selfBuild.offsetParent !== null,
       landmarks: c.buildings.filter((b) => b.kind === 'landmark').length,
       towers: types.filter((t) => ['tower','office','mall'].includes(t)).length,
       hud: document.querySelector('[data-hud]') !== null, funds: c.funds };
   })()`);
   check('New game: downtown scenario', down.swapped && down.speed === 1 && down.landmarks >= 4 && down.towers >= 4, JSON.stringify(down));
+  check('a new game opens the choice of a city manager', down.choice && down.tiles === 4 && down.selfBuild, JSON.stringify({ choice: down.choice, tiles: down.tiles, selfBuild: down.selfBuild }));
+  // "I'll build it myself" closes it and appoints nobody.
+  const selfBuilt = await evalJs(`(async () => {
+    const g = window.citysim; const sheet = document.getElementById('hud-sheet-managers');
+    sheet.querySelector('.js-manager-selfbuild').click();
+    await new Promise((r) => setTimeout(r, 100));
+    return { closed: sheet.hidden, manager: g.game.manager ? g.game.manager.id : null };
+  })()`);
+  check('"I\'ll build it myself" closes the choice and appoints nobody', selfBuilt.closed && selfBuilt.manager === null, JSON.stringify(selfBuilt));
 
   // Autosave + restore: save, reload the page, the city comes back.
   const saved = await evalJs(`(() => { const g = window.citysim; g.menu.open(); const n = g.game.city.buildings.length; g.menu.close(); return n; })()`);
   await go();
-  const restored = await evalJs(`(() => { const c = window.citysim.game.city; return { buildings: c.buildings.length, funds: c.funds, days: window.citysim.game.totalDays }; })()`);
+  const restored = await evalJs(`(() => { const c = window.citysim.game.city; return { buildings: c.buildings.length, funds: c.funds, days: window.citysim.game.totalDays, choice: !document.getElementById('hud-sheet-managers').hidden }; })()`);
   check('a reload restores the saved city', restored.buildings === saved, JSON.stringify({ saved, restored }));
+  check('a reload does not ask for a city manager again', restored.choice === false, JSON.stringify({ choice: restored.choice }));
 
   // New village game clears the old city.
   const village = await evalJs(`(async () => {

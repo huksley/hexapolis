@@ -338,7 +338,9 @@ export class ManagersPanel {
     return `
       <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
       <div class="hud-sheet-body hud-managers-body">
+        <p class="hud-manager-lead">A city manager builds the city in their own style, every three days, for a monthly salary. Or build it yourself.</p>
         <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
+        <button class="hud-btn hud-btn-ghost hud-manager-selfbuild js-manager-selfbuild" type="button">I'll build it myself</button>
       </div>`;
   }
 
@@ -375,6 +377,7 @@ export class ManagersPanel {
       const appoint = e.target.closest('.js-manager-appoint');
       if (appoint) return this.appoint(appoint.dataset.manager);
       if (e.target.closest('.js-manager-dismiss')) return this.dismiss();
+      if (e.target.closest('.js-manager-selfbuild')) return this.close();
       return undefined;
     });
     // Mouse focus stays off the buttons so the scene's shortcuts keep working.

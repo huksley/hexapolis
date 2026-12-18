@@ -99,11 +99,12 @@ Controls:
 
 ## City managers
 
-You can let the city build itself. The Managers button in the top bar
-(an empty chair) opens a panel with the four city managers as a 2 x 2
-grid of portraits, each with their style, salary and hiring fee; appoint
-one and they take a step of their own plan every three days, through the
-same rules as your own building. They are paid a salary every month and
+You can let the city build itself. A new game opens the choice: the four
+city managers as a 2 x 2 grid of portraits, each with their style, salary
+and hiring fee, and "I'll build it myself" underneath. The same panel
+opens any time from the Managers button in the top bar (an empty chair).
+Appoint a manager and they take a step of their own plan every three
+days, through the same rules as your own building. They are paid a salary every month and
 charge a hiring fee once, and they never build on a tile you zoned or
 built on.
 

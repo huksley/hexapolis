@@ -723,6 +723,15 @@ test('the Managers button is one portrait (or the chair); the four portraits are
   assert.match(panel, /hud-manager-tile-face'\)\.addEventListener\('click', \(\) => this\.appoint\(row\.id\)\)/, 'the face appoints its manager');
   assert.match(panel, /e\.target\.closest\('\.js-manager-appoint'\)/, 'the Appoint button appoints');
   assert.match(panel, /e\.target\.closest\('\.js-manager-dismiss'\)/, 'the Dismiss button dismisses');
+  // The way out: "I'll build it myself" closes the panel and appoints nobody.
+  assert.match(panel, /hud-manager-selfbuild js-manager-selfbuild/, 'the button is in the panel');
+  assert.match(panel, /e\.target\.closest\('\.js-manager-selfbuild'\)\) return this\.close\(\)/, 'it closes the panel');
+  // A new game opens the choice once the menu has closed.
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8');
+  assert.match(main, /swapGame\(fresh\);\n\s*\/\/ A new city starts with a choice[\s\S]*?setTimeout\(\(\) => hud\.openSheet\('managers'\), 150\);/, 'a new game opens the managers panel');
+  // On the phone the grid scrolls and the button stays in view.
+  assert.match(css, /body\.is-phone \.hud-manager-grid \{[\s\S]*?overflow-y: auto;/, 'the grid scrolls on the phone');
+  assert.match(css, /\.hud-manager-selfbuild \{[\s\S]*?min-height: 44px;/, 'a thumb-sized button');
   assert.match(css.slice(css.indexOf('\n.hud-manager-grid {')), /grid-template-columns:\s*1fr 1fr;/, 'two columns');
   assert.ok(!/hud-manager-refuses/.test(css), 'no style for a "Never builds" line');
 });

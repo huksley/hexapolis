@@ -604,7 +604,9 @@ export class Hud {
       <section class="hud-sheet js-sheet hud-managers" id="hud-sheet-managers" data-sheet="managers" role="dialog" aria-label="City manager" hidden>
         <header class="hud-sheet-head"><h3>City manager</h3><button class="hud-btn hud-sheet-close js-sheet-close" type="button" title="Close" aria-label="Close the city manager panel">✕</button></header>
         <div class="hud-sheet-body hud-managers-body">
+          <p class="hud-manager-lead">A city manager builds the city in their own style, every three days, for a monthly salary. Or build it yourself.</p>
           <div class="hud-manager-grid js-manager-grid" role="group" aria-label="Choose a city manager"></div>
+          <button class="hud-btn hud-btn-ghost hud-manager-selfbuild js-manager-selfbuild" type="button">I'll build it myself</button>
         </div>
       </section>
       <section class="hud-settings js-settings" role="dialog" aria-label="Settings" hidden>
