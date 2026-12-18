@@ -39,7 +39,7 @@ export const PORTRAIT_MOODS = Object.freeze(['ok', 'happy', 'broke', 'busy']);
 // Screen position (portrait units, the frame's top-left corner at 0, 0) of
 // a 3D point. Right on screen is perpendicular to the view direction.
 export function portraitProject(p) {
-  return [p.x * CY - p.y * SY, FRAME - p.z * CP + (p.x * SY + p.y * CY) * SP];
+  return [p.x * CY - p.y * SY, FRAME * 1.02 - p.z * CP + (p.x * SY + p.y * CY) * SP];
 }
 
 // Outward normal of a polygon (Newell's method), unit length.
@@ -156,8 +156,11 @@ function neck(b, z0, z1, r, colour) {
 function head(b, o, colour) {
   const chin = ring(o.zChin, 0, 0, o.chinRx, o.chinRy);
   const top = ring(o.zTop, 0, 0, o.rx, o.ry);
-  b.sides(chin, top, colour);
+  b.sides(chin, top, colour, [1]);
   const yC = o.chinRy * 0.924, yT = o.ry * 0.924;
+  // The front of the face is drawn once, below, in the skin's own tone.
+  const faceQuad = [chin[1], chin[2], top[2], top[1]];
+  b.poly(faceQuad, colour, { normal: FACE_NORMAL });
   // The face plane at height z (the front face leans out toward the top).
   return (z) => yC + ((yT - yC) * (z - o.zChin)) / (o.zTop - o.zChin);
 }
@@ -220,14 +223,28 @@ function pictureHat(b, H, o) {
   const zb = o.z, r = o.brim;
   b.slab(mapAll(ring(zb, 0, 0, r, r * 0.82), H), mapAll(ring(zb + 3, 0, 0, r, r * 0.82), H), o.colour, o.top);
   b.slab(mapAll(ring(zb + 3, 0, 0, o.crown, o.crown * 0.9), H), mapAll(ring(zb + o.height, 0, 0, o.crown * 0.8, o.crown * 0.75), H), o.colour);
-  // Flower: five petals around a gold heart, flat on the brim.
-  const f = (dx, dy, dz) => H(P(o.fx + dx, o.fy + dy, zb + 3.4 + dz));
-  for (let k = 0; k < 5; k++) {
-    const a = (k / 5) * Math.PI * 2, c = Math.cos(a), s = Math.sin(a);
-    b.poly([f(c * 3, s * 3, 0), f(c * 8 - s * 3.5, s * 8 + c * 3.5, 0.4), f(c * 11, s * 11, 0.4), f(c * 8 + s * 3.5, s * 8 - c * 3.5, 0.4)], o.flower, { flat: true, force: true });
+  // Flower: a red faceted blossom standing on the visible side of the brim
+  // against the crown, five petals around a gold heart. Its disc faces
+  // front-right, so the camera sees it whole, and it is shaded like a
+  // volume (a lit half and a shaded half).
+  const fx = o.fx, fy = o.fy, z0 = zb + 3;
+  const N = { x: 0.55, y: 0.835, z: 0 }, R = { x: 0.835, y: -0.55, z: 0 };
+  // The disc's own axes: u along the screen, v up; w is toward the viewer.
+  const at = (u, v, w) => H(P(fx + R.x * u + N.x * w, fy + R.y * u + N.y * w, z0 + 11 + v));
+  const face = (pts, colour, n) => b.poly(pts, colour, { normal: n, force: true });
+  const ringAt = (r, w) => { const p = []; for (let k = 0; k < 10; k++) { const a = (k / 10) * Math.PI * 2 + Math.PI / 10; p.push(at(Math.cos(a) * r, Math.sin(a) * r, w)); } return p; };
+  const disc = ringAt(11, 0), inner = ringAt(5.5, 1.2), tip = ringAt(14.5, 0);
+  // Petal rim: the band between the outer and the inner ring, in two tones.
+  for (let k = 0; k < 10; k++) {
+    const k1 = (k + 1) % 10;
+    face([disc[k], disc[k1], inner[k1], inner[k]], k % 2 ? o.flower : C.roofRedDark, { x: -0.3, y: 0.6, z: 0.74 });
   }
-  const heart = [];
-  for (let k = 0; k < 8; k++) heart.push(f(Math.cos(k * Math.PI / 4) * 4, Math.sin(k * Math.PI / 4) * 4, 0.8));
+  // The five petal tips between the rim's points, so the outline reads as a flower.
+  for (let k = 1; k < 10; k += 2) {
+    face([disc[k], tip[k], disc[(k + 1) % 10]], o.flower, { x: -0.3, y: 0.6, z: 0.74 });
+  }
+  // The heart of the flower.
+  const heart = ringAt(4.4, 2);
   b.poly(heart, C.gold, { flat: true, force: true });
 }
 
@@ -236,7 +253,7 @@ function domeHat(b, H, o) {
   const zb = o.z, r = o.rim, rc = o.crown;
   b.slab(mapAll(ring(zb - 3, 0, 0, r, r * 0.9), H), mapAll(ring(zb, 0, 0, r, r * 0.9), H), o.colour, o.top);
   b.slab(mapAll(ring(zb, 0, 0, rc, rc * 0.9), H), mapAll(ring(zb + o.height, 0, 0, rc * 0.62, rc * 0.58), H), o.colour, o.top);
-  if (o.peak) b.poly(mapAll([P(-o.peak * 0.7, rc * 0.8, zb - 1), P(o.peak * 0.7, rc * 0.8, zb - 1), P(o.peak, r * 0.9 + 6, zb - 2.5), P(-o.peak, r * 0.9 + 6, zb - 2.5)], H), o.colour, { normal: { x: 0, y: 0.3, z: 1 } });
+  if (o.peak) b.poly(mapAll([P(-o.peak * 0.75, rc * 0.9, zb - 2), P(o.peak * 0.75, rc * 0.9, zb - 2), P(o.peak, r * 0.9 + 5, zb - 4), P(-o.peak, r * 0.9 + 5, zb - 4)], H), shade(o.colour, 0.8), { normal: { x: 0, y: 0.3, z: 1 } });
 }
 
 // A rod with a coloured tip, standing on a hat (the antenna).
@@ -256,6 +273,8 @@ function sweatDrop(b, x, y, z) {
 // ------------------------------------------------------------- the four
 // Shared heights: the shoulders, the chin, the hat line.
 const Z_SHOULDER = 30, Z_NECK = 40, Z_CHIN = 46, Z_TOP = 84, Z_HAT = 82;
+// The face plane faces the camera with the yaw, so it keeps the skin's tone.
+const FACE_NORMAL = { x: 0, y: 1, z: 0 };
 const SKIN = C.wallCream;
 
 // Moolah: a tall narrow top hat with a gold band, a high collar, narrow
@@ -270,13 +289,13 @@ function moolah(b, mood) {
   neck(b, Z_NECK + 8, Z_CHIN + 2, 7.5, SKIN);
   const fy = head(b, { zChin: Z_CHIN, zTop: Z_TOP, chinRx: 12, chinRy: 14, rx: 19, ry: 20 }, SKIN);
   ear(b, 17.6, Z_TOP - 14, C.wallCreamShade);
-  eyes(b, fy, Z_TOP - 12, { brow: C.trunk, eyeDx: 7.5 });
-  nose(b, fy, Z_TOP - 7, SKIN);
+  eyes(b, fy, Z_TOP - 14, { brow: C.trunk, eyeDx: 7.5 });
+  nose(b, fy, Z_TOP - 9, SKIN);
   // Moustache: two triangles under the nose.
-  const ym = fy(Z_TOP - 13) + 0.6;
-  b.poly([P(0, ym, Z_TOP - 12), P(-8, ym, Z_TOP - 13.5), P(-1, ym, Z_TOP - 15)], C.trunk, { flat: true, force: true });
-  b.poly([P(0, ym, Z_TOP - 12), P(1, ym, Z_TOP - 15), P(8, ym, Z_TOP - 13.5)], C.trunk, { flat: true, force: true });
-  mouth(b, fy, Z_TOP - 19, C.brickDark, mood, 4.5);
+  const ym = fy(Z_TOP - 14) + 0.6;
+  b.poly([P(0, ym, Z_TOP - 13), P(-8, ym, Z_TOP - 14.5), P(-1, ym, Z_TOP - 16)], C.trunk, { flat: true, force: true });
+  b.poly([P(0, ym, Z_TOP - 13), P(1, ym, Z_TOP - 16), P(8, ym, Z_TOP - 14.5)], C.trunk, { flat: true, force: true });
+  mouth(b, fy, Z_TOP - 22, C.brickDark, mood, 4.5);
   const top = topHat(b, identity, { z: Z_HAT, brim: 30, crown: 21, height: 30, colour: C.roofBlueDark, band: C.gold, sag: broke ? 1 : 0 });
   if (mood === 'busy') {
     // The coin: a gold disc with a dark rim and a bright heart.
@@ -284,7 +303,7 @@ function moolah(b, mood) {
     b.poly(disc(8.5, 0), C.goldDark, { flat: true, force: true });
     b.poly(disc(7, 0.6), C.gold, { flat: true, force: true });
     b.poly(disc(3.2, 0.9), C.goldDark, { flat: true, force: true });
-    sweatDrop(b, 14, fy(Z_TOP - 20) + 0.6, Z_TOP - 22);
+    sweatDrop(b, 14, fy(Z_TOP - 21) + 0.6, Z_TOP - 24);
   }
 }
 
@@ -299,15 +318,15 @@ function blossom(b, mood) {
   const fy = head(b, { zChin: Z_CHIN, zTop: Z_TOP, chinRx: 12, chinRy: 14, rx: 19, ry: 20 }, SKIN);
   ear(b, 17.6, Z_TOP - 14, C.wallCreamShade);
   // The fringe under the brim.
-  const yf = fy(Z_TOP) + 0.4;
+  const yf = fy(Z_TOP - 2) + 0.4;
   b.poly([P(-15, yf, Z_TOP + 1), P(-15, yf, Z_TOP - 5), P(-9, yf, Z_TOP - 3), P(-4, yf, Z_TOP - 7), P(1, yf, Z_TOP - 3), P(7, yf, Z_TOP - 7), P(12, yf, Z_TOP - 3), P(15, yf, Z_TOP - 5), P(15, yf, Z_TOP + 1)], C.trunk, { flat: true, force: true });
-  eyes(b, fy, Z_TOP - 12, { brow: C.trunk, eyeDx: 7.5, eyeH: 5.5 });
-  nose(b, fy, Z_TOP - 7, SKIN);
-  mouth(b, fy, Z_TOP - 18, C.roofRedDark, mood, 6);
+  eyes(b, fy, Z_TOP - 14, { brow: C.trunk, eyeDx: 7.5, eyeH: 5.5 });
+  nose(b, fy, Z_TOP - 9, SKIN);
+  mouth(b, fy, Z_TOP - 21, C.roofRedDark, mood, 6);
   // Broke: the hat tips down over one eye.
   const H = mood === 'broke' ? roll(-4, Z_HAT, 0.14) : identity;
-  pictureHat(b, H, { z: Z_HAT, brim: 58, crown: 24, height: 15, colour: C.copper, flower: C.roofRed, fx: 38, fy: 24 });
-  if (mood === 'busy') sweatDrop(b, 14, fy(Z_TOP - 20) + 0.6, Z_TOP - 22);
+  pictureHat(b, H, { z: Z_HAT, brim: 58, crown: 24, height: 15, colour: C.copper, flower: C.roofRed, fx: 34, fy: 30 });
+  if (mood === 'busy') sweatDrop(b, 14, fy(Z_TOP - 21) + 0.6, Z_TOP - 24);
 }
 
 // Boris: a tilted blue hard hat, a square jaw, a white coat, a pencil behind
@@ -330,13 +349,13 @@ function boris(b, mood) {
   b.poly([P(xe, 5, Z_TOP - 2), P(xe, 7.5, Z_TOP - 1), P(xe, -4, Z_TOP + 12), P(xe, -6.5, Z_TOP + 11)], C.wood, { flat: true, force: true });
   b.poly([P(xe, -4, Z_TOP + 12), P(xe, -6.5, Z_TOP + 11), P(xe, -5.2, Z_TOP + 15.5)], C.outline, { flat: true, force: true });
   ear(b, xe - 0.2, Z_TOP - 15, C.wallCreamShade);
-  eyes(b, fy, Z_TOP - 12, { brow: C.trunk, browH: 3, browTilt: 1.2, eyeDx: 8, eyeH: 4.5 });
-  nose(b, fy, Z_TOP - 7, SKIN);
-  mouth(b, fy, Z_TOP - 19, C.brickDark, mood, 5);
+  eyes(b, fy, Z_TOP - 14, { brow: C.trunk, browH: 3, browTilt: 1.2, eyeDx: 8, eyeH: 4.5 });
+  nose(b, fy, Z_TOP - 9, SKIN);
+  mouth(b, fy, Z_TOP - 22, C.brickDark, mood, 5);
   // The hard hat sits at an angle; broke, it slides down over the brow.
   const H = broke ? compose(shift(7, 0, -7), roll(0, Z_HAT, -0.3)) : roll(0, Z_HAT, -0.16);
   domeHat(b, H, { z: Z_HAT + 1, rim: 32, crown: 27, height: 13, colour: C.water, peak: 15 });
-  if (mood === 'busy') sweatDrop(b, 15, fy(Z_TOP - 20) + 0.6, Z_TOP - 22);
+  if (mood === 'busy') sweatDrop(b, 15, fy(Z_TOP - 21) + 0.6, Z_TOP - 24);
 }
 
 // Prepper (Pat): a steel cap with a red-tipped antenna, stubble, a popped
@@ -355,14 +374,14 @@ function prepper(b, mood) {
   // Stubble on the jaw.
   b.poly([P(-11, fy(Z_CHIN + 1) + 0.4, Z_CHIN + 1), P(11, fy(Z_CHIN + 1) + 0.4, Z_CHIN + 1), P(13, fy(Z_CHIN + 10) + 0.4, Z_CHIN + 10), P(-13, fy(Z_CHIN + 10) + 0.4, Z_CHIN + 10)], C.wallCreamShade, { flat: true, force: true });
   ear(b, 17.6, Z_TOP - 14, C.wallCreamShade);
-  eyes(b, fy, Z_TOP - 12, { brow: C.trunk, eyeDx: 7.5 });
-  nose(b, fy, Z_TOP - 7, SKIN);
-  mouth(b, fy, Z_TOP - 19, C.brickDark, mood, 5);
+  eyes(b, fy, Z_TOP - 14, { brow: C.trunk, eyeDx: 7.5 });
+  nose(b, fy, Z_TOP - 9, SKIN);
+  mouth(b, fy, Z_TOP - 22, C.brickDark, mood, 5);
   // The antenna stands behind the cap; broke, the cap slides and it bends.
   const H = broke ? compose(shift(5, 0, -5), roll(0, Z_HAT, 0.16)) : identity;
   antenna(b, H, P(-11, -12, Z_HAT + 6), broke ? P(-2, -12, Z_HAT + 17) : P(-15, -12, Z_HAT + 19), C.steel, C.roofRed);
   domeHat(b, H, { z: Z_HAT + 1, rim: 27, crown: 24, height: 9, colour: C.steel, peak: 12 });
-  if (mood === 'busy') sweatDrop(b, 14, fy(Z_TOP - 20) + 0.6, Z_TOP - 22);
+  if (mood === 'busy') sweatDrop(b, 14, fy(Z_TOP - 21) + 0.6, Z_TOP - 24);
 }
 
 const BUILDERS = { moolah, blossom, boris, prepper };
@@ -391,8 +410,8 @@ export function drawPortrait(ctx, id, size, mood = 'ok', t) {
   const faces = portraitFaces(id, mood, blink);
   const s = size / FRAME;
   // The bob: 1 px down for a moment, then back.
-  const bob = live && Math.sin(t * 2.3) > 0.6 ? FRAME / size : 0;
-  const ox = FRAME * 0.03, oy = bob;
+  const bob = live && Math.sin(t * 2.3) > 0.6 ? 1 : 0;
+  const ox = size / 2, oy = bob;
   ctx.save();
   ctx.beginPath();
   ctx.rect(0, 0, size, size);
